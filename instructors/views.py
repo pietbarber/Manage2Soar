@@ -1209,8 +1209,8 @@ def assign_qualification_modal(request, member_id):
 # progress_dashboard
 #
 # Renders the instructor dashboard showing two sections:
-#  - Active student members ('student')
-#  - Active rated pilots (non-students)
+#  - Active student and transition pilots
+#  - Active rated pilots
 #
 # The view fetches snapshots of precomputed progress, combining
 # solo and checkride percentages and session counts.
@@ -1234,7 +1234,8 @@ def progress_dashboard(request):
     ]
     students_qs = (
         Member.objects.filter(
-            membership_status__in=active_statuses, glider_rating="student"
+            membership_status__in=active_statuses,
+            glider_rating__in=["student", "transition"],
         )
         .annotate(
             last_flight=Max("flights_as_pilot__logsheet__log_date"),
@@ -1244,7 +1245,7 @@ def progress_dashboard(request):
 
     rated_qs = (
         Member.objects.filter(membership_status__in=active_statuses)
-        .exclude(glider_rating="student")
+        .exclude(glider_rating__in=["student", "transition"])
         .annotate(
             last_flight=Max("flights_as_pilot__logsheet__log_date"),
         )
