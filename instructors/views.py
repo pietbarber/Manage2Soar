@@ -1227,7 +1227,11 @@ def assign_qualification_modal(request, member_id):
 def progress_dashboard(request):
     # ————————————————————————————————
     # 1) split “students” vs “rated” by glider_rating
-    active_statuses = get_active_membership_statuses()
+    active_statuses = [
+        status
+        for status in get_active_membership_statuses()
+        if status != "Service Member"
+    ]
     students_qs = (
         Member.objects.filter(
             membership_status__in=active_statuses, glider_rating="student"
