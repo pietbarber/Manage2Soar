@@ -299,7 +299,9 @@ def test_sign_view_allows_webmaster_only_for_allowlisted_host(
 ):
     settings.CMS_EXTERNAL_PDF_PROXY_ALLOWED_HOSTS = ["pdfs.example.com"]
     _patch_public_dns(monkeypatch)
-    user = get_user_model().objects.create_user("webmaster", password="password")
+    user = get_user_model().objects.create_user(
+        "webmaster", password="password", membership_status="Full Member"
+    )
     user.webmaster = True
     user.set_password("password")
     user.save(update_fields=["password"])

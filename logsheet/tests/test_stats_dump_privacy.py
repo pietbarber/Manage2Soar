@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from django.contrib.auth.models import Permission
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, SuspiciousFileOperation
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage, storages
@@ -32,6 +34,14 @@ def export():
     owner = Member.objects.create_user(
         username="stats-owner", membership_status="Full Member", stats_monger=True
     )
+    # The download view gates on the registered capability, not the legacy
+    # stats_monger flag, so grant the permission explicitly (the owner is
+    # created after the legacy-mapping migration has already run).
+    permission = Permission.objects.get(
+        content_type=ContentType.objects.get(app_label="logsheet", model="logsheet"),
+        codename="can_export_stats_dump",
+    )
+    owner.user_permissions.add(permission)
     job = StatsDumpOutbox.objects.create(
         requested_by=owner,
         status=StatsDumpOutbox.STATUS_READY,
@@ -65,7 +75,9 @@ def test_download_permissions_and_cache_headers(client, export, identity):
         if identity in ("non-stats", "inactive"):
             export.requested_by = user
             export.save(update_fields=["requested_by"])
-    if identity != "anonymous":
+    else:
+        user = None
+    if user is not None:
         client.force_login(user)
     response = download(client, export)
     expected = (
@@ -81,15 +93,22 @@ def test_download_permissions_and_cache_headers(client, export, identity):
 
 
 @pytest.mark.parametrize(
-    "field,value",
-    [("stats_monger", False), ("membership_status", "Inactive"), ("is_active", False)],
+    "revoke",
+    ["permission", "membership_status", "is_active"],
 )
-def test_download_rechecks_revoked_permission(client, export, field, value):
+def test_download_rechecks_revoked_permission(client, export, revoke):
     client.force_login(export.requested_by)
     first = download(client, export)
     assert first.status_code == 200
     assert b"".join(first.streaming_content)
-    Member.objects.filter(pk=export.requested_by_id).update(**{field: value})
+    owner_pk = export.requested_by_id
+    if revoke == "permission":
+        # The access gate checks the registered capability, so revoke it.
+        Member.objects.get(pk=owner_pk).user_permissions.all().delete()
+    elif revoke == "membership_status":
+        Member.objects.filter(pk=owner_pk).update(membership_status="Inactive")
+    else:  # is_active
+        Member.objects.filter(pk=owner_pk).update(is_active=False)
     assert download(client, export).status_code in (302, 403)
 
 

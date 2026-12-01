@@ -588,7 +588,7 @@ class TestMailingListSubscribers:
         tag.save(update_fields=["is_active"])
         mailing_list.refresh_from_db()
         assert list(mailing_list.get_subscribers()) == [active_member]
-        assert "inactive tag" in mailing_list.get_criteria_display()[0]
+        assert "inactive tag" in str(mailing_list.get_criteria_display()[0])
         form = MailingListAdminForm(instance=mailing_list)
         assert any(
             value == "tag:retired" and "inactive tag" in label
@@ -916,16 +916,18 @@ class TestMailingListAdminForm:
             "description": "Test list",
             "is_active": True,
             "sort_order": 10,
+            # TOWPILOT and ACTIVE_MEMBER are plain criteria (not hidden legacy
+            # role flags), so they are always available as form choices.
             "criteria_select": [
-                MailingListCriterion.INSTRUCTOR,
                 MailingListCriterion.TOWPILOT,
+                MailingListCriterion.ACTIVE_MEMBER,
             ],
         }
         form = MailingListAdminForm(data=form_data)
         assert form.is_valid(), form.errors
         instance = form.save()
-        assert MailingListCriterion.INSTRUCTOR in instance.criteria
         assert MailingListCriterion.TOWPILOT in instance.criteria
+        assert MailingListCriterion.ACTIVE_MEMBER in instance.criteria
 
     def test_form_loads_existing_criteria(self, membership_status):
         """Test that form pre-populates criteria_select from existing instance."""

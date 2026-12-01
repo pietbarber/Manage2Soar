@@ -35,4 +35,6 @@ class Migration(migrations.Migration):
         ("cms", "0021_externalpdfcache"),
     ]
 
-    operations = [migrations.RunPython(grant_cms_officer_permissions)]
+    operations = [
+        migrations.RunPython(grant_cms_officer_permissions, migrations.RunPython.noop)
+    ]

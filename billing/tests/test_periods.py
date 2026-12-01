@@ -17,7 +17,11 @@ from siteconfig.models import BillingPeriodClosePolicy
 
 @pytest.fixture
 def treasurer(db):
-    return Member.objects.create_user(username="period-treasurer", treasurer=True)
+    return Member.objects.create_user(
+        username="period-treasurer",
+        treasurer=True,
+        membership_status="Full Member",
+    )
 
 
 def test_manual_policy_does_not_automatically_close_period(enable_billing_app):
@@ -38,7 +42,7 @@ def test_nth_weekday_policy_closes_at_1159_pm_club_time(enable_billing_app):
         update_fields=["club_timezone", "billing_period_close_policy"]
     )
     close_at = automatic_close_at(2026, 7)
-
+    assert close_at is not None
     assert close_at == datetime(2026, 8, 3, 23, 59, tzinfo=ZoneInfo("UTC"))
     assert not is_period_closed(date(2026, 7, 1), now=close_at.replace(minute=58))
     assert is_period_closed(date(2026, 7, 1), now=close_at)
@@ -58,7 +62,7 @@ def test_days_before_month_end_policy_closes_at_1159_pm_club_time(enable_billing
         ]
     )
     close_at = automatic_close_at(2026, 7)
-
+    assert close_at is not None
     assert close_at == datetime(2026, 7, 31, 23, 59, tzinfo=ZoneInfo("UTC"))
     assert not is_period_closed(date(2026, 7, 1), now=close_at.replace(minute=58))
     assert is_period_closed(date(2026, 7, 1), now=close_at)
@@ -80,7 +84,7 @@ def test_nth_weekday_policy_supports_any_weekday_and_month(enable_billing_app):
         ]
     )
     close_at = automatic_close_at(2026, 7)
-
+    assert close_at is not None
     assert close_at == datetime(2026, 8, 12, 23, 59, tzinfo=ZoneInfo("UTC"))
     assert not is_period_closed(date(2026, 7, 1), now=close_at.replace(minute=58))
     assert is_period_closed(date(2026, 7, 1), now=close_at)

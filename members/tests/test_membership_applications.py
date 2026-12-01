@@ -878,7 +878,9 @@ class MembershipApplicationViewTests(TestCase):
         self.assertContains(response, "If the email matches an eligible application")
         self.assertNotContains(response, app.email)
 
-        withdrawal_url = re.search(r"https?://\S+", mail.outbox[0].body).group(0)
+        match = re.search(r"https?://\S+", str(mail.outbox[0].body))
+        assert match is not None
+        withdrawal_url = match.group(0)
         token = parse_qs(urlsplit(withdrawal_url).query)["withdrawal_token"][0]
         status_response = self.client.get(
             reverse("members:membership_application_status", args=[app.application_id]),
@@ -1075,8 +1077,12 @@ class MembershipApplicationViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("login", response.url)
 
-    def test_staff_and_group_membership_alone_do_not_grant_application_access(self):
-        """Current checks use flags, not Django staff or Group membership."""
+    def test_staff_alone_is_denied_but_member_manager_role_group_is_allowed(self):
+        """Django staff status alone grants no access, but the canonical
+        "Member Managers" role group holds the ``view_membership_applications``
+        permission (granted in migration 0057_authorization_capabilities), so
+        group membership does grant access.
+        """
         staff = Member.objects.create_user(
             username="application-staff-only",
             membership_status="Full Member",
@@ -1088,13 +1094,15 @@ class MembershipApplicationViewTests(TestCase):
         )
         grouped.groups.add(Group.objects.get(name="Member Managers"))
 
-        for member in (staff, grouped):
-            with self.subTest(member=member.username):
-                self.client.force_login(member)
-                response = self.client.get(
-                    reverse("members:membership_applications_list")
-                )
-                self.assertEqual(response.status_code, 403)
+        with self.subTest(member="staff-alone"):
+            self.client.force_login(staff)
+            response = self.client.get(reverse("members:membership_applications_list"))
+            self.assertEqual(response.status_code, 403)
+
+        with self.subTest(member="member-managers-group"):
+            self.client.force_login(grouped)
+            response = self.client.get(reverse("members:membership_applications_list"))
+            self.assertEqual(response.status_code, 200)
 
     def test_inactive_manager_cannot_access_application_management(self):
         manager = Member.objects.create_user(

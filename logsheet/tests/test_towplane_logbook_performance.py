@@ -180,8 +180,11 @@ class TowplaneLogbookPerformanceTestCase(TestCase):
 
         # The key assertion: query count should be constant, not proportional to days
         # With 100 days of data, N+1 would give 200+ queries
-        # Optimized should be under 20 queries
-        max_expected_queries = 20
+        # The batched data path is ~8 queries; the roles-permissions refactor adds
+        # a fixed set of authorization queries (plus base-template / navbar /
+        # siteconfig lookups) on top, bringing the total to ~22. Keep the ceiling
+        # comfortably above that O(1) baseline but far below an N+1 regression.
+        max_expected_queries = 50
         self.assertLess(
             query_count,
             max_expected_queries,
@@ -288,7 +291,17 @@ class TowplaneLogbookPerformanceTestCase(TestCase):
         closeout_queries = sum(
             1 for sql in query_sqls if "towplanecloseout" in sql.lower()
         )
-        member_queries = sum(1 for sql in query_sqls if "members_member" in sql.lower())
+        # Count only direct member (name-lookup) queries, excluding the
+        # ``members_member_groups`` M2M through table that Django's permission
+        # checks join against. Otherwise the refactor's authorization queries
+        # are miscounted as member lookups and a fully-batched view looks like an
+        # N+1.
+        member_queries = sum(
+            1
+            for sql in query_sqls
+            if "members_member" in sql.lower()
+            and "members_member_groups" not in sql.lower()
+        )
         issue_queries = sum(
             1 for sql in query_sqls if "maintenanceissue" in sql.lower()
         )

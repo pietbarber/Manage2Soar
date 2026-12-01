@@ -34,4 +34,8 @@ class Migration(migrations.Migration):
         ("duty_roster", "0019_duty_swap_visibility_permission"),
     ]
 
-    operations = [migrations.RunPython(grant_duty_swap_visibility_permission)]
+    operations = [
+        migrations.RunPython(
+            grant_duty_swap_visibility_permission, migrations.RunPython.noop
+        )
+    ]

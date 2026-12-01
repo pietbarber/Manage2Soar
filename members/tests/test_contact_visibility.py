@@ -7,7 +7,7 @@ from django.contrib.auth.models import Group
 from django.test import Client
 from django.urls import reverse
 
-from members.models import Member
+from members.models import Biography, Member
 from members.utils.membership import clear_active_membership_statuses_cache
 from members.utils.permissions import can_view_contact_field, contact_field_visibility
 from members.utils.vcard_tools import generate_vcard, generate_vcard_qr
@@ -305,7 +305,11 @@ def test_directory_keeps_hidden_contact_fields_redacted_for_privileged_viewers(
 @pytest.mark.django_db
 @pytest.mark.parametrize("role", ["instructor", "secretary"])
 def test_staff_role_does_not_grant_privileged_contact_visibility(role):
-    viewer = Member.objects.create_user(username=f"{role}_viewer", **{role: True})
+    viewer = Member.objects.create_user(
+        username=f"{role}_viewer",
+        instructor=role == "instructor",
+        secretary=role == "secretary",
+    )
     subject = Member.objects.create_user(
         username=f"{role}_subject",
         contact_visibility={"email": "hide"},
@@ -558,7 +562,10 @@ def test_master_self_service_switch_blocks_member_edit_endpoints(client):
     assert member.contact_visibility == {}
     assert member.emergency_contacts.count() == 0
     assert not member.redact_contact
-    assert not member.biography.content
+    # The member was created with no biography, and the blocked POST must not
+    # create one, so assert absence rather than reading the reverse OneToOne
+    # (which would raise RelatedObjectDoesNotExist).
+    assert not Biography.objects.filter(member=member).exists()
 
 
 @pytest.mark.django_db

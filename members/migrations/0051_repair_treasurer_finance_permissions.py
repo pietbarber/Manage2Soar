@@ -38,4 +38,8 @@ def repair_treasurer_finance_permissions(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [("members", "0050_grant_duty_swap_visibility_permission")]
 
-    operations = [migrations.RunPython(repair_treasurer_finance_permissions)]
+    operations = [
+        migrations.RunPython(
+            repair_treasurer_finance_permissions, migrations.RunPython.noop
+        )
+    ]

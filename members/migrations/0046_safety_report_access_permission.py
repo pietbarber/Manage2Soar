@@ -56,26 +56,6 @@ def grant_safety_report_access(apps, schema_editor):
         member.groups.db_manager(db_alias).add(group)
 
 
-def revoke_safety_report_access(apps, schema_editor):
-    db_alias = schema_editor.connection.alias
-    Group = apps.get_model("auth", "Group")
-    Permission = apps.get_model("auth", "Permission")
-    ContentType = apps.get_model("contenttypes", "ContentType")
-    content_type, _ = ContentType.objects.using(db_alias).get_or_create(
-        app_label="members", model="safetyreport"
-    )
-    permission = (
-        Permission.objects.using(db_alias)
-        .filter(content_type=content_type, codename="access_safety_reports")
-        .first()
-    )
-    group = Group.objects.using(db_alias).filter(name="Safety Officers").first()
-    if group and permission:
-        group.permissions.db_manager(db_alias).remove(permission)
-    if permission:
-        permission.delete(using=db_alias)
-
-
 class Migration(migrations.Migration):
     dependencies = [("members", "0045_map_stats_monger_to_export_permission")]
 
@@ -89,5 +69,5 @@ class Migration(migrations.Migration):
                 "verbose_name_plural": "Safety Reports",
             },
         ),
-        migrations.RunPython(grant_safety_report_access, revoke_safety_report_access),
+        migrations.RunPython(grant_safety_report_access, migrations.RunPython.noop),
     ]

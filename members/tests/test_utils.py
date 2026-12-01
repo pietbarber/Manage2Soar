@@ -174,21 +174,24 @@ def test_fallback_active_membership_statuses_are_not_cached():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_membership_status_save_clears_cache_on_commit():
-    """Cache clear callback should run after the surrounding transaction commits."""
+def test_membership_status_save_clears_cache_immediately_and_on_commit():
+    """Cache is invalidated immediately (same-txn reads) and again on commit."""
     with patch(
         "members.utils.membership.clear_active_membership_statuses_cache"
     ) as clear:
         with transaction.atomic():
             MembershipStatus.objects.create(name="Commit Save Status", is_active=True)
-            assert clear.call_count == 0
+            # Immediate invalidation so later writes in the same transaction
+            # see the new status policy.
+            assert clear.call_count == 1
 
-        assert clear.call_count == 1
+        # on_commit fires the second invalidation after the commit.
+        assert clear.call_count == 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_membership_status_delete_clears_cache_on_commit():
-    """Delete path should also defer cache invalidation until commit."""
+def test_membership_status_delete_clears_cache_immediately_and_on_commit():
+    """Delete path invalidates immediately and again on commit."""
     status = MembershipStatus.objects.create(
         name="Commit Delete Status", is_active=True
     )
@@ -198,6 +201,6 @@ def test_membership_status_delete_clears_cache_on_commit():
     ) as clear:
         with transaction.atomic():
             status.delete()
-            assert clear.call_count == 0
+            assert clear.call_count == 1
 
-        assert clear.call_count == 1
+        assert clear.call_count == 2

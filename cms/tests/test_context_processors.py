@@ -80,11 +80,12 @@ def test_login_page_renders_post_form_for_google_oauth(client):
 
 @pytest.mark.django_db
 def test_social_begin_rejects_get_request(client):
-    """The installed social-auth backend redirects GET to the provider."""
+    """social-auth-app-django 6.0+ only accepts POST for social:begin, so a
+    plain GET is rejected with 405 (Method Not Allowed) rather than redirected
+    to the provider."""
     with override_settings(SOCIAL_AUTH_GOOGLE_OAUTH2_KEY="fake-key"):
         response = client.get(reverse("social:begin", args=["google-oauth2"]))
-    assert response.status_code == 302
-    assert response.url.startswith("https://accounts.google.com/")
+    assert response.status_code == 405
 
 
 @pytest.mark.django_db
