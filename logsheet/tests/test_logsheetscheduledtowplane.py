@@ -722,6 +722,11 @@ class EditLogsheetCloseoutRosterViewTests(TestCase):
                 for closeout_form in response.context["formset"]
             ],
         )
+        closeout = TowplaneCloseout.objects.get(
+            logsheet=self.logsheet, towplane=self.towplane
+        )
+        self.assertEqual(closeout.start_tach, Decimal("100.00"))
+        self.assertTrue(closeout.start_tach_auto_derived_from_roster)
 
     def test_closeout_form_remains_logsheet_closeout_with_towplane_closeout(self):
         TowplaneCloseout.objects.create(
@@ -735,6 +740,46 @@ class EditLogsheetCloseoutRosterViewTests(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertIsInstance(response.context["form"].instance, LogsheetCloseout)
+
+    def test_closeout_roster_with_unassigned_pilot_renders(self):
+        LogsheetTowplane.objects.create(
+            logsheet=self.logsheet,
+            towplane=self.towplane,
+            tow_pilot=None,
+        )
+        self.client.force_login(self.member)
+        url = reverse(
+            "logsheet:edit_logsheet_closeout", kwargs={"pk": self.logsheet.pk}
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_roster_tach_seed_recomputes_existing_end_tach_duration(self):
+        LogsheetTowplane.objects.create(
+            logsheet=self.logsheet,
+            towplane=self.towplane,
+            tow_pilot=self.member,
+            start_tach=Decimal("100.00"),
+        )
+        TowplaneCloseout.objects.create(
+            logsheet=self.logsheet,
+            towplane=self.towplane,
+            end_tach=Decimal("110.00"),
+        )
+        self.client.force_login(self.member)
+        url = reverse(
+            "logsheet:edit_logsheet_closeout", kwargs={"pk": self.logsheet.pk}
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        closeout = TowplaneCloseout.objects.get(
+            logsheet=self.logsheet, towplane=self.towplane
+        )
+        self.assertEqual(closeout.tach_time, Decimal("10.00"))
 
     def test_roster_save_creates_and_updates_rows(self):
         self.client.force_login(self.member)

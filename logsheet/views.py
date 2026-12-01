@@ -41,7 +41,7 @@ from siteconfig.models import (
     MembershipGliderRentalRule,
     SiteConfiguration,
 )
-from siteconfig.utils import get_role_title
+from siteconfig.utils import get_member_name_ordering, get_role_title
 from utils.csv import sanitize_csv_cell as _sanitize_csv_cell
 from utils.email import send_mail
 
@@ -57,7 +57,12 @@ from .forms import (
     MemberChargeForm,
     TowplaneCloseoutFormSet,
     TowplaneRentalChargeFormSet,
+    get_active_members,
+    get_active_members_with_role,
+    get_roster_towplane_options,
+    get_towplane_closeout_choices,
 )
+from .forms import rental_enabled as _rental_enabled
 from .models import (
     AircraftMeister,
     CommercialRide,
@@ -83,6 +88,7 @@ from .models import (
 )
 from .permissions import has_logsheet_finance_access, has_stats_dump_export_access
 from .services import finalize_logsheet_financials
+from .utils.aircraft import get_available_gliders
 from .utils.finalization_email import enqueue_finalization_summary_email_job
 from .utils.flight_charges import effective_rental_cost as _effective_rental_cost
 from .utils.flight_charges import (
@@ -2374,7 +2380,7 @@ def edit_flight(request, logsheet_pk, flight_pk):
     # Build sorted glider list for template
     from logsheet.models import Glider
 
-    gliders = Glider.objects.all()
+    gliders = list(get_available_gliders())
 
     def glider_sort_key(g):
         group = (
@@ -2393,9 +2399,7 @@ def edit_flight(request, logsheet_pk, flight_pk):
             secondary = g.n_number or g.competition_number or g.model or ""
         return (group, secondary)
 
-    gliders_sorted = sorted(
-        [g for g in gliders if not g.is_grounded], key=glider_sort_key
-    )
+    gliders_sorted = sorted(gliders, key=glider_sort_key)
     # Split into optgroup categories
     club_gliders = [g for g in gliders_sorted if g.club_owned and g.is_active]
     club_private = [g for g in gliders_sorted if not g.club_owned and g.is_active]
@@ -2436,7 +2440,12 @@ def edit_flight(request, logsheet_pk, flight_pk):
 
     if request.method == "POST":
         try:
-            form = FlightForm(request.POST, instance=flight, logsheet=logsheet)
+            form = FlightForm(
+                request.POST,
+                instance=flight,
+                logsheet=logsheet,
+                available_gliders=gliders,
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2520,7 +2529,9 @@ def edit_flight(request, logsheet_pk, flight_pk):
         )
     else:
         try:
-            form = FlightForm(instance=flight, logsheet=logsheet)
+            form = FlightForm(
+                instance=flight, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2587,7 +2598,7 @@ def add_flight(request, logsheet_pk):
 
     from logsheet.models import Glider
 
-    gliders = Glider.objects.all()
+    gliders = list(get_available_gliders())
 
     def glider_sort_key(g):
         group = (
@@ -2605,9 +2616,7 @@ def add_flight(request, logsheet_pk):
             secondary = g.n_number or g.competition_number or g.model or ""
         return (group, secondary)
 
-    gliders_sorted = sorted(
-        [g for g in gliders if not g.is_grounded], key=glider_sort_key
-    )
+    gliders_sorted = sorted(gliders, key=glider_sort_key)
     club_gliders = [g for g in gliders_sorted if g.club_owned and g.is_active]
     club_private = [g for g in gliders_sorted if not g.club_owned and g.is_active]
     inactive_gliders = [g for g in gliders_sorted if not g.is_active]
@@ -2646,7 +2655,9 @@ def add_flight(request, logsheet_pk):
 
     if request.method == "POST":
         try:
-            form = FlightForm(request.POST, logsheet=logsheet)
+            form = FlightForm(
+                request.POST, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2747,7 +2758,9 @@ def add_flight(request, logsheet_pk):
             initial["towplane"] = logsheet.default_towplane_id
 
         try:
-            form = FlightForm(initial=initial, logsheet=logsheet)
+            form = FlightForm(
+                initial=initial, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -3491,6 +3504,27 @@ def edit_logsheet_closeout(request, pk):
 
     if not can_edit_logsheet(request.user, logsheet):
         return HttpResponseForbidden("This logsheet is finalized and cannot be edited.")
+    site_config = SiteConfiguration.objects.first()
+    roster_member_ordering = (
+        get_member_name_ordering(site_config)
+        if site_config
+        else ("last_name", "first_name")
+    )
+    roster_form_kwargs = {
+        "allow_grounded_instance": True,
+        "site_config": site_config,
+        "towplane_options": get_roster_towplane_options(),
+        "tow_pilot_options": [
+            (
+                tuple(getattr(member, field) for field in roster_member_ordering),
+                member.pk,
+                str(member),
+            )
+            for member in get_active_members_with_role(
+                "towpilot", site_config=site_config
+            )
+        ],
+    }
 
     # Get all relevant towplanes and create closeouts
     from logsheet.utils.towplane_utils import get_relevant_towplanes
@@ -3502,49 +3536,94 @@ def edit_logsheet_closeout(request, pk):
         "roster-TOTAL_FORMS" in request.POST
     )
 
-    for towplane_id in relevant_towplane_ids:
-        towplane_closeout, _ = TowplaneCloseout.objects.get_or_create(
-            logsheet=logsheet, towplane_id=towplane_id
+    closeouts_by_towplane = {
+        closeout.towplane_id: closeout
+        for closeout in TowplaneCloseout.objects.filter(
+            logsheet=logsheet, towplane_id__in=relevant_towplane_ids
         )
-        if (
-            not roster_submitted
-            and towplane_closeout.start_tach is None
-            and not towplane_closeout.start_tach_manually_cleared
-        ):
-            roster_start_tach = (
-                LogsheetTowplane.objects.filter(
-                    logsheet=logsheet,
-                    towplane_id=towplane_id,
-                )
-                .values_list("start_tach", flat=True)
-                .first()
+    }
+    missing_towplane_ids = [
+        towplane_id
+        for towplane_id in relevant_towplane_ids
+        if towplane_id not in closeouts_by_towplane
+    ]
+    if missing_towplane_ids:
+        TowplaneCloseout.objects.bulk_create(
+            [
+                TowplaneCloseout(logsheet=logsheet, towplane_id=towplane_id)
+                for towplane_id in missing_towplane_ids
+            ],
+            ignore_conflicts=True,
+        )
+        closeouts_by_towplane = {
+            closeout.towplane_id: closeout
+            for closeout in TowplaneCloseout.objects.filter(
+                logsheet=logsheet, towplane_id__in=relevant_towplane_ids
             )
-            if roster_start_tach is not None:
+        }
+
+    if not roster_submitted and relevant_towplane_ids:
+        roster_start_tachs = dict(
+            LogsheetTowplane.objects.filter(
+                logsheet=logsheet,
+                towplane_id__in=relevant_towplane_ids,
+            ).values_list("towplane_id", "start_tach")
+        )
+        seeded_closeouts = []
+        for towplane_id, towplane_closeout in closeouts_by_towplane.items():
+            roster_start_tach = roster_start_tachs.get(towplane_id)
+            if (
+                towplane_closeout.start_tach is None
+                and not towplane_closeout.start_tach_manually_cleared
+                and roster_start_tach is not None
+            ):
                 towplane_closeout.start_tach = roster_start_tach
                 towplane_closeout.start_tach_auto_derived_from_roster = True
                 towplane_closeout.start_tach_manually_cleared = False
-                towplane_closeout.tach_time = None
-                towplane_closeout.save(
-                    update_fields=[
-                        "start_tach",
-                        "start_tach_auto_derived_from_roster",
-                        "start_tach_manually_cleared",
-                        "tach_time",
-                    ]
-                )
+                if towplane_closeout.end_tach is None:
+                    towplane_closeout.tach_time = None
+                else:
+                    elapsed_tach = max(
+                        Decimal(str(towplane_closeout.end_tach))
+                        - Decimal(str(roster_start_tach)),
+                        Decimal("0.00"),
+                    )
+                    towplane_closeout.tach_time = elapsed_tach.quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                seeded_closeouts.append(towplane_closeout)
+        if seeded_closeouts:
+            TowplaneCloseout.objects.bulk_update(
+                seeded_closeouts,
+                [
+                    "start_tach",
+                    "start_tach_auto_derived_from_roster",
+                    "start_tach_manually_cleared",
+                    "tach_time",
+                ],
+            )
 
     # Build formset for towplane closeouts - include all closeouts for this logsheet
     # This keeps any existing (possibly stale) closeouts visible so they can be reviewed and adjusted
     # Run cleanup_virtual_towplane_closeouts management command to remove truly stale virtual towplane closeouts
-    queryset = TowplaneCloseout.objects.filter(logsheet=logsheet).prefetch_related(
-        "rental_charges"
+    queryset = (
+        TowplaneCloseout.objects.filter(logsheet=logsheet)
+        .select_related("towplane")
+        .prefetch_related("rental_charges")
     )
     formset_class = TowplaneCloseoutFormSet
+    closeout_form_kwargs = {
+        "queryset": queryset,
+        "form_kwargs": {"towplane_choices": get_towplane_closeout_choices()},
+    }
 
     # Rental charges are enabled only when site config allows them.
-    from logsheet.forms import rental_enabled as _rental_enabled
-
-    _rental_on = _rental_enabled()
+    _rental_on = _rental_enabled(site_config)
+    rental_member_options = (
+        [(member.pk, str(member)) for member in get_active_members(site_config)]
+        if _rental_on
+        else None
+    )
 
     def _build_rental_formsets(target_formset, is_post):
         """Build one rental-charge formset per closeout form in *target_formset*.
@@ -3561,7 +3640,14 @@ def edit_logsheet_closeout(request, pk):
             return built
         for i, cform in enumerate(target_formset.forms):
             rc_queryset = cform.instance.rental_charges.all()
-            kwargs = {"queryset": rc_queryset, "prefix": f"rc-{i}"}
+            kwargs = {
+                "queryset": rc_queryset,
+                "prefix": f"rc-{i}",
+                "form_kwargs": {
+                    "site_config": site_config,
+                    "member_options": rental_member_options if not is_post else None,
+                },
+            }
             if is_post:
                 kwargs["data"] = request.POST
             rc_formset = TowplaneRentalChargeFormSet(**kwargs)
@@ -3588,20 +3674,22 @@ def edit_logsheet_closeout(request, pk):
 
     if request.method == "POST":
         form = LogsheetCloseoutForm(request.POST, instance=closeout)
-        duty_form = LogsheetDutyCrewForm(request.POST, instance=logsheet)
-        formset = formset_class(request.POST, queryset=queryset)
+        duty_form = LogsheetDutyCrewForm(
+            request.POST, instance=logsheet, site_config=site_config
+        )
+        formset = formset_class(request.POST, **closeout_form_kwargs)
         if roster_submitted:
             roster_formset = LogsheetTowplaneFormSet(
                 request.POST,
                 queryset=roster_queryset,
                 prefix=roster_prefix,
-                form_kwargs={"allow_grounded_instance": True},
+                form_kwargs=roster_form_kwargs,
             )
         else:
             roster_formset = LogsheetTowplaneFormSet(
                 queryset=roster_queryset,
                 prefix=roster_prefix,
-                form_kwargs={"allow_grounded_instance": True},
+                form_kwargs=roster_form_kwargs,
             )
 
         form_valid = form.is_valid()
@@ -3756,12 +3844,12 @@ def edit_logsheet_closeout(request, pk):
 
     else:
         form = LogsheetCloseoutForm(instance=closeout)
-        duty_form = LogsheetDutyCrewForm(instance=logsheet)
-        formset = formset_class(queryset=queryset)
+        duty_form = LogsheetDutyCrewForm(instance=logsheet, site_config=site_config)
+        formset = formset_class(**closeout_form_kwargs)
         roster_formset = LogsheetTowplaneFormSet(
             queryset=roster_queryset,
             prefix=roster_prefix,
-            form_kwargs={"allow_grounded_instance": True},
+            form_kwargs=roster_form_kwargs,
         )
 
         _build_rental_formsets(formset, is_post=False)
@@ -3789,7 +3877,7 @@ def edit_logsheet_closeout(request, pk):
     available_towplanes = available_towplanes.order_by("n_number")
 
     # Check if towplane rentals are enabled for UI display
-    config = SiteConfiguration.objects.first()
+    config = site_config
     towplane_rental_enabled = config.allow_towplane_rental if config else False
 
     # Build tow pilot summary for this logsheet's flights
@@ -4160,11 +4248,27 @@ def add_maintenance_issue_standalone(request):
 
 @active_member_required
 def equipment_list(request):
-    gliders = Glider.objects.filter(is_active=True, club_owned=True).order_by(
-        "n_number"
+    gliders = (
+        Glider.objects.filter(is_active=True, club_owned=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    glider_id=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .order_by("n_number")
     )
-    towplanes = Towplane.objects.filter(is_active=True, club_owned=True).order_by(
-        "n_number"
+    towplanes = (
+        Towplane.objects.filter(is_active=True, club_owned=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    towplane_id=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .order_by("n_number")
     )
     return render(
         request,

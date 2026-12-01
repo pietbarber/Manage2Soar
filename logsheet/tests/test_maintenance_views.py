@@ -2,11 +2,14 @@ from unittest.mock import Mock
 
 import pytest
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.db import connection
 from django.test import RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from logsheet import views
-from logsheet.models import MaintenanceIssue
+from logsheet.forms import get_towplane_closeout_choices
+from logsheet.models import MaintenanceIssue, Towplane
 
 
 def _direct_request(method, path, user, data=None):
@@ -42,6 +45,30 @@ def test_edit_logsheet_closeout_view(client, active_member, logsheet):
     assert "tow_pilots_data" in response.context
     # Should be a dict (empty if no flights with tow pilots)
     assert isinstance(response.context["tow_pilots_data"], dict)
+
+
+@pytest.mark.django_db
+def test_towplane_closeout_choices_use_one_query(active_member):
+    towplanes = [
+        Towplane.objects.create(
+            name=f"Towplane {index}", n_number=f"N{index:03d}", club_owned=True
+        )
+        for index in range(4)
+    ]
+    MaintenanceIssue.objects.create(
+        towplane=towplanes[0],
+        reported_by=active_member,
+        description="Grounded for maintenance",
+        grounded=True,
+    )
+
+    with CaptureQueriesContext(connection) as queries:
+        choices = get_towplane_closeout_choices()
+
+    assert len(queries) == 1
+    eligible_ids = {choice_id for _, options in choices for choice_id, _ in options}
+    assert towplanes[0].pk not in eligible_ids
+    assert {tp.pk for tp in towplanes[1:]} <= eligible_ids
 
 
 @pytest.mark.django_db

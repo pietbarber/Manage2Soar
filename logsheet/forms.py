@@ -8,6 +8,7 @@ from django.forms import BaseModelFormSet, modelformset_factory
 from tinymce.widgets import TinyMCE
 
 from logsheet.models import Glider, MaintenanceIssue, Towplane
+from logsheet.utils.aircraft import get_available_gliders
 from members.models import Member
 from members.utils.membership import get_active_membership_statuses
 from siteconfig.models import MembershipStatus, SiteConfiguration
@@ -94,18 +95,31 @@ def validate_glider_availability(flight, glider, launch_time, landing_time=None)
             )
 
 
-def get_active_members_with_role(role_flag: Optional[str] = None):
+_NO_SITE_CONFIG = object()
+
+
+def _member_name_ordering(site_config=_NO_SITE_CONFIG):
+    if site_config is _NO_SITE_CONFIG:
+        return get_member_name_ordering()
+    if site_config is None:
+        return ("last_name", "first_name")
+    return get_member_name_ordering(site_config)
+
+
+def get_active_members_with_role(
+    role_flag: Optional[str] = None, site_config=_NO_SITE_CONFIG
+):
     active_statuses = get_active_membership_statuses()
     qs = Member.objects.filter(membership_status__in=active_statuses)
     if role_flag:
         qs = qs.filter(**{role_flag: True})
-    return qs.order_by(*get_member_name_ordering())
+    return qs.order_by(*_member_name_ordering(site_config))
 
 
-def get_active_members():
+def get_active_members(site_config=_NO_SITE_CONFIG):
     active_statuses = get_active_membership_statuses()
     return Member.objects.filter(membership_status__in=active_statuses).order_by(
-        *get_member_name_ordering()
+        *_member_name_ordering(site_config)
     )
 
 
@@ -370,6 +384,7 @@ class FlightForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         # Extract logsheet parameter for validation
         self.logsheet = kwargs.pop("logsheet", None)
+        available_gliders = kwargs.pop("available_gliders", None)
         super().__init__(*args, **kwargs)
         # Ensure launch_time and landing_time are always formatted as HH:MM (no seconds)
         for field_name in ["launch_time", "landing_time"]:
@@ -629,41 +644,20 @@ class FlightForm(forms.ModelForm):
         # Split with field removed for issue #165
 
         # Custom towplane sort: club-owned active first, then others, with optgroup labels
-        towplanes = [
-            tp for tp in Towplane.objects.all() if tp.is_active and not tp.is_grounded
-        ]
-        club_towplanes = sorted(
-            [tp for tp in towplanes if tp.club_owned], key=lambda t: t.name
-        )
-        other_towplanes = sorted(
-            [tp for tp in towplanes if not tp.club_owned], key=lambda t: t.name
-        )
-
-        # Build grouped choices for the select widget
-        towplane_choices = []
-        if club_towplanes:
-            towplane_choices.append(
-                ("Club towplanes", [(tp.pk, str(tp)) for tp in club_towplanes])
-            )
-        if other_towplanes:
-            towplane_choices.append(
-                ("Other", [(tp.pk, str(tp)) for tp in other_towplanes])
-            )
-
-        self.fields["towplane"].choices = towplane_choices
+        self.fields["towplane"].choices = get_towplane_closeout_choices()
         # Optionally, add a visual divider for winch/self-launch if needed
         # (Assumes these are represented as special Towplane objects or handled elsewhere)
 
         # Custom glider sort: club two-seaters, club one-seaters, private active, inactive
-        gliders = Glider.objects.all()
+        gliders = (
+            get_available_gliders() if available_gliders is None else available_gliders
+        )
 
         def glider_sort_key(g):
             # 0 for club-owned, active, two-seater; 1 for all others
             return 0 if g.club_owned and g.is_active and g.seats == 2 else 1
 
-        gliders_sorted = sorted(
-            [g for g in gliders if not g.is_grounded], key=glider_sort_key
-        )
+        gliders_sorted = sorted(gliders, key=glider_sort_key)
         self.fields["glider"].choices = [(g.pk, str(g)) for g in gliders_sorted]
 
         # Simple sequential altitude choices (0-7000 in 100ft steps)
@@ -1004,45 +998,46 @@ class LogsheetDutyCrewForm(forms.ModelForm):
         return cleaned_data
 
     def __init__(self, *args, **kwargs):
+        site_config = kwargs.pop("site_config", _NO_SITE_CONFIG)
         super().__init__(*args, **kwargs)
+        if site_config is _NO_SITE_CONFIG:
+            site_config = SiteConfiguration.objects.first()
         # Restrict all duty crew dropdowns to active members, alphabetized by last and first name
         self.fields["duty_officer"].queryset = get_active_members_with_role(
-            "duty_officer"
+            "duty_officer", site_config=site_config
         )
         self.fields["assistant_duty_officer"].queryset = get_active_members_with_role(
-            "assistant_duty_officer"
+            "assistant_duty_officer", site_config=site_config
         )
         self.fields["duty_instructor"].queryset = get_active_members_with_role(
-            "instructor"
+            "instructor", site_config=site_config
         )
         self.fields["surge_instructor"].queryset = get_active_members_with_role(
-            "instructor"
+            "instructor", site_config=site_config
         )
-        self.fields["tow_pilot"].queryset = get_active_members_with_role("towpilot")
+        self.fields["tow_pilot"].queryset = get_active_members_with_role(
+            "towpilot", site_config=site_config
+        )
         self.fields["surge_tow_pilot"].queryset = get_active_members_with_role(
-            "towpilot"
+            "towpilot", site_config=site_config
         )
 
-        try:
-            config = SiteConfiguration.objects.first()
-        except Exception:
-            config = None
-        if config:
+        if site_config:
             self.fields["duty_officer"].label = (
-                config.duty_officer_title or "Duty Officer"
+                site_config.duty_officer_title or "Duty Officer"
             )
             self.fields["assistant_duty_officer"].label = (
-                config.assistant_duty_officer_title or "Assistant Duty Officer"
+                site_config.assistant_duty_officer_title or "Assistant Duty Officer"
             )
             self.fields["duty_instructor"].label = (
-                config.instructor_title or "Instructor"
+                site_config.instructor_title or "Instructor"
             )
             self.fields["surge_instructor"].label = (
-                config.surge_instructor_title or "Surge Instructor"
+                site_config.surge_instructor_title or "Surge Instructor"
             )
-            self.fields["tow_pilot"].label = config.towpilot_title or "Tow Pilot"
+            self.fields["tow_pilot"].label = site_config.towpilot_title or "Tow Pilot"
             self.fields["surge_tow_pilot"].label = (
-                config.surge_towpilot_title or "Surge Tow Pilot"
+                site_config.surge_towpilot_title or "Surge Tow Pilot"
             )
         else:
             self.fields["duty_officer"].label = "Duty Officer"
@@ -1107,27 +1102,40 @@ class TowplaneCloseoutForm(forms.ModelForm):
         }
 
     def __init__(self, *args, **kwargs):
+        towplane_choices = kwargs.pop("towplane_choices", None)
         super().__init__(*args, **kwargs)
 
-        towplanes = [
-            tp for tp in Towplane.objects.filter(is_active=True) if not tp.is_grounded
-        ]
-        club_towplanes = sorted(
-            [tp for tp in towplanes if tp.club_owned], key=lambda t: t.name
-        )
-        other_towplanes = sorted(
-            [tp for tp in towplanes if not tp.club_owned], key=lambda t: t.name
-        )
-        towplane_choices = []
-        if club_towplanes:
-            towplane_choices.append(
-                ("Club towplanes", [(tp.pk, str(tp)) for tp in club_towplanes])
-            )
-        if other_towplanes:
-            towplane_choices.append(
-                ("Other", [(tp.pk, str(tp)) for tp in other_towplanes])
-            )
+        if towplane_choices is None:
+            towplane_choices = get_towplane_closeout_choices()
         self.fields["towplane"].choices = towplane_choices
+
+
+def get_towplane_closeout_choices():
+    """Build the eligible towplane choices with one maintenance query."""
+    towplanes = list(
+        Towplane.objects.filter(is_active=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    towplane=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .filter(has_unresolved_grounding=False)
+        .order_by("name")
+    )
+    club_towplanes = sorted(
+        [tp for tp in towplanes if tp.club_owned], key=lambda tp: tp.name
+    )
+    other_towplanes = sorted(
+        [tp for tp in towplanes if not tp.club_owned], key=lambda tp: tp.name
+    )
+    choices = []
+    if club_towplanes:
+        choices.append(("Club towplanes", [(tp.pk, str(tp)) for tp in club_towplanes]))
+    if other_towplanes:
+        choices.append(("Other", [(tp.pk, str(tp)) for tp in other_towplanes]))
+    return choices
 
 
 TowplaneCloseoutFormSet = modelformset_factory(
@@ -1135,6 +1143,27 @@ TowplaneCloseoutFormSet = modelformset_factory(
     form=TowplaneCloseoutForm,
     extra=0,
 )
+
+
+def get_roster_towplane_options():
+    """Return eligible towplanes once for the closeout roster dropdowns."""
+    towplane_queryset = (
+        Towplane.objects.filter(is_active=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    towplane=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .filter(has_unresolved_grounding=False)
+    )
+    for virtual_n_number in Towplane.VIRTUAL_N_NUMBERS:
+        towplane_queryset = towplane_queryset.exclude(n_number__iexact=virtual_n_number)
+    return [
+        (towplane.name, towplane.n_number, towplane.pk, str(towplane))
+        for towplane in towplane_queryset.order_by("name", "n_number")
+    ]
 
 
 ######################################################
@@ -1167,23 +1196,17 @@ class LogsheetTowplaneForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         allow_grounded_instance = kwargs.pop("allow_grounded_instance", False)
+        site_config = kwargs.pop("site_config", _NO_SITE_CONFIG)
+        towplane_options = kwargs.pop("towplane_options", None)
+        tow_pilot_options = kwargs.pop("tow_pilot_options", None)
         super().__init__(*args, **kwargs)
-        towplane_queryset = (
-            Towplane.objects.filter(is_active=True)
-            .annotate(
-                has_unresolved_grounding=Exists(
-                    MaintenanceIssue.objects.filter(
-                        towplane=OuterRef("pk"), grounded=True, resolved=False
-                    )
-                )
-            )
-            .filter(has_unresolved_grounding=False)
-        )
-        if self.instance.pk and self.instance.towplane_id:
+        if site_config is _NO_SITE_CONFIG:
+            site_config = SiteConfiguration.objects.first()
+        if towplane_options is not None and not self.is_bound:
+            towplane_queryset = Towplane.objects.none()
+        else:
             towplane_queryset = (
-                Towplane.objects.filter(
-                    Q(is_active=True) | Q(pk=self.instance.towplane_id)
-                )
+                Towplane.objects.filter(is_active=True)
                 .annotate(
                     has_unresolved_grounding=Exists(
                         MaintenanceIssue.objects.filter(
@@ -1191,42 +1214,101 @@ class LogsheetTowplaneForm(forms.ModelForm):
                         )
                     )
                 )
-                .filter(
-                    Q(has_unresolved_grounding=False)
-                    | (
-                        Q(pk=self.instance.towplane_id)
-                        if allow_grounded_instance
-                        else Q(pk=None)
+                .filter(has_unresolved_grounding=False)
+            )
+            if self.instance.pk and self.instance.towplane_id:
+                towplane_queryset = (
+                    Towplane.objects.filter(
+                        Q(is_active=True) | Q(pk=self.instance.towplane_id)
+                    )
+                    .annotate(
+                        has_unresolved_grounding=Exists(
+                            MaintenanceIssue.objects.filter(
+                                towplane=OuterRef("pk"), grounded=True, resolved=False
+                            )
+                        )
+                    )
+                    .filter(
+                        Q(has_unresolved_grounding=False)
+                        | (
+                            Q(pk=self.instance.towplane_id)
+                            if allow_grounded_instance
+                            else Q(pk=None)
+                        )
                     )
                 )
-            )
-        for virtual_n_number in Towplane.VIRTUAL_N_NUMBERS:
-            towplane_queryset = towplane_queryset.exclude(
-                n_number__iexact=virtual_n_number
-            )
+            for virtual_n_number in Towplane.VIRTUAL_N_NUMBERS:
+                towplane_queryset = towplane_queryset.exclude(
+                    n_number__iexact=virtual_n_number
+                )
         self.fields["towplane"].queryset = towplane_queryset.order_by(
             "name", "n_number"
         )
         self.fields["towplane"].widget.attrs.update(
             {"class": "form-select form-select-sm"}
         )
-        tow_pilot_queryset = get_active_members_with_role("towpilot")
-        if self.instance.pk and self.instance.tow_pilot_id:
-            tow_pilot_queryset = (
-                tow_pilot_queryset
-                | Member.objects.filter(pk=self.instance.tow_pilot_id)
-            ).distinct()
-        try:
-            config = SiteConfiguration.objects.first()
-        except Exception:
-            config = None
+        if towplane_options is not None:
+            options = towplane_options
+            option_ids = {option[2] for option in options}
+            if self.instance.pk and self.instance.towplane_id not in option_ids:
+                towplane = self.instance.towplane
+                options = sorted(
+                    [
+                        *options,
+                        (towplane.name, towplane.n_number, towplane.pk, str(towplane)),
+                    ],
+                    key=lambda option: (option[0], option[1]),
+                )
+            self.fields["towplane"].choices = [
+                ("", self.fields["towplane"].empty_label),
+                *((towplane_id, label) for _, _, towplane_id, label in options),
+            ]
+
+        if tow_pilot_options is not None and not self.is_bound:
+            tow_pilot_queryset = Member.objects.none()
+        else:
+            tow_pilot_queryset = get_active_members_with_role(
+                "towpilot", site_config=site_config
+            )
+            if self.instance.pk and self.instance.tow_pilot_id:
+                tow_pilot_queryset = (
+                    tow_pilot_queryset
+                    | Member.objects.filter(pk=self.instance.tow_pilot_id)
+                ).distinct()
         self.fields["tow_pilot"].queryset = tow_pilot_queryset.order_by(
-            *get_member_name_ordering(config)
+            *_member_name_ordering(site_config)
         )
+        if tow_pilot_options is not None:
+            options = tow_pilot_options
+            option_ids = {option[1] for option in options}
+            if (
+                self.instance.pk
+                and self.instance.tow_pilot_id
+                and self.instance.tow_pilot_id not in option_ids
+            ):
+                member = self.instance.tow_pilot
+                options = sorted(
+                    [
+                        *options,
+                        (
+                            tuple(
+                                getattr(member, field)
+                                for field in _member_name_ordering(site_config)
+                            ),
+                            member.pk,
+                            str(member),
+                        ),
+                    ],
+                    key=lambda option: option[0],
+                )
+            self.fields["tow_pilot"].choices = [
+                ("", "—"),
+                *((member_id, label) for _, member_id, label in options),
+            ]
         # Use the configurable tow-pilot role title (SiteConfiguration) so the
         # roster label stays consistent with the duty crew form.
         self.fields["tow_pilot"].label = (
-            config.towpilot_title if config else None
+            site_config.towpilot_title if site_config else None
         ) or "Tow Pilot"
         self.fields["tow_pilot"].empty_label = "—"
         self.fields["tow_pilot"].required = False
@@ -1265,9 +1347,13 @@ LogsheetTowplaneFormSet = modelformset_factory(
 )
 
 
-def rental_enabled() -> bool:
+def rental_enabled(site_config=_NO_SITE_CONFIG) -> bool:
     """Return True if the SiteConfiguration allows towplane rental charges."""
-    config = SiteConfiguration.objects.first()
+    config = (
+        SiteConfiguration.objects.first()
+        if site_config is _NO_SITE_CONFIG
+        else site_config
+    )
     return bool(config.allow_towplane_rental) if config else False
 
 
@@ -1290,11 +1376,22 @@ class TowplaneRentalChargeForm(forms.ModelForm):
         }
 
     def __init__(self, *args, **kwargs):
+        site_config = kwargs.pop("site_config", _NO_SITE_CONFIG)
+        member_options = kwargs.pop("member_options", None)
         super().__init__(*args, **kwargs)
-        self.fields["member"].queryset = get_active_members()
+        if member_options is not None and not self.is_bound:
+            member_queryset = Member.objects.none()
+        else:
+            member_queryset = get_active_members(site_config=site_config)
+        self.fields["member"].queryset = member_queryset
         self.fields["member"].empty_label = "—"
         self.fields["member"].required = False
         self.fields["member"].widget.attrs["class"] = "form-select"
+        if member_options is not None:
+            self.fields["member"].choices = [
+                ("", self.fields["member"].empty_label),
+                *member_options,
+            ]
         self.fields["hours"].widget.attrs.update(
             {
                 "min": "0.0",

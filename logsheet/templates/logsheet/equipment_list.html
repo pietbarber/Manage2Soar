@@ -29,7 +29,7 @@
       <td>{{ g.make }}</td>
       <td>{{ g.model }}</td>
       <td>
-        {% if g.is_grounded %}
+        {% if g.has_unresolved_grounding %}
         <span class="badge bg-danger">Grounded</span>
         {% else %}
         <span class="badge bg-primary">Available</span>
@@ -70,7 +70,7 @@
       <td>{{ t.make }}</td>
       <td>{{ t.model }}</td>
       <td>
-        {% if t.is_grounded %}
+        {% if t.has_unresolved_grounding %}
         <span class="text-danger fw-bold">Grounded</span>
         {% else %}
         <span class="badge bg-primary">Available</span>
