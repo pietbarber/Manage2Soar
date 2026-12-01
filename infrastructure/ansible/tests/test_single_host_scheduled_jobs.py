@@ -134,3 +134,28 @@ def test_stats_dump_exports_are_blocked_in_all_media_serving_nginx_templates():
             assert rendered.index(private_location) < rendered.index(
                 f"location {media_url} {{"
             )
+
+
+def test_job_filter_respects_global_individual_and_stats_controls():
+    import pytest
+
+    pytest.importorskip("ansible", reason="Requires Ansible template evaluation")
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    expression = tasks[0]["ansible.builtin.set_fact"]["m2s_enabled_scheduled_jobs"]
+    all_names = {job["name"] for job in defaults["m2s_scheduled_jobs"]}
+    for overrides, excluded in [
+        ({}, set()),
+        (
+            {"m2s_disabled_scheduled_jobs": ["notify-aging-logsheets"]},
+            {"notify-aging-logsheets"},
+        ),
+        ({"m2s_stats_dump_outbox_enabled": False}, {"process-stats-dump-outbox"}),
+        ({"m2s_cronjobs_enabled": False}, all_names),
+    ]:
+        templar = Templar(loader=DataLoader(), variables=defaults | overrides)
+        selected = templar.template(expression)
+        assert {job["name"] for job in selected} == all_names - excluded

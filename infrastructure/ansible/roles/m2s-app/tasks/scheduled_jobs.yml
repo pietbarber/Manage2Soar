@@ -2,13 +2,21 @@
 - name: Select Django scheduled jobs enabled on this host
   ansible.builtin.set_fact:
     m2s_enabled_scheduled_jobs: >-
-      {{
-        m2s_scheduled_jobs
-        if m2s_stats_dump_outbox_enabled | bool
-        else m2s_scheduled_jobs
-             | rejectattr('name', 'equalto', 'process-stats-dump-outbox')
-             | list
-      }}
+      {{ m2s_scheduled_jobs
+         | rejectattr('name', 'in', m2s_disabled_scheduled_jobs
+             + ([] if m2s_stats_dump_outbox_enabled | bool
+                else ['process-stats-dump-outbox']))
+         | list if m2s_cronjobs_enabled | bool else [] }}
+
+- name: Ensure scheduled job log exists
+  ansible.builtin.file:
+    path: "{{ m2s_log_dir }}/cron.log"
+    state: touch
+    owner: "{{ m2s_app_user }}"
+    group: "{{ m2s_app_group }}"
+    mode: "0640"
+    access_time: preserve
+    modification_time: preserve
 
 - name: Find installed Django scheduled job timers
   ansible.builtin.find:

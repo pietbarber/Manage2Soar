@@ -562,6 +562,18 @@ Manually request certificate:
 sudo certbot --nginx -d your-domain.com
 ```
 
+## Single-host scheduled tasks
+
+The app role installs systemd timers matching the active GKE Django jobs.
+Use `m2s_cronjobs_enabled: false` to disable them all, or set
+`m2s_disabled_scheduled_jobs` to a list of job names to disable individually.
+Redeploy with `--tags scheduled_jobs` to apply these controls. The separate
+login-attempt cleanup timer is managed independently.
+Output is appended to `/var/log/m2s/cron.log` with daily rotation.
+See [scheduled Django jobs](../../docs/single-host-ansible-deployment.md#scheduled-django-jobs)
+for schedules, configuration, exclusions, and VM validation, and
+[cronjob architecture](../../docs/cronjob-architecture.md) for locking.
+
 ## Security Recommendations
 
 1. **Firewall**: Enable UFW and only allow ports 22, 80, 443
