@@ -21,7 +21,7 @@ from siteconfig.models import MembershipStatus
 def _ensure_full_member_status():
     MembershipStatus.objects.update_or_create(
         name="Full Member",
-        defaults={"is_active": True},
+        defaults={"is_active": True, "can_be_pilot": True},
     )
 
 
@@ -574,6 +574,37 @@ def test_progress_dashboard_dropdown_shows_logbook_link(client):
     assert response.status_code == 200
     content = response.content.decode()
     assert reverse("instructors:member_logbook_member", args=[student.pk]) in content
+
+
+@pytest.mark.django_db
+def test_progress_dashboard_only_shows_active_eligible_pilots(client):
+    _ensure_full_member_status()
+    MembershipStatus.objects.update_or_create(
+        name="Family Member", defaults={"is_active": True, "can_be_pilot": False}
+    )
+    MembershipStatus.objects.update_or_create(
+        name="Inactive Pilot", defaults={"is_active": False, "can_be_pilot": True}
+    )
+    instructor = _make_member("eligibility_instructor", instructor=True)
+    student = _make_member("eligible_student")
+    transition = _make_member("eligible_transition", glider_rating="transition")
+    rated = _make_member("eligible_rated", glider_rating="private")
+    family = _make_member("ineligible_family")
+    family.membership_status = "Family Member"
+    family.save(update_fields=["membership_status"])
+    inactive = _make_member("inactive_pilot", glider_rating="private")
+    inactive.membership_status = "Inactive Pilot"
+    inactive.save(update_fields=["membership_status"])
+
+    client.force_login(instructor)
+    response = client.get(reverse("instructors:instructors-dashboard"))
+
+    assert response.status_code == 200
+    students = {row["member"].pk for row in response.context["students_data"]}
+    rated_pilots = {row["member"].pk for row in response.context["rated_data"]}
+    assert {student.pk, transition.pk} <= students
+    assert rated.pk in rated_pilots
+    assert not {family.pk, inactive.pk} & (students | rated_pilots)
 
 
 @pytest.mark.django_db
@@ -1397,6 +1428,14 @@ def test_progress_dashboard_pending_reports_include_flight_count(client):
     content = response.content.decode()
     # The flight count should appear in the table
     assert "3 flights" in content
+
+    MembershipStatus.objects.update_or_create(
+        name="Family Member", defaults={"is_active": True, "can_be_pilot": False}
+    )
+    student.membership_status = "Family Member"
+    student.save(update_fields=["membership_status"])
+    response = client.get(reverse("instructors:instructors-dashboard"))
+    assert not response.context["pending_reports"]
 
 
 @pytest.mark.django_db
