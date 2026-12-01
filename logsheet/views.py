@@ -88,6 +88,7 @@ from .models import (
 )
 from .permissions import has_logsheet_finance_access, has_stats_dump_export_access
 from .services import finalize_logsheet_financials
+from .utils.aircraft import get_available_gliders
 from .utils.finalization_email import enqueue_finalization_summary_email_job
 from .utils.flight_charges import effective_rental_cost as _effective_rental_cost
 from .utils.flight_charges import (
@@ -2379,7 +2380,7 @@ def edit_flight(request, logsheet_pk, flight_pk):
     # Build sorted glider list for template
     from logsheet.models import Glider
 
-    gliders = Glider.objects.all()
+    gliders = list(get_available_gliders())
 
     def glider_sort_key(g):
         group = (
@@ -2398,9 +2399,7 @@ def edit_flight(request, logsheet_pk, flight_pk):
             secondary = g.n_number or g.competition_number or g.model or ""
         return (group, secondary)
 
-    gliders_sorted = sorted(
-        [g for g in gliders if not g.is_grounded], key=glider_sort_key
-    )
+    gliders_sorted = sorted(gliders, key=glider_sort_key)
     # Split into optgroup categories
     club_gliders = [g for g in gliders_sorted if g.club_owned and g.is_active]
     club_private = [g for g in gliders_sorted if not g.club_owned and g.is_active]
@@ -2441,7 +2440,12 @@ def edit_flight(request, logsheet_pk, flight_pk):
 
     if request.method == "POST":
         try:
-            form = FlightForm(request.POST, instance=flight, logsheet=logsheet)
+            form = FlightForm(
+                request.POST,
+                instance=flight,
+                logsheet=logsheet,
+                available_gliders=gliders,
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2525,7 +2529,9 @@ def edit_flight(request, logsheet_pk, flight_pk):
         )
     else:
         try:
-            form = FlightForm(instance=flight, logsheet=logsheet)
+            form = FlightForm(
+                instance=flight, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2592,7 +2598,7 @@ def add_flight(request, logsheet_pk):
 
     from logsheet.models import Glider
 
-    gliders = Glider.objects.all()
+    gliders = list(get_available_gliders())
 
     def glider_sort_key(g):
         group = (
@@ -2610,9 +2616,7 @@ def add_flight(request, logsheet_pk):
             secondary = g.n_number or g.competition_number or g.model or ""
         return (group, secondary)
 
-    gliders_sorted = sorted(
-        [g for g in gliders if not g.is_grounded], key=glider_sort_key
-    )
+    gliders_sorted = sorted(gliders, key=glider_sort_key)
     club_gliders = [g for g in gliders_sorted if g.club_owned and g.is_active]
     club_private = [g for g in gliders_sorted if not g.club_owned and g.is_active]
     inactive_gliders = [g for g in gliders_sorted if not g.is_active]
@@ -2651,7 +2655,9 @@ def add_flight(request, logsheet_pk):
 
     if request.method == "POST":
         try:
-            form = FlightForm(request.POST, logsheet=logsheet)
+            form = FlightForm(
+                request.POST, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -2752,7 +2758,9 @@ def add_flight(request, logsheet_pk):
             initial["towplane"] = logsheet.default_towplane_id
 
         try:
-            form = FlightForm(initial=initial, logsheet=logsheet)
+            form = FlightForm(
+                initial=initial, logsheet=logsheet, available_gliders=gliders
+            )
         except ImproperlyConfigured as exc:
             return _setup_error_response(exc)
         except Exception as exc:
@@ -4240,11 +4248,27 @@ def add_maintenance_issue_standalone(request):
 
 @active_member_required
 def equipment_list(request):
-    gliders = Glider.objects.filter(is_active=True, club_owned=True).order_by(
-        "n_number"
+    gliders = (
+        Glider.objects.filter(is_active=True, club_owned=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    glider_id=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .order_by("n_number")
     )
-    towplanes = Towplane.objects.filter(is_active=True, club_owned=True).order_by(
-        "n_number"
+    towplanes = (
+        Towplane.objects.filter(is_active=True, club_owned=True)
+        .annotate(
+            has_unresolved_grounding=Exists(
+                MaintenanceIssue.objects.filter(
+                    towplane_id=OuterRef("pk"), grounded=True, resolved=False
+                )
+            )
+        )
+        .order_by("n_number")
     )
     return render(
         request,

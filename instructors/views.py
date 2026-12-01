@@ -61,6 +61,7 @@ from instructors.utils import (
     classify_logbook_flight_minutes,
     get_flight_summary_for_member,
     get_logbook_glider_time_summary,
+    get_student_lesson_max_scores,
     has_logbook_instructor_context,
     send_instruction_report_email,
 )
@@ -427,41 +428,22 @@ def fill_instruction_report(request, student_id, report_date):
     else:
         # GET: build empty form/formset (report may be None)
         report_form = InstructionReportForm(instance=report)
+        existing_scores = (
+            dict(report.lesson_scores.values_list("lesson_id", "score"))
+            if report
+            else {}
+        )
         initial_data = []
         for lesson in lessons:
-            if report:
-                existing = LessonScore.objects.filter(
-                    report=report, lesson=lesson
-                ).first()
-                val = existing.score if existing else ""
-            else:
-                val = ""
-            initial_data.append({"lesson": lesson.id, "score": val})
+            initial_data.append(
+                {"lesson": lesson.id, "score": existing_scores.get(lesson.id, "")}
+            )
 
         formset = LessonScoreSimpleFormSet(initial=initial_data)
 
     # Calculate max scores for each lesson for this student
-    max_scores = []
-    for lesson in lessons:
-        # Get all scores for this lesson and student (both ground and flight)
-        ground_scores = GroundLessonScore.objects.filter(
-            session__student=student, lesson=lesson
-        ).values_list("score", flat=True)
-
-        flight_scores = LessonScore.objects.filter(
-            report__student=student, lesson=lesson
-        ).values_list("score", flat=True)
-
-        all_scores = list(ground_scores) + list(flight_scores)
-
-        # Convert scores to integers for comparison (skip "!" scores)
-        numeric_scores = []
-        for score in all_scores:
-            if score and score != "!" and score.isdigit():
-                numeric_scores.append(int(score))
-
-        max_score = str(max(numeric_scores)) if numeric_scores else ""
-        max_scores.append(max_score)
+    score_maxima = get_student_lesson_max_scores(student)
+    max_scores = [score_maxima.get(lesson.id, "") for lesson in lessons]
 
     form_rows = list(zip(formset.forms, lessons, max_scores))
 
@@ -1055,28 +1037,9 @@ def log_ground_instruction(request):
         formset = GroundLessonScoreFormSet(initial=initial)
 
     # Calculate max scores for each lesson if we have a student
-    max_scores = []
     if student:
-        for lesson in lessons:
-            # Get all scores for this lesson and student (both ground and flight)
-            ground_scores = GroundLessonScore.objects.filter(
-                session__student=student, lesson=lesson
-            ).values_list("score", flat=True)
-
-            flight_scores = LessonScore.objects.filter(
-                report__student=student, lesson=lesson
-            ).values_list("score", flat=True)
-
-            all_scores = list(ground_scores) + list(flight_scores)
-
-            # Convert scores to integers for comparison (skip "!" scores)
-            numeric_scores = []
-            for score in all_scores:
-                if score and score != "!" and score.isdigit():
-                    numeric_scores.append(int(score))
-
-            max_score = str(max(numeric_scores)) if numeric_scores else ""
-            max_scores.append(max_score)
+        score_maxima = get_student_lesson_max_scores(student)
+        max_scores = [score_maxima.get(lesson.id, "") for lesson in lessons]
     else:
         max_scores = [""] * len(lessons)
 

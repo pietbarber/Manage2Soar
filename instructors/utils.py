@@ -31,6 +31,24 @@ OVERDUE_SPR_NOTIFICATION_FRAGMENT = "overdue Student Progress Report"
 PENDING_SPR_NOTIFICATION_FRAGMENT = "pending Student Progress Report"
 
 
+def get_student_lesson_max_scores(student):
+    """Collect numeric lesson maxima across flight and ground history in two queries."""
+    max_scores = {}
+    score_sets = (
+        GroundLessonScore.objects.filter(session__student=student)
+        .order_by()
+        .values_list("lesson_id", "score"),
+        LessonScore.objects.filter(report__student=student)
+        .order_by()
+        .values_list("lesson_id", "score"),
+    )
+    for scores in score_sets:
+        for lesson_id, score in scores:
+            if score and score != "!" and score.isdigit():
+                max_scores[lesson_id] = max(max_scores.get(lesson_id, 0), int(score))
+    return {lesson_id: str(score) for lesson_id, score in max_scores.items()}
+
+
 def get_spr_escalation_level(days_overdue):
     """Determine escalation level for an overdue SPR based on age in days."""
     if days_overdue >= 30:

@@ -8,6 +8,7 @@ from django.forms import BaseModelFormSet, modelformset_factory
 from tinymce.widgets import TinyMCE
 
 from logsheet.models import Glider, MaintenanceIssue, Towplane
+from logsheet.utils.aircraft import get_available_gliders
 from members.models import Member
 from members.utils.membership import get_active_membership_statuses
 from siteconfig.models import MembershipStatus, SiteConfiguration
@@ -383,6 +384,7 @@ class FlightForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         # Extract logsheet parameter for validation
         self.logsheet = kwargs.pop("logsheet", None)
+        available_gliders = kwargs.pop("available_gliders", None)
         super().__init__(*args, **kwargs)
         # Ensure launch_time and landing_time are always formatted as HH:MM (no seconds)
         for field_name in ["launch_time", "landing_time"]:
@@ -642,41 +644,20 @@ class FlightForm(forms.ModelForm):
         # Split with field removed for issue #165
 
         # Custom towplane sort: club-owned active first, then others, with optgroup labels
-        towplanes = [
-            tp for tp in Towplane.objects.all() if tp.is_active and not tp.is_grounded
-        ]
-        club_towplanes = sorted(
-            [tp for tp in towplanes if tp.club_owned], key=lambda t: t.name
-        )
-        other_towplanes = sorted(
-            [tp for tp in towplanes if not tp.club_owned], key=lambda t: t.name
-        )
-
-        # Build grouped choices for the select widget
-        towplane_choices = []
-        if club_towplanes:
-            towplane_choices.append(
-                ("Club towplanes", [(tp.pk, str(tp)) for tp in club_towplanes])
-            )
-        if other_towplanes:
-            towplane_choices.append(
-                ("Other", [(tp.pk, str(tp)) for tp in other_towplanes])
-            )
-
-        self.fields["towplane"].choices = towplane_choices
+        self.fields["towplane"].choices = get_towplane_closeout_choices()
         # Optionally, add a visual divider for winch/self-launch if needed
         # (Assumes these are represented as special Towplane objects or handled elsewhere)
 
         # Custom glider sort: club two-seaters, club one-seaters, private active, inactive
-        gliders = Glider.objects.all()
+        gliders = (
+            get_available_gliders() if available_gliders is None else available_gliders
+        )
 
         def glider_sort_key(g):
             # 0 for club-owned, active, two-seater; 1 for all others
             return 0 if g.club_owned and g.is_active and g.seats == 2 else 1
 
-        gliders_sorted = sorted(
-            [g for g in gliders if not g.is_grounded], key=glider_sort_key
-        )
+        gliders_sorted = sorted(gliders, key=glider_sort_key)
         self.fields["glider"].choices = [(g.pk, str(g)) for g in gliders_sorted]
 
         # Simple sequential altitude choices (0-7000 in 100ft steps)
