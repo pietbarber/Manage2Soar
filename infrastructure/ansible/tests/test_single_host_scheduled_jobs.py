@@ -146,6 +146,12 @@ def test_job_filter_respects_global_individual_and_stats_controls():
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
     tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
     expression = tasks[0]["ansible.builtin.set_fact"]["m2s_enabled_scheduled_jobs"]
+    try:
+        from ansible.template import trust_as_template
+    except ImportError:
+        pass  # Ansible < 2.19 does not enforce template trust.
+    else:
+        expression = trust_as_template(expression)
     all_names = {job["name"] for job in defaults["m2s_scheduled_jobs"]}
     for overrides, excluded in [
         ({}, set()),
