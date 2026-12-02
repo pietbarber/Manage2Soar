@@ -228,6 +228,14 @@ Deployment docs:
 - Workflow and business-process docs: [docs/workflows/](docs/workflows/)
 - App-level technical docs: each app's `docs/` directory
 - Additional operational runbooks and guides: [docs/](docs/)
+- Production workstation checklist: [docs/checklists/production-setup.md](docs/checklists/production-setup.md)
+- Deployment and diagnostic scripts: [infrastructure/scripts/](infrastructure/scripts/)
+- Roadmap and contribution opportunities: [roadmap.md](roadmap.md)
+
+Repository conventions: keep agent instructions and tool configuration at the
+root; place operational scripts in `infrastructure/scripts/`, historical
+Kubernetes references in `infrastructure/k8s/`, and setup checklists in
+`docs/checklists/`. Active GKE manifests remain with the Ansible deployment role.
 
 ## Contributing
 

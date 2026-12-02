@@ -1,5 +1,22 @@
 # Infrastructure Scripts
 
+Run the following commands from the repository root:
+
+- `./infrastructure/scripts/quick-deploy.sh --help`: usage for the emergency
+  GKE deployment script. Deploying requires `--break-glass` and interactive
+  confirmation; use the normal Ansible deployment for routine updates.
+- `./infrastructure/scripts/emergency-ssh-access.sh`: add your current public IP
+  to the production SSH firewall rules. See the
+  [emergency access runbook](../../docs/runbooks/emergency-puerto-rico-access.md).
+- `.venv/bin/python infrastructure/scripts/verify_static_files.py`: inspect
+  Django static storage configuration and check remote asset URLs using the
+  configured environment.
+
+See the [production setup checklist](../../docs/checklists/production-setup.md)
+for workstation prerequisites. Historical Kubernetes references live in
+[`infrastructure/k8s/`](../k8s/); active GKE resources are rendered by the
+Ansible role under `infrastructure/ansible/roles/gke-deploy/templates/`.
+
 ## Refresh a local test database
 
 `refresh-local-db-from-single-host.sh` captures a fresh custom-format backup

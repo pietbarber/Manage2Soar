@@ -83,7 +83,7 @@ STATIC_URL=https://storage.googleapis.com/skyline-soaring-storage/ssc/static/
 - ✅ **Multi-Tenant Deployment Guide**: `/docs/multi-tenant-deployment.md`
 - ✅ **Environment Templates**: Complete .env configurations for each club
 - ✅ **Kubernetes Deployment**: Multi-club deployment specifications
-- ✅ **Verification Script**: `verify_static_files.py`
+- ✅ **Verification Script**: `infrastructure/scripts/verify_static_files.py`
 
 ## Benefits Achieved
 

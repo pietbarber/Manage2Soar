@@ -16,7 +16,7 @@ from django.conf import settings
 from django.core.files.storage import storages
 
 # Add the project root to Python path
-project_root = Path(__file__).parent
+project_root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project_root))
 
 # Set up Django
