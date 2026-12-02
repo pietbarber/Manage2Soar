@@ -2,6 +2,11 @@
 
 This directory contains Ansible playbooks and roles for deploying Manage2Soar. Three deployment options are available:
 
+Run playbooks from this directory so Ansible loads `ansible.cfg`, including
+readable YAML task results with multiline deployment summaries and DNS records.
+When running from another directory, set `ANSIBLE_CONFIG` to the absolute path
+of this directory's `ansible.cfg`.
+
 | Deployment Type | Best For | Cost | Complexity |
 |----------------|----------|------|------------|
 | **[Single-Host](#single-host-deployment)** | Small-medium clubs, self-hosted | ~$12-24/month VPS | Low |

@@ -188,9 +188,9 @@
             - View Django logs: journalctl -u gunicorn -f
             - Restart application: systemctl restart gunicorn
             - View NGINX logs: tail -f /var/log/nginx/access.log
-            {% if mail_server_enabled | default(false) %}
+          {% if mail_server_enabled | default(false) %}
             - View mail logs: tail -f /var/log/mail.log
             - Test mail: echo "Test" | mail -s "Test" your@email.com
-            {% endif %}
+          {% endif %}
 
           ========================================
