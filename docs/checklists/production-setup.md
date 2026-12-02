@@ -1,6 +1,8 @@
 # Production Deployment Readiness Checklist
 
-Use this checklist to track your laptop setup progress for production deployments.
+Use this checklist to track your laptop setup progress for GKE production deployments.
+Run repository commands from the checkout root unless a step says otherwise.
+The standard deployment path is Ansible; quick deploy is for emergencies only.
 
 ## Phase 1: Install Tools
 
@@ -50,8 +52,10 @@ Use this checklist to track your laptop setup progress for production deployment
 
 **You have two options:**
 
-### Option A: Quick Deploy (Recommended for now)
-Use `quick-deploy.sh` - builds Docker image, pushes to GCR, updates Kubernetes deployments.
+### Option A: Quick Deploy (Emergency only)
+Use `infrastructure/scripts/quick-deploy.sh --break-glass` only when bypassing
+the normal Ansible deployment is necessary. It builds and pushes a Docker image
+and updates Kubernetes deployments.
 
 **Prerequisites:**
 - ✅ kubectl access (done)
@@ -64,7 +68,7 @@ Use `quick-deploy.sh` - builds Docker image, pushes to GCR, updates Kubernetes d
 newgrp docker
 
 # Deploy current code
-./quick-deploy.sh
+./infrastructure/scripts/quick-deploy.sh --break-glass
 
 # It will:
 # 1. Build: docker build -t gcr.io/manage2soar/manage2soar:TIMESTAMP-HASH .
@@ -73,7 +77,7 @@ newgrp docker
 # 4. Wait for rollout: kubectl rollout status ...
 ```
 
-### Option B: Full Ansible Setup (For complete infrastructure management)
+### Option B: Ansible Setup (Default deployment path)
 Required for: secrets management, database provisioning, cluster provisioning, multi-tenant config.
 
 - [ ] Vault password file configured: `~/.ansible_vault_pass`
@@ -148,16 +152,16 @@ ansible-playbook -i inventory/gcp_app.yml \
 
 Your laptop is now production-ready! Choose your deployment method:
 
-### Quick Deploy (Immediate code deployments)
+### Quick Deploy (Emergency only)
 ```bash
 # Make script executable (first time only)
-chmod +x quick-deploy.sh
+chmod +x infrastructure/scripts/quick-deploy.sh
 
 # Activate docker group
 newgrp docker
 
 # Deploy current HEAD
-./quick-deploy.sh
+./infrastructure/scripts/quick-deploy.sh --break-glass
 ```
 
 **Current Status (determine at runtime):**
@@ -216,9 +220,9 @@ If something goes wrong, check:
 
 ## 📚 Documentation
 
-- Full setup guide: [docs/admin-workstation-setup.md](docs/admin-workstation-setup.md)
-- Infrastructure overview: [infrastructure/README.md](infrastructure/README.md)
-- GCP database deployment: [infrastructure/docs/gcp-database-deployment.md](infrastructure/docs/gcp-database-deployment.md)
+- Full setup guide: [docs/admin-workstation-setup.md](../../docs/admin-workstation-setup.md)
+- Infrastructure overview: [infrastructure/README.md](../../infrastructure/README.md)
+- GCP database deployment: [infrastructure/docs/gcp-database-deployment.md](../../infrastructure/docs/gcp-database-deployment.md)
 
 ## 🔐 Security Reminders
 

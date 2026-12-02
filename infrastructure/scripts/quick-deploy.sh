@@ -12,7 +12,7 @@ set -e
 # Use this when you just want to deploy code changes without Ansible
 #
 # BREAK-GLASS USAGE ONLY:
-#   ./quick-deploy.sh --break-glass
+#   ./infrastructure/scripts/quick-deploy.sh --break-glass
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -30,7 +30,7 @@ BREAK_GLASS_FLAG="--break-glass"
 BREAK_GLASS_ACK="I UNDERSTAND THIS BYPASSES IAC"
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo "Usage: ./quick-deploy.sh ${BREAK_GLASS_FLAG}"
+    echo "Usage: ./infrastructure/scripts/quick-deploy.sh ${BREAK_GLASS_FLAG}"
     echo ""
     echo "This script is break-glass only and bypasses the normal Ansible IaC flow."
     echo "Preferred path:"
@@ -45,7 +45,7 @@ if [[ "${1:-}" != "${BREAK_GLASS_FLAG}" ]]; then
     echo "  cd infrastructure/ansible && ansible-playbook -i inventory/gcp_app.yml --vault-password-file ~/.ansible_vault_pass playbooks/gcp-app-deploy.yml"
     echo ""
     echo "If you must bypass Ansible for an emergency deploy, rerun with:"
-    echo "  ./quick-deploy.sh ${BREAK_GLASS_FLAG}"
+    echo "  ./infrastructure/scripts/quick-deploy.sh ${BREAK_GLASS_FLAG}"
     exit 1
 fi
 
@@ -55,6 +55,10 @@ if [[ "$REPLY" != "${BREAK_GLASS_ACK}" ]]; then
     echo "Deployment cancelled"
     exit 1
 fi
+
+# Resolve the checkout root for git commands and the Docker build context.
+REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
 
 # Generate timestamp and git hash
 TIMESTAMP=$(date +%Y%m%d-%H%M)

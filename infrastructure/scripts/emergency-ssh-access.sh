@@ -7,13 +7,13 @@
 # Remember to remove your IP when you return home.
 #
 # Usage from ANYWHERE with gcloud installed:
-#   ./emergency-ssh-access.sh
+#   ./infrastructure/scripts/emergency-ssh-access.sh
 #
 # Or from ANY computer with a browser:
 #   1. Go to: https://shell.cloud.google.com
 #   2. Download and review the script before running:
 #        TAG_OR_COMMIT="main"  # or pin to a specific tag/commit
-#        curl -s -o emergency-ssh-access.sh "https://raw.githubusercontent.com/pietbarber/Manage2Soar/${TAG_OR_COMMIT}/emergency-ssh-access.sh"
+#        curl -s -o emergency-ssh-access.sh "https://raw.githubusercontent.com/pietbarber/Manage2Soar/${TAG_OR_COMMIT}/infrastructure/scripts/emergency-ssh-access.sh"
 #        less emergency-ssh-access.sh   # review before executing
 #        bash emergency-ssh-access.sh
 #

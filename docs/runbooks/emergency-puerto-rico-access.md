@@ -57,7 +57,7 @@ kubectl rollout restart deployment/django-app-masa -n tenant-masa
 
 ```bash
 # Quick method - run the emergency script
-./emergency-ssh-access.sh
+./infrastructure/scripts/emergency-ssh-access.sh
 
 # It will:
 # 1. Get your current IP
@@ -208,7 +208,7 @@ kubectl rollout status deployment/django-app-ssc -n tenant-ssc
 **From local laptop (if you have Docker):**
 ```bash
 # Same as above, but run locally
-./quick-deploy.sh  # Uses the script you already have
+./infrastructure/scripts/quick-deploy.sh --break-glass  # Uses the script you already have
 ```
 
 ### Issue: "Email not sending"
@@ -317,7 +317,7 @@ gcloud compute ssh m2s-database --zone=us-east1-b --project=manage2soar -- "df -
 Before you leave for Puerto Rico:
 
 - [ ] Commit and push all code changes to GitHub
-- [ ] Test `./emergency-ssh-access.sh` works from your laptop
+- [ ] Test `./infrastructure/scripts/emergency-ssh-access.sh` works from your laptop
 - [ ] Verify you can access Google Cloud Console on phone
 - [ ] Bookmark these URLs on phone:
   - https://console.cloud.google.com/?project=manage2soar
@@ -325,7 +325,7 @@ Before you leave for Puerto Rico:
   - https://github.com/pietbarber/Manage2Soar
 - [ ] Save this runbook as PDF on phone
 - [ ] Make sure phone has gcloud authenticator app (if using 2FA)
-- [ ] Test you can clone repository and run `quick-deploy.sh`
+- [ ] Test you can clone repository and run `infrastructure/scripts/quick-deploy.sh --break-glass`
 
 ---
 
