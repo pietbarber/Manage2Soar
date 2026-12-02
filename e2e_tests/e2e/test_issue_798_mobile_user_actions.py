@@ -9,7 +9,10 @@ class TestIssue798MobileUserActions(DjangoPlaywrightTestCase):
 
     def setUp(self):
         super().setUp()
-        HomePageContent.objects.get_or_create(
+        # update_or_create (not get_or_create) so this fixture overrides the
+        # placeholder rows seeded by migration cms.0022 on a fresh database,
+        # keeping the test independent of migration state / earlier flushes.
+        HomePageContent.objects.update_or_create(
             slug="home",
             defaults={
                 "title": "Public Home",
@@ -17,7 +20,7 @@ class TestIssue798MobileUserActions(DjangoPlaywrightTestCase):
                 "content": "<p>Public homepage content</p>",
             },
         )
-        HomePageContent.objects.get_or_create(
+        HomePageContent.objects.update_or_create(
             slug="member-home",
             defaults={
                 "title": "Member Home",
