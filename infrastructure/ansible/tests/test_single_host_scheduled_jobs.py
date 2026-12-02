@@ -229,3 +229,21 @@ def test_cron_logging_retains_rename_rotation():
     assert "delaycompress" in policy
     assert "daily" in policy
     assert "create 0640" in policy
+
+
+def test_timer_reconciliation_precedes_log_maintenance():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    names = [task["name"] for task in tasks]
+    reconciliation = next(
+        name
+        for name in names
+        if name
+        in (
+            "Enable Django scheduled job timers",
+            "Reconcile Django scheduled job files and timer states",
+        )
+    )
+    assert names.index(reconciliation) < names.index("Ensure scheduled job log exists")
+    assert names.index("Install unprivileged scheduled job wrapper") < names.index(
+        reconciliation
+    )

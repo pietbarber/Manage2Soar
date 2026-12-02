@@ -8,20 +8,6 @@
                 else ['process-stats-dump-outbox']))
          | list if m2s_cronjobs_enabled | bool else [] }}
 
-- name: Ensure scheduled job log exists
-  ansible.builtin.file:
-    path: "{{ m2s_log_dir }}/cron.log"
-    state: touch
-    owner: "{{ m2s_app_user }}"
-    group: "{{ m2s_app_group }}"
-    mode: "0640"
-    access_time: preserve
-    modification_time: preserve
-  # The log directory is app-writable; never follow a substituted link as root.
-  become: true
-  become_user: "{{ m2s_app_user }}"
-  when: m2s_enabled_scheduled_jobs | length > 0
-
 - name: Find installed Django scheduled job timers
   ansible.builtin.find:
     paths: /etc/systemd/system
@@ -86,3 +72,18 @@
   loop_control:
     index_var: index
     label: "{{ item.name }}"
+
+# Apply exclusions before log maintenance, which may fail on an inaccessible path.
+- name: Ensure scheduled job log exists
+  ansible.builtin.file:
+    path: "{{ m2s_log_dir }}/cron.log"
+    state: touch
+    owner: "{{ m2s_app_user }}"
+    group: "{{ m2s_app_group }}"
+    mode: "0640"
+    access_time: preserve
+    modification_time: preserve
+  # The log directory is app-writable; never follow a substituted link as root.
+  become: true
+  become_user: "{{ m2s_app_user }}"
+  when: m2s_enabled_scheduled_jobs | length > 0
