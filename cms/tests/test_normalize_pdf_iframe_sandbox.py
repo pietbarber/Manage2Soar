@@ -723,9 +723,9 @@ def test_non_pdf_container_iframes_are_untouched(settings):
 
 @pytest.mark.django_db
 def test_normalizes_homepage_content(settings):
-    homepage = HomePageContent.objects.create(
+    homepage, _ = HomePageContent.objects.update_or_create(
         slug="home",
-        content=make_embed(UNTRUSTED_GCS_URL, sandbox=""),
+        defaults={"content": make_embed(UNTRUSTED_GCS_URL, sandbox="")},
     )
 
     call_command("normalize_pdf_iframe_sandbox", "--apply")

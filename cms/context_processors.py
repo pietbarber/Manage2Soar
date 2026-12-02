@@ -228,7 +228,11 @@ def _safe_resources_nav_items(request, footer=None):
 def footer_content(request):
     """
     Context processor to add footer content to all templates.
-    Only loads footer content for authenticated users.
+
+    Authenticated users get the member footer (slug ``footer``); its links are
+    promoted into the Resources drawer.  Anonymous users get the public footer
+    (slug ``public-footer``); its links deliberately do NOT feed the Resources
+    drawer (that is a member-only concept).
     """
     google_oauth_configured = bool(
         getattr(settings, "SOCIAL_AUTH_GOOGLE_OAUTH2_KEY", None)
@@ -253,8 +257,20 @@ def footer_content(request):
                 "resources_nav_items": _minimal_resources_nav_items(),
             }
     else:
-        return {
-            "footer_content": None,
-            "google_oauth_configured": google_oauth_configured,
-            "resources_nav_items": _safe_resources_nav_items(request),
-        }
+        try:
+            footer = HomePageContent.objects.filter(
+                slug="public-footer", audience="public"
+            ).first()
+            return {
+                "footer_content": footer,
+                "google_oauth_configured": google_oauth_configured,
+                "resources_nav_items": _safe_resources_nav_items(request),
+            }
+        except Exception:
+            # If CMS is not available or an unexpected error occurs, fail gracefully.
+            logger.exception("Failed to load footer content; using minimal resources")
+            return {
+                "footer_content": None,
+                "google_oauth_configured": google_oauth_configured,
+                "resources_nav_items": _minimal_resources_nav_items(),
+            }

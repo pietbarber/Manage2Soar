@@ -188,14 +188,16 @@ def test_resources_nav_includes_member_footer_links_for_active_member():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content=(
-            '<p><a href="https://example.com/weather">Weather</a> '
-            '<a href="https://www.weglide.org">WeGlide</a></p>'
-        ),
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": (
+                '<p><a href="https://example.com/weather">Weather</a> '
+                '<a href="https://www.weglide.org">WeGlide</a></p>'
+            ),
+        },
     )
 
     request = RequestFactory().get("/")
@@ -275,11 +277,13 @@ def test_resources_nav_dedupes_report_issue_link_from_footer():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content='<p><a href="/cms/feedback/">Report Website Issue</a></p>',
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": '<p><a href="/cms/feedback/">Report Website Issue</a></p>',
+        },
     )
 
     request = RequestFactory().get("/")
@@ -372,16 +376,18 @@ def test_resources_nav_filters_unsafe_footer_link_schemes():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content=(
-            '<p><a href="javascript:alert(1)">Bad JS</a> '
-            '<a href="data:text/plain,boom">Bad Data</a> '
-            '<a href="/cms/feedback/">Good Relative</a> '
-            '<a href="https://example.com/weather">Good HTTPS</a></p>'
-        ),
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": (
+                '<p><a href="javascript:alert(1)">Bad JS</a> '
+                '<a href="data:text/plain,boom">Bad Data</a> '
+                '<a href="/cms/feedback/">Good Relative</a> '
+                '<a href="https://example.com/weather">Good HTTPS</a></p>'
+            ),
+        },
     )
 
     request = RequestFactory().get("/")
@@ -403,14 +409,16 @@ def test_resources_nav_filters_protocol_relative_footer_links():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content=(
-            '<p><a href="//evil.example/tracker">Bad Protocol Relative</a> '
-            '<a href="/cms/feedback/">Good Relative</a></p>'
-        ),
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": (
+                '<p><a href="//evil.example/tracker">Bad Protocol Relative</a> '
+                '<a href="/cms/feedback/">Good Relative</a></p>'
+            ),
+        },
     )
 
     request = RequestFactory().get("/")
@@ -430,15 +438,17 @@ def test_resources_nav_filters_whitespace_prefixed_unsafe_links():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content=(
-            '<p><a href=" javascript:alert(1)">Bad JS Space</a> '
-            '<a href=" //evil.example/path">Bad Proto Space</a> '
-            '<a href=" https://example.com/weather ">Good HTTPS Space</a></p>'
-        ),
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": (
+                '<p><a href=" javascript:alert(1)">Bad JS Space</a> '
+                '<a href=" //evil.example/path">Bad Proto Space</a> '
+                '<a href=" https://example.com/weather ">Good HTTPS Space</a></p>'
+            ),
+        },
     )
 
     request = RequestFactory().get("/")
@@ -458,11 +468,13 @@ def test_resources_nav_normalizes_whitespace_for_footer_url_dedupe():
         password="testpass123",
         membership_status="Full Member",
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content='<p><a href=" /cms/feedback/ ">Report Website Issue Footer</a></p>',
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": '<p><a href=" /cms/feedback/ ">Report Website Issue Footer</a></p>',
+        },
     )
 
     request = RequestFactory().get("/")
@@ -575,3 +587,119 @@ def test_footer_content_logs_when_footer_query_fails(monkeypatch, caplog):
     assert context["resources_nav_items"] == [
         {"title": "Document Root", "url": reverse("cms:resources"), "rank": 0}
     ]
+
+
+@pytest.mark.django_db
+def test_anonymous_gets_public_footer():
+    """Anonymous visitors are given the public footer (issue #1172)."""
+    HomePageContent.objects.update_or_create(
+        slug="public-footer",
+        defaults={
+            "title": "Public Footer",
+            "audience": "public",
+            "content": "<p>Public footer content</p>",
+        },
+    )
+
+    request = RequestFactory().get("/")
+    request.user = AnonymousUser()
+    context = footer_content(request)
+
+    assert context["footer_content"] is not None
+    assert context["footer_content"].slug == "public-footer"
+
+
+@pytest.mark.django_db
+def test_anonymous_never_gets_member_footer():
+    """The member footer must not leak to anonymous visitors."""
+    HomePageContent.objects.update_or_create(
+        slug="footer",
+        defaults={
+            "title": "Member Footer",
+            "audience": "member",
+            "content": "<p>Member only footer</p>",
+        },
+    )
+    HomePageContent.objects.filter(slug="public-footer").delete()
+
+    request = RequestFactory().get("/")
+    request.user = AnonymousUser()
+    context = footer_content(request)
+
+    assert context["footer_content"] is None
+
+
+@pytest.mark.django_db
+def test_authenticated_member_still_gets_member_footer():
+    """Authenticated members keep receiving the member footer (unchanged)."""
+    member = User.objects.create_user(
+        username="footer_member",
+        password="testpass123",
+        membership_status="Full Member",
+    )
+    HomePageContent.objects.update_or_create(
+        slug="footer",
+        defaults={
+            "title": "Member Footer",
+            "audience": "member",
+            "content": "<p>Member footer</p>",
+        },
+    )
+    HomePageContent.objects.update_or_create(
+        slug="public-footer",
+        defaults={
+            "title": "Public Footer",
+            "audience": "public",
+            "content": "<p>Public footer</p>",
+        },
+    )
+
+    request = RequestFactory().get("/")
+    request.user = member
+    context = footer_content(request)
+
+    assert context["footer_content"] is not None
+    assert context["footer_content"].slug == "footer"
+
+
+@pytest.mark.django_db
+def test_anonymous_footer_fails_safely_when_query_raises(monkeypatch, caplog):
+    """A DB error loading the public footer degrades to a minimal Resources list."""
+    request = RequestFactory().get("/")
+    request.user = AnonymousUser()
+
+    def _raise(*args, **kwargs):
+        raise RuntimeError("simulated footer query failure")
+
+    monkeypatch.setattr(HomePageContent.objects, "filter", _raise)
+
+    with caplog.at_level("ERROR"):
+        context = footer_content(request)
+
+    assert context["footer_content"] is None
+    assert context["resources_nav_items"] == [
+        {"title": "Document Root", "url": reverse("cms:resources"), "rank": 0}
+    ]
+    assert "Failed to load footer content; using minimal resources" in caplog.text
+
+
+@pytest.mark.django_db
+def test_public_footer_links_not_in_resources_nav():
+    """Public footer links do not feed the member-only Resources drawer."""
+    HomePageContent.objects.update_or_create(
+        slug="public-footer",
+        defaults={
+            "title": "Public Footer",
+            "audience": "public",
+            "content": (
+                '<p><a href="https://example.com/public-link">Public Link</a></p>'
+            ),
+        },
+    )
+
+    request = RequestFactory().get("/")
+    request.user = AnonymousUser()
+    context = footer_content(request)
+
+    titles = [item["title"] for item in context["resources_nav_items"]]
+    assert "Public Link" not in titles
