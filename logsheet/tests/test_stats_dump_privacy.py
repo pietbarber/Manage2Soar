@@ -104,7 +104,11 @@ def test_download_rechecks_revoked_permission(client, export, revoke):
     owner_pk = export.requested_by_id
     if revoke == "permission":
         # The access gate checks the registered capability, so revoke it.
-        Member.objects.get(pk=owner_pk).user_permissions.all().delete()
+        # .clear() drops only this member's direct grant, leaving the
+        # Permission row and every other principal's grant untouched (a
+        # .delete() would remove the permission definition itself and
+        # cascade-delete grants for all users and groups).
+        Member.objects.get(pk=owner_pk).user_permissions.clear()
     elif revoke == "membership_status":
         Member.objects.filter(pk=owner_pk).update(membership_status="Inactive")
     else:  # is_active

@@ -172,6 +172,11 @@ TIME_ZONE = os.getenv("DJANGO_TIMEZONE", "America/New_York")
 USE_I18N = True
 USE_TZ = True
 
+# Django 6.0 changes the default scheme for URL fields from http to https.
+# Opt into that behavior now (our URLs are served over HTTPS) so we stop
+# emitting the RemovedInDjango60Warning transitional deprecation.
+FORMS_URLFIELD_ASSUME_HTTPS = True
+
 # Static files (CSS, JavaScript, Images) - LOCAL FILESYSTEM
 STATIC_URL = "/static/"
 STATIC_ROOT = os.getenv("STATIC_ROOT", "/var/www/m2s/static")
