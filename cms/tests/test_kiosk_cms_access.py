@@ -180,11 +180,13 @@ class TestKioskCMSAccess:
         """Homepage should show member-only CMS pages to kiosk sessions."""
         from cms.models import HomePageContent
 
-        page = HomePageContent.objects.create(
-            title="Member Home",
+        page, _ = HomePageContent.objects.update_or_create(
             slug="member-home",
-            audience="member",
-            content="<p>Member-only content</p>",
+            defaults={
+                "title": "Member Home",
+                "audience": "member",
+                "content": "<p>Member-only content</p>",
+            },
         )
         print(
             f"Created page: {page.title}, slug: {page.slug}, audience: {page.audience}"

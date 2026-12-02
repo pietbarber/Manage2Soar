@@ -7,7 +7,10 @@ from siteconfig.models import SiteConfiguration
 
 @pytest.mark.django_db
 def test_anonymous_navbar_shows_resources_drawer(client):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
 
     response = client.get(reverse("home"))
 
@@ -19,7 +22,10 @@ def test_anonymous_navbar_shows_resources_drawer(client):
 
 @pytest.mark.django_db
 def test_anonymous_navbar_is_simplified(client):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
 
     response = client.get(reverse("home"))
 
@@ -39,12 +45,17 @@ def test_anonymous_navbar_is_simplified(client):
 def test_member_navbar_shows_report_issue_and_no_welcome_prefix(
     client, django_user_model
 ):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     user = django_user_model.objects.create_user(
         username="navmember",
@@ -65,7 +76,10 @@ def test_member_navbar_shows_report_issue_and_no_welcome_prefix(
 
 @pytest.mark.django_db
 def test_resources_drawer_lists_promoted_page(client):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
     Page.objects.create(
         title="Operations",
         slug="operations",
@@ -83,18 +97,25 @@ def test_resources_drawer_lists_promoted_page(client):
 
 @pytest.mark.django_db
 def test_member_navbar_resources_includes_footer_links(client, django_user_model):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
-        slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
     )
-    HomePageContent.objects.create(
-        title="Footer",
+    HomePageContent.objects.update_or_create(
+        slug="member-home",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
+    )
+    HomePageContent.objects.update_or_create(
         slug="footer",
-        audience="member",
-        content='<p><a href="https://example.com/weather">Weather</a></p>',
+        defaults={
+            "title": "Footer",
+            "audience": "member",
+            "content": '<p><a href="https://example.com/weather">Weather</a></p>',
+        },
     )
     user = django_user_model.objects.create_user(
         username="memberfooter",
@@ -111,12 +132,20 @@ def test_member_navbar_resources_includes_footer_links(client, django_user_model
 
 @pytest.mark.django_db
 def test_member_home_renders_without_footer_content(client, django_user_model):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    # This test requires the member footer to be absent; the seed
+    # migration (0022) creates one, so remove it first.
+    HomePageContent.objects.filter(slug="footer").delete()
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     user = django_user_model.objects.create_user(
         username="membernofooter",
@@ -134,12 +163,17 @@ def test_member_home_renders_without_footer_content(client, django_user_model):
 def test_safety_officer_links_are_in_resources_not_top_level_safety(
     client, django_user_model
 ):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     user = django_user_model.objects.create_user(
         username="safetymenu",
@@ -162,12 +196,17 @@ def test_safety_officer_links_are_in_resources_not_top_level_safety(
 def test_logsheet_drawer_shows_commercial_ticket_link_for_duty_officer_when_enabled(
     client, django_user_model
 ):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     SiteConfiguration.objects.create(
         club_name="Test Club",
@@ -194,12 +233,17 @@ def test_logsheet_drawer_shows_commercial_ticket_link_for_duty_officer_when_enab
 def test_logsheet_drawer_hides_commercial_ticket_link_when_feature_disabled(
     client, django_user_model
 ):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     SiteConfiguration.objects.create(
         club_name="Test Club",
@@ -225,12 +269,17 @@ def test_logsheet_drawer_hides_commercial_ticket_link_when_feature_disabled(
 def test_logsheet_drawer_hides_commercial_ticket_link_without_required_role(
     client, django_user_model
 ):
-    HomePageContent.objects.create(title="Home", slug="home", content="<p>Public</p>")
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Home", "content": "<p>Public</p>"},
+    )
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member</p>",
+        },
     )
     SiteConfiguration.objects.create(
         club_name="Test Club",

@@ -25,8 +25,9 @@ def test_homepagecontent_slug_unique():
 
 @pytest.mark.django_db
 def test_homepagecontent_view_visitor(client):
-    HomePageContent.objects.create(
-        title="Test", slug="home", content="<p>Hi Visitor</p>"
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={"title": "Test", "content": "<p>Hi Visitor</p>"},
     )
     response = client.get("/")
     assert response.status_code == 200
@@ -39,8 +40,13 @@ def test_homepagecontent_view_logged_in(client, django_user_model):
         username="user", password="pass", membership_status="Full Member"
     )
     client.login(username="user", password="pass")
-    HomePageContent.objects.create(
-        title="Test", slug="member-home", audience="member", content="<p>Hi User</p>"
+    HomePageContent.objects.update_or_create(
+        slug="member-home",
+        defaults={
+            "title": "Test",
+            "audience": "member",
+            "content": "<p>Hi User</p>",
+        },
     )
     response = client.get("/")
     assert response.status_code == 200
@@ -58,11 +64,13 @@ def test_homepagecontent_view_logged_in_with_custom_active_status(
         username="custommember", password="pass", membership_status="Club Pilot"
     )
     client.login(username="custommember", password="pass")
-    HomePageContent.objects.create(
-        title="Test",
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Hi Custom User</p>",
+        defaults={
+            "title": "Test",
+            "audience": "member",
+            "content": "<p>Hi Custom User</p>",
+        },
     )
     response = client.get("/")
     assert response.status_code == 200
@@ -77,17 +85,21 @@ def test_homepagecontent_public_override_for_logged_in_member(
         username="member", password="pass", membership_status="Full Member"
     )
     client.login(username="member", password="pass")
-    HomePageContent.objects.create(
-        title="Public Home",
+    HomePageContent.objects.update_or_create(
         slug="home",
-        audience="public",
-        content="<p>Public Content</p>",
+        defaults={
+            "title": "Public Home",
+            "audience": "public",
+            "content": "<p>Public Content</p>",
+        },
     )
-    HomePageContent.objects.create(
-        title="Member Home",
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member Content</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member Content</p>",
+        },
     )
 
     response = client.get("/?view=public")
@@ -104,11 +116,16 @@ def test_homepagecontent_public_override_falls_back_when_public_missing(
         username="member2", password="pass", membership_status="Full Member"
     )
     client.login(username="member2", password="pass")
-    HomePageContent.objects.create(
-        title="Member Home",
+    # This test requires the public home page to be absent; the seed
+    # migration (0022) creates one, so remove it first.
+    HomePageContent.objects.filter(slug="home").delete()
+    HomePageContent.objects.update_or_create(
         slug="member-home",
-        audience="member",
-        content="<p>Member Fallback</p>",
+        defaults={
+            "title": "Member Home",
+            "audience": "member",
+            "content": "<p>Member Fallback</p>",
+        },
     )
 
     response = client.get("/?view=public")
@@ -118,11 +135,13 @@ def test_homepagecontent_public_override_falls_back_when_public_missing(
 
 @pytest.mark.django_db
 def test_homepage_template_does_not_render_hardcoded_h1(client):
-    HomePageContent.objects.create(
-        title="Skyline Soaring Club",
+    HomePageContent.objects.update_or_create(
         slug="home",
-        audience="public",
-        content="<p>Homepage body content</p>",
+        defaults={
+            "title": "Skyline Soaring Club",
+            "audience": "public",
+            "content": "<p>Homepage body content</p>",
+        },
     )
 
     response = client.get("/")
@@ -135,3 +154,53 @@ def test_homepagecontent_404(client):
     # Since there is no detail view, just check a non-existent path returns 404
     response = client.get("/nonexistent-path/")
     assert response.status_code == 404
+
+
+@pytest.mark.django_db
+def test_homepage_anonymous_renders_public_footer(client):
+    """Anonymous visitors see the public footer linked into the front page."""
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={
+            "title": "Home",
+            "audience": "public",
+            "content": "<p>Visitor home</p>",
+        },
+    )
+    HomePageContent.objects.update_or_create(
+        slug="public-footer",
+        defaults={
+            "title": "Public Footer",
+            "audience": "public",
+            "content": "<p>Public footer for visitors</p>",
+        },
+    )
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert b"Visitor home" in response.content
+    assert b"Public footer for visitors" in response.content
+    assert b"Powered by" in response.content
+
+
+@pytest.mark.django_db
+def test_homepage_anonymous_footer_row_when_public_footer_missing(client):
+    """Without a public footer the copyright/Powered-by row still renders."""
+    HomePageContent.objects.update_or_create(
+        slug="home",
+        defaults={
+            "title": "Home",
+            "audience": "public",
+            "content": "<p>Visitor home</p>",
+        },
+    )
+    # This test requires the public footer to be absent; the seed
+    # migration (0022) creates one, so remove it first.
+    HomePageContent.objects.filter(slug="public-footer").delete()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert b"Visitor home" in response.content
+    assert b"Powered by" in response.content
