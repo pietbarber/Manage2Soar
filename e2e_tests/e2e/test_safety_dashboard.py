@@ -6,20 +6,39 @@ Tests Bootstrap tab switching, independent pagination, and show/hide toggle.
 
 from datetime import date, timedelta
 
+from django.contrib.auth.models import Permission
+
 from e2e_tests.e2e.conftest import DjangoPlaywrightTestCase
 
 
 class TestSafetyDashboardE2E(DjangoPlaywrightTestCase):
     """E2E tests for dashboard JavaScript interactions."""
 
-    def test_tab_switching(self):
-        """Test switching between Suggestion Box and Ops Safety tabs."""
-        # Create safety officer
-        self.create_test_member(
+    def _create_safety_officer(self):
+        """Create a safety officer who can actually reach the dashboard.
+
+        The roles-permissions refactor gates the dashboard on the
+        ``access_safety_reports`` permission (see ``safety_officer_required``);
+        the legacy ``safety_officer`` flag alone no longer suffices. Grant the
+        permission the same way the unit-test fixture does.
+        """
+        member = self.create_test_member(
             username="safetyofficer",
             is_superuser=False,
             safety_officer=True,
         )
+        member.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="members",
+                codename="access_safety_reports",
+            )
+        )
+        return member
+
+    def test_tab_switching(self):
+        """Test switching between Suggestion Box and Ops Safety tabs."""
+        # Create safety officer
+        self._create_safety_officer()
         self.login(username="safetyofficer")
 
         # Navigate to dashboard
@@ -60,11 +79,7 @@ class TestSafetyDashboardE2E(DjangoPlaywrightTestCase):
         from logsheet.models import Airfield, Logsheet, LogsheetCloseout
 
         # Create safety officer
-        safety_officer = self.create_test_member(
-            username="safetyofficer",
-            is_superuser=False,
-            safety_officer=True,
-        )
+        safety_officer = self._create_safety_officer()
 
         # Create airfield
         airfield = Airfield.objects.create(name="Test Airfield", identifier="TST")
@@ -106,11 +121,7 @@ class TestSafetyDashboardE2E(DjangoPlaywrightTestCase):
         from logsheet.models import Airfield, Logsheet, LogsheetCloseout
 
         # Create safety officer
-        safety_officer = self.create_test_member(
-            username="safetyofficer",
-            is_superuser=False,
-            safety_officer=True,
-        )
+        safety_officer = self._create_safety_officer()
 
         # Create airfield
         airfield = Airfield.objects.create(name="Test Airfield", identifier="TST")

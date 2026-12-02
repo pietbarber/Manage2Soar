@@ -24,19 +24,26 @@ CHECKED_IN_SETTINGS = REPO_ROOT / "manage2soar" / "settings_single_host.py"
 ROLE_DEFAULTS = ROLE_DIR / "defaults" / "main.yml"
 
 
-def _role_default_import_export_tmp_dir() -> str:
-    """Resolve the role default instead of duplicating its path here."""
+# Role variables the settings template interpolates. The render context must
+# supply each one (resolved from the role defaults, exactly as ansible does at
+# deploy time) or the rendered module diverges from the checked-in module.
+TEMPLATE_ROLE_VARS = ("m2s_import_export_tmp_dir", "m2s_stats_dump_root")
+
+
+def _render_context() -> dict:
+    """Resolve the role defaults the template references, instead of
+    hard-coding their values here."""
     defaults = yaml.safe_load(ROLE_DEFAULTS.read_text(encoding="utf-8"))
-    return Template(defaults["m2s_import_export_tmp_dir"]).render(**defaults)
+    return {
+        var: Template(defaults[var]).render(**defaults) for var in TEMPLATE_ROLE_VARS
+    }
 
 
 def _render_template() -> str:
     template = Environment(
         loader=FileSystemLoader(TEMPLATE_DIR), autoescape=select_autoescape()
     ).get_template("settings_single_host.py.j2")
-    return template.render(
-        m2s_import_export_tmp_dir=_role_default_import_export_tmp_dir()
-    )
+    return template.render(**_render_context())
 
 
 def _executable_body(source: str):
@@ -68,7 +75,8 @@ def test_template_uses_the_deployment_import_export_variable():
 
 
 def test_rendered_single_host_settings_protect_social_auth_user_fields():
-    settings_tree = ast.parse(_render_template())
+    rendered_settings = _render_template()
+    settings_tree = ast.parse(rendered_settings)
     protected_fields_assignment = next(
         node
         for node in settings_tree.body

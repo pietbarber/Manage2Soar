@@ -35,6 +35,7 @@ def test_controlled_pdf_endpoint_sets_safe_inline_headers(client, tmp_path):
         assert b"".join(response.streaming_content) == b"%PDF-1.7 test"
 
 
+@pytest.mark.django_db
 def test_pdf_viewer_assets_are_same_origin_and_traversal_safe(client):
     viewer = client.get("/cms/pdf-viewer/pdfjs-viewer/viewer.html")
     module = client.get("/cms/pdf-viewer/vendor/pdfjs/build/pdf.mjs")

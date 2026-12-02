@@ -10,21 +10,40 @@ These tests verify TinyMCE editor functionality on the safety officer detail vie
 - Content is saved and rendered properly with cms-content CSS wrapper
 """
 
+from django.contrib.auth.models import Permission
+
 from .conftest import DjangoPlaywrightTestCase
 
 
 class TestSafetyOfficerTinyMCE(DjangoPlaywrightTestCase):
     """Test that TinyMCE editors work correctly in the safety officer interface."""
 
-    def test_tinymce_initializes_on_detail_view(self):
-        """Verify form fields are present for editing safety report."""
-        # Create safety officer
-        self.create_test_member(
+    def _create_safety_officer(self):
+        """Create a safety officer who can actually open a safety report.
+
+        The roles-permissions refactor gates the report views on the
+        ``access_safety_reports`` permission (see ``safety_officer_required``);
+        the legacy ``safety_officer`` flag alone no longer suffices. Grant the
+        permission the same way the unit-test fixture does.
+        """
+        member = self.create_test_member(
             username="safety_officer",
             membership_status="Full Member",
             is_active=True,
             safety_officer=True,
         )
+        member.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="members",
+                codename="access_safety_reports",
+            )
+        )
+        return member
+
+    def test_tinymce_initializes_on_detail_view(self):
+        """Verify form fields are present for editing safety report."""
+        # Create safety officer
+        self._create_safety_officer()
 
         # Create a regular member who submitted the report
         reporter = self.create_test_member(
@@ -66,12 +85,7 @@ class TestSafetyOfficerTinyMCE(DjangoPlaywrightTestCase):
     def test_can_submit_officer_notes_with_tinymce(self):
         """Verify form has fields for officer notes and actions."""
         # Create safety officer
-        self.create_test_member(
-            username="safety_officer",
-            membership_status="Full Member",
-            is_active=True,
-            safety_officer=True,
-        )
+        self._create_safety_officer()
 
         # Create a regular member who submitted the report
         reporter = self.create_test_member(
@@ -112,12 +126,7 @@ class TestSafetyOfficerTinyMCE(DjangoPlaywrightTestCase):
     def test_content_renders_with_cms_wrapper(self):
         """Verify TinyMCE content is rendered with cms-content CSS wrapper."""
         # Create safety officer
-        safety_officer = self.create_test_member(
-            username="safety_officer",
-            membership_status="Full Member",
-            is_active=True,
-            safety_officer=True,
-        )
+        safety_officer = self._create_safety_officer()
 
         # Create a regular member who submitted the report
         reporter = self.create_test_member(

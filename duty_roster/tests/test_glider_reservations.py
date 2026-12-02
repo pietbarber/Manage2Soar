@@ -1166,17 +1166,33 @@ class TestGliderReservationViews:
         assert "Reservations remaining this quarter: <strong>1</strong>" in content
 
     def test_calendar_day_modal_uses_quarter_label_when_user_cannot_reserve(
-        self, client, site_config, member
+        self, client, site_config, member, glider
     ):
-        """Requirements copy should still reflect configured quarter period."""
+        """Requirements copy should still reflect configured quarter period.
+
+        The member must stay an *active* account for the day modal to render
+        the "Reserve a Glider" card at all: Django resolves a ``is_active=False``
+        session to ``AnonymousUser`` (see ``ModelBackend.get_user``), which would
+        hide the requirements copy entirely. So "cannot reserve" is expressed the
+        only way that keeps the account active — by exhausting the member's
+        quarterly reservation quota.
+        """
         site_config.reservation_limit_period = "quarterly"
+        site_config.max_reservations_per_year = 1
         site_config.save()
 
         target_date = timezone.now().date() + timedelta(days=11)
         DutyAssignment.objects.create(date=target_date)
 
-        member.is_active = False
-        member.save(update_fields=["is_active"])
+        # Use up the member's single quarterly reservation so they cannot make
+        # another, while their account remains active.
+        GliderReservation.objects.create(
+            member=member,
+            glider=glider,
+            date=target_date,
+            reservation_type="solo",
+            time_preference="morning",
+        )
 
         client.force_login(member)
         response = client.get(

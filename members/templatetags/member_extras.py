@@ -7,7 +7,7 @@
 import re
 
 from django import template
-from django.utils.html import escape, format_html, format_html_join
+from django.utils.html import escape, format_html_join
 from django.utils.safestring import mark_safe
 
 from members.utils.kiosk import is_kiosk_session as check_kiosk_session
@@ -74,7 +74,7 @@ def render_duties(member):
             duties,
         )
 
-    return format_html('<span class="text-muted fst-italic">None assigned</span>')
+    return mark_safe('<span class="text-muted fst-italic">None assigned</span>')
 
 
 @register.filter

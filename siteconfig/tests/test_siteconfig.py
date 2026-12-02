@@ -10,6 +10,7 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.test import RequestFactory
 
 from logsheet.models import Glider
 from siteconfig.models import (
@@ -36,9 +37,14 @@ def test_siteconfig_admin_accepts_webmaster_compatibility_and_model_grants():
     )
 
     flag_user = User.objects.create_user(
-        username="siteconfig-flag", is_staff=True, webmaster=True
+        username="siteconfig-flag",
+        is_staff=True,
+        webmaster=True,
+        membership_status="Full Member",
     )
-    group_user = User.objects.create_user(username="siteconfig-group", is_staff=True)
+    group_user = User.objects.create_user(
+        username="siteconfig-group", is_staff=True, membership_status="Full Member"
+    )
     group_user.groups.add(Group.objects.get(name="Webmasters"))
     model_user = User.objects.create_user(username="siteconfig-model", is_staff=True)
     User.objects.filter(pk=model_user.pk).update(is_active=True)
@@ -58,10 +64,12 @@ def test_siteconfig_admin_accepts_webmaster_compatibility_and_model_grants():
     )
 
     for user in (flag_user, group_user, model_user, superuser):
-        request = type("Request", (), {"user": user})()
+        request = RequestFactory().get("/")
+        request.user = user
         assert admin_obj.has_module_permission(request)
         assert admin_obj.has_change_permission(request, config)
-    request = type("Request", (), {"user": ordinary_staff})()
+    request = RequestFactory().get("/")
+    request.user = ordinary_staff
     assert not admin_obj.has_change_permission(request, config)
 
 
@@ -356,11 +364,18 @@ def test_siteconfiguration_admin_form_visiting_pilot_status_is_dropdown():
 def test_siteconfiguration_admin_exposes_member_contact_visibility_defaults():
     from siteconfig.admin import SiteConfigurationAdmin
 
-    field_names = {
-        field
-        for _title, options in SiteConfigurationAdmin.fieldsets
-        for field in options["fields"]
-    }
+    fieldsets = SiteConfigurationAdmin.fieldsets
+    assert fieldsets is not None
+
+    field_names: set[str] = set()
+    for _title, options in fieldsets:
+        fields = options["fields"]
+        if isinstance(fields, str):
+            field_names.add(fields)
+            continue
+        for field in fields:
+            if isinstance(field, str):
+                field_names.add(field)
 
     assert {
         "share_member_email_by_default",
@@ -372,15 +387,22 @@ def test_siteconfiguration_admin_exposes_member_contact_visibility_defaults():
 def test_siteconfiguration_admin_self_service_fieldset_matches_original_shape():
     from siteconfig.admin import SiteConfigurationAdmin
 
-    fieldsets = dict(SiteConfigurationAdmin.fieldsets)
-    titles = [title for title, _options in SiteConfigurationAdmin.fieldsets]
-    self_service = fieldsets["Member Profile Self-Service"]
+    fieldsets = SiteConfigurationAdmin.fieldsets
+    assert fieldsets is not None
+    titles = [title for title, _options in fieldsets]
+    self_service = next(
+        options
+        for title, options in fieldsets
+        if title == "Member Profile Self-Service"
+    )
 
     assert (
         titles.index("Member Profile Self-Service")
         == titles.index("Contact Information") + 1
     )
-    assert "collapse" in self_service.get("classes", ())
+    classes = self_service.get("classes")
+    assert classes is not None
+    assert "collapse" in classes
     assert self_service["fields"] == (
         "member_profile_self_service_enabled",
         "profile_policy_email",
@@ -390,7 +412,7 @@ def test_siteconfiguration_admin_self_service_fieldset_matches_original_shape():
         "profile_policy_password",
         "profile_policy_contact_visibility",
     )
-    assert self_service["description"] == (
+    assert self_service.get("description") == (
         "Configure which profile fields members may edit directly. "
         "Collapsed by default to keep the site settings page compact."
     )
@@ -615,6 +637,7 @@ def test_membership_billing_rule_lookup_and_discount_application():
     )
 
     resolved = MembershipBillingRule.get_for_membership_status("Billing Test Student")
+    assert resolved is not None
     assert resolved == rule
 
     adjusted = MembershipBillingRule.apply_tow_discount(

@@ -68,6 +68,16 @@ urlpatterns = [path("kiosk-csrf-check/", csrf_test_view)]
 
 @pytest.mark.django_db
 def test_kiosk_auto_login_accepts_valid_csrf_post_and_rejects_missing_token(settings):
+    # Building the single-host middleware stack (applied below via the
+    # ``settings`` fixture) imports ``whitenoise``, which the single-host
+    # deployment pulls in via ansible but which is intentionally absent from
+    # the primary/GCP ``requirements.txt``. Skip when it isn't installed
+    # rather than failing on a missing environment-specific dependency.
+    pytest.importorskip(
+        "whitenoise",
+        reason="whitenoise is a single-host-only dependency (installed by ansible), "
+        "not part of the primary requirements.txt",
+    )
     from members.models import KioskToken
 
     # Use the settings fixture (not @override_settings) so both changes are

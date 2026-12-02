@@ -397,6 +397,11 @@ USE_I18N = True
 
 USE_TZ = True
 
+# Django 6.0 changes the default scheme for URL fields from http to https.
+# Opt into that behavior now (our URLs are served over HTTPS) so we stop
+# emitting the RemovedInDjango60Warning transitional deprecation.
+FORMS_URLFIELD_ASSUME_HTTPS = True
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field
 

@@ -27,4 +27,8 @@ class Migration(migrations.Migration):
         ("duty_roster", "0018_duty_delinquents_permission"),
     ]
 
-    operations = [migrations.RunPython(grant_duty_delinquents_permission)]
+    operations = [
+        migrations.RunPython(
+            grant_duty_delinquents_permission, migrations.RunPython.noop
+        )
+    ]

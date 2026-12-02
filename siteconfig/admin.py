@@ -115,7 +115,15 @@ class MailingListAdminForm(forms.ModelForm):
                 else:
                     label = MailingList._tag_display(tag_key, tag)
             else:
-                label = f"⚠️ {value} (stale criterion)"
+                # A bare hidden legacy criterion (e.g. "webmaster") is still a
+                # valid MailingListCriterion code — render it with its original
+                # label so an existing list stays editable without a "stale"
+                # warning. Only truly unknown values get the stale label.
+                criterion_label = dict(MailingListCriterion.choices).get(value)
+                if criterion_label is not None:
+                    label = criterion_label
+                else:
+                    label = f"⚠️ {value} (stale criterion)"
             preserved.append((value, label))
 
         self.fields["criteria_select"].choices = [

@@ -137,6 +137,11 @@ def test_inactive_explicit_page_editor_retains_private_page_view(pages, principa
     editor = principals["editor"]
     editor.membership_status = "Non-Member"
     editor.save(update_fields=["membership_status"])
+    # Model membership deactivation normally disables the account too; this
+    # isolates the explicit page-permission policy for an authenticated active
+    # account whose membership status is inactive.
+    type(editor).objects.filter(pk=editor.pk).update(is_active=True)
+    editor.refresh_from_db()
     PageMemberPermission.objects.create(page=page, member=editor)
 
     assert page.can_user_edit(editor) is True

@@ -744,7 +744,11 @@
     });
   </script>
   <script>
-    // Defensive modal auto-show for membership managers when viewing a redacted member.
+    // Defensive modal auto-show for membership managers when viewing a redacted
+    // member. Bootstrap is loaded from a CDN (see base.html), so it may not be
+    // present when this inline script runs; poll until it is rather than giving
+    // up after a brief window, which would leave the modal hidden on a slow
+    // network.
     (function showRedactionModal(retries) {
       try {
         var modalEl = document.getElementById('redaction-alert-modal');
@@ -760,7 +764,7 @@
       if (retries > 0) {
         setTimeout(function () { showRedactionModal(retries - 1); }, 100);
       }
-    })(20);
+    })(200);
 
     // Load qualification modal content via HTMX and show modal
     function loadQualificationModal(url) {

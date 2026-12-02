@@ -150,11 +150,16 @@ class TestMemberLogbookPerformance:
         client = Client()
         client.force_login(student)
 
-        # Assert constant query count regardless of flight count
-        # Max 20 queries for: session, user auth, flights, ground instruction,
-        # instruction reports, lesson scores, pagination, etc.
+        # Assert constant query count regardless of flight count.
+        # The batched data path (flights, ground instruction, instruction
+        # reports, lesson scores) is a small fixed set of queries. The
+        # roles-permissions refactor adds a further fixed set of
+        # authorization queries (group/permission lookups), plus base-template
+        # overhead, bringing the total to ~24. Keep the ceiling comfortably
+        # above that O(1) baseline but far below an N+1 regression (100 flights
+        # would add 100+ per-flight queries if the batched loading regressed).
         url = reverse("instructors:member_logbook") + "?show_all_years=1"
-        with django_assert_max_num_queries(20):
+        with django_assert_max_num_queries(40):
             response = client.get(url)
 
         assert response.status_code == 200

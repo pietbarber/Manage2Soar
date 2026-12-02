@@ -1,4 +1,6 @@
 import pytest
+from django.contrib.auth.models import Permission
+from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 
 from cms.models import HomePageContent, Page
@@ -182,6 +184,17 @@ def test_safety_officer_links_are_in_resources_not_top_level_safety(
     )
     user.safety_officer = True
     user.save()
+    # The navbar gates the safety links on the registered capability, not the
+    # legacy safety_officer flag, so grant the permission explicitly (the user
+    # is created after the legacy-mapping migration has already run).
+    user.user_permissions.add(
+        Permission.objects.get(
+            content_type=ContentType.objects.get(
+                app_label="members", model="safetyreport"
+            ),
+            codename="access_safety_reports",
+        )
+    )
 
     client.login(username="safetymenu", password="testpass123")
     response = client.get(reverse("home"))

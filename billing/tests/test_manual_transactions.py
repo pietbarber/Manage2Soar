@@ -26,7 +26,11 @@ def member(db):
 
 @pytest.fixture
 def treasurer(db):
-    return Member.objects.create_user(username="manual-treasurer", treasurer=True)
+    return Member.objects.create_user(
+        username="manual-treasurer",
+        treasurer=True,
+        membership_status="Full Member",
+    )
 
 
 def test_manual_posting_requires_treasurer_or_superuser(member):
