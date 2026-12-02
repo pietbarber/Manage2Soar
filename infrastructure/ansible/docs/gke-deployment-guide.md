@@ -2,6 +2,31 @@
 
 This guide covers deploying Manage2Soar to Google Kubernetes Engine (GKE) using the Ansible-based deployment system. This replaces the legacy `pushy-enhanced-v4.sh` shell script with a reproducible, version-controlled deployment workflow.
 
+## Scope of VM deployment optimizations
+
+`playbooks/gcp-app-deploy.yml` uses `gke-deploy`; it does not run the single-host
+`m2s-app`, NGINX, or PostgreSQL roles. The single-host scheduled-job batching and
+systemd reload changes therefore do not alter GKE application rollouts or
+Kubernetes CronJobs. `m2s_share_apt_cache` is not a GKE application setting.
+
+Supporting VMs use separate playbooks:
+
+- `gcp-database.yml` uses the shared PostgreSQL role. Its
+  `m2s_share_apt_cache` default remains `false`, preserving existing refresh
+  behavior. The option is included in `group_vars/gcp_database.vars.yml.example`;
+  configure it in `group_vars/gcp_database_servers/vars.yml` if desired.
+  Repository changes still trigger refreshes, and the playbook's existing
+  `cache_valid_time: 3600` pre-task is unchanged.
+- `gcp-mail-server.yml` uses the shared Postfix role. SASL database reconciliation
+  now uses its direct copy into the Postfix chroot without a duplicate handler
+  copy. Password updates, destination content, ownership, and permissions are
+  still reconciled. The shared Rspamd role also batches static configuration
+  checks while keeping generated authorization maps separate and preserving file
+  permissions and restart notifications. No new mail or GKE configuration variable
+  or remote package is needed.
+
+These changes preserve the GKE deployment model and existing cache settings.
+
 ## Architecture Overview
 
 ```mermaid

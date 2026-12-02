@@ -36,7 +36,7 @@
       ansible.builtin.apt:
         name: google-cloud-sdk
         state: present
-        update_cache: true
+        update_cache: "{{ not (m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool and m2s_apt_cache_refreshed | default(false) | bool) }}"
   become: true
   when: postgresql_backup_gcs_enabled | default(false)
 

@@ -654,3 +654,47 @@ ansible-playbook -i inventory/gcp_app.yml \
 ## License
 
 Same as Manage2Soar - see main repository LICENSE.
+
+### Single-host deployment performance
+
+The single-host playbook refreshes package indexes on the first relevant package
+operation of each invocation and reuses that refresh across PostgreSQL, app, and
+NGINX roles. Adding or changing an APT repository still refreshes its indexes.
+Standalone role use retains its normal refresh behavior.
+
+Configure this in `group_vars/single_host/vars.yml` (both single-host variable
+examples include the option):
+
+```yaml
+# Default true for the single-host playbook; false disables refresh sharing.
+m2s_share_apt_cache: true
+```
+
+Inventory/group-vars values are honored. For a one-off override, append
+`-e m2s_share_apt_cache=false` to the deployment command. This option controls
+reuse within one deployment, not a cache TTL or Django/application caching.
+Existing `cache_valid_time` settings are retained. `m2s_apt_cache_refreshed` is
+internal per-run state and should not be set in configuration.
+
+Scheduled service and timer templates are rendered on the controller and
+reconciled by the role-local `m2s_scheduled_jobs` module in one remote call.
+Every run checks file contents, root ownership, permissions, and timer state;
+missing files and stopped/disabled timers are repaired. Changed schedules restart
+the affected timer, while unchanged active timers keep running. Removed job
+timers are stopped and disabled; the separately managed login-cleanup timer is
+excluded. Check mode predicts changes without writing units or changing systemd.
+No rsync or additional remote Python package is required.
+
+For inbound mail, the shared Rspamd role also renders its static configuration
+locally and reconciles the eleven allowlisted files in one remote call. Every run
+checks content and permissions, preserves existing ownership where it was not
+explicitly configured, and enforces `_rspamd` ownership for rejection messages.
+Only actual file repairs notify the existing restart handler. Generated whitelist
+and protected-list maps remain separately managed with their existing safeguards.
+This applies to single-host and dedicated mail-server playbooks, including GCP;
+there is no new configuration option or runtime dependency.
+
+
+To profile an ordinary update, prefix the existing `ansible-playbook` command
+with `ANSIBLE_CALLBACKS_ENABLED=ansible.posix.profile_tasks,ansible.posix.timer`
+and `PROFILE_TASKS_TASK_OUTPUT_LIMIT=50` (requires the ansible.posix collection).

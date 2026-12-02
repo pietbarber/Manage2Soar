@@ -34,7 +34,14 @@
       - nodejs
       - npm
     state: present
-    update_cache: true
+    update_cache: "{{ not (m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool and m2s_apt_cache_refreshed | default(false) | bool) }}"
+
+- name: Remember package indexes were refreshed
+  ansible.builtin.set_fact:
+    m2s_apt_cache_refreshed: true
+  when:
+    - m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool
+    - not ansible_check_mode
 
 - name: Create required directories
   ansible.builtin.file:
@@ -228,9 +235,7 @@
     owner: root
     group: root
     mode: "0644"
-  notify:
-    - Reload systemd
-    - Restart gunicorn
+  notify: Restart gunicorn
 
 - name: Run Django migrations
   ansible.builtin.command:
@@ -319,11 +324,6 @@
     owner: root
     group: root
     mode: "0644"
-  when: m2s_cleanup_login_attempts_enabled | bool
-
-- name: Reload systemd unit files
-  ansible.builtin.systemd:
-    daemon_reload: true
   when: m2s_cleanup_login_attempts_enabled | bool
 
 - name: Enable and start django-axes cleanup timer

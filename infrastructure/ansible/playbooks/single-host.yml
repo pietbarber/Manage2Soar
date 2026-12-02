@@ -27,8 +27,16 @@
 - name: Deploy Manage2Soar Single-Host Solution
   hosts: single_host
   become: true
+  vars:
+    # Fallback only; inventory/group_vars may override m2s_share_apt_cache.
+    m2s_apt_cache_sharing_default: true
 
   pre_tasks:
+    - name: Reset package-index refresh state for this deployment
+      ansible.builtin.set_fact:
+        m2s_apt_cache_refreshed: false
+      tags: [always]
+
     - name: Validate required variables
       ansible.builtin.assert:
         that:

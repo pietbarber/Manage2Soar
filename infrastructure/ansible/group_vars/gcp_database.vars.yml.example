@@ -20,6 +20,17 @@
 
 ---
 # ============================================================
+# POSTGRESQL ROLE PACKAGE-INDEX REFRESH
+# ============================================================
+
+# The PostgreSQL role is shared with single-host deployments.
+# Default false here preserves the existing separate APT refresh operations.
+# Set true to share the role's first fresh refresh with its later package tasks.
+# Repository changes still refresh immediately. This does not configure GKE pods
+# or change the playbook pre-task's existing cache_valid_time: 3600.
+m2s_share_apt_cache: false
+
+# ============================================================
 # GCP PROJECT CONFIGURATION
 # ============================================================
 

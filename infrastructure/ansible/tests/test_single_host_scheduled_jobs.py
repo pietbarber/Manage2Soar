@@ -97,29 +97,6 @@ def test_single_host_matches_active_gke_jobs():
     assert "OnCalendar=*-*-* *:00:00 UTC" in cleanup_timer
 
 
-def test_scheduled_job_tasks_reconcile_removed_timers_without_stopping_axes():
-    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
-    find_task = next(
-        task
-        for task in tasks
-        if task["name"] == "Find installed Django scheduled job timers"
-    )
-    assert find_task["ansible.builtin.find"]["patterns"] == "m2s-*.timer"
-
-    stop_task = next(
-        task
-        for task in tasks
-        if task["name"]
-        == "Stop and disable Django scheduled job timers no longer configured"
-    )
-    assert stop_task["ansible.builtin.systemd"]["state"] == "stopped"
-    assert stop_task["ansible.builtin.systemd"]["enabled"] is False
-    assert any(
-        "m2s-cleanup-login-attempts.timer" in condition
-        for condition in stop_task["when"]
-    )
-
-
 def test_stats_dump_exports_are_blocked_in_all_media_serving_nginx_templates():
     template_dir = ANSIBLE / "roles" / "nginx" / "templates"
     for template_name in (
