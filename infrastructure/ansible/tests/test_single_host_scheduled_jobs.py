@@ -165,3 +165,15 @@ def test_job_filter_respects_global_individual_and_stats_controls():
         templar = Templar(loader=DataLoader(), variables=defaults | overrides)
         selected = templar.template(expression)
         assert {job["name"] for job in selected} == all_names - excluded
+
+
+def test_cron_log_setup_runs_without_root_privileges():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    task = next(
+        task for task in tasks if task["name"] == "Ensure scheduled job log exists"
+    )
+    assert task["become"] is True
+    assert task["become_user"] == "{{ m2s_app_user }}"
+    assert task["ansible.builtin.file"]["mode"] == "0640"
+    assert task["ansible.builtin.file"]["access_time"] == "preserve"
+    assert task["ansible.builtin.file"]["modification_time"] == "preserve"
