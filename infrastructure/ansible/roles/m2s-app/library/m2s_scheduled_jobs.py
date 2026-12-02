@@ -53,10 +53,20 @@ CLEANUP_TIMER = "m2s-cleanup-login-attempts.timer"
 PROPERTIES = "Id,LoadState,ActiveState,NeedDaemonReload"
 
 
-def ensure_file(module, path, content):
+def ensure_file(module, path, content, diffs):
     """Use Ansible's atomic replacement and file-attribute handling."""
     data = content.encode("utf-8")
-    different = path.is_symlink() or not path.is_file() or path.read_bytes() != data
+    before = path.read_bytes() if path.is_file() else b""
+    different = path.is_symlink() or not path.is_file() or before != data
+    if different and module._diff:
+        diffs.append(
+            dict(
+                before_header=str(path),
+                after_header=str(path),
+                before=before.decode("utf-8", errors="replace"),
+                after=content,
+            )
+        )
     if different and not module.check_mode:
         fd, tmp = tempfile.mkstemp(dir=module.tmpdir)
         try:
@@ -134,7 +144,7 @@ def reconcile(module, unit_dir=UNIT_DIR):
     jobs = module.params["jobs"]
     names = [job["name"] for job in jobs]
     if len(names) != len(set(names)) or any(
-        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name)
+        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name)
         or name == "cleanup-login-attempts"
         for name in names
     ):
@@ -142,11 +152,11 @@ def reconcile(module, unit_dir=UNIT_DIR):
             msg="Scheduled job names must be unique safe labels; cleanup is managed separately"
         )
     systemctl = module.get_bin_path("systemctl", required=True)
-    changed_files = []
+    changed_files, diffs = [], []
     for job in jobs:
         for suffix in ("service", "timer"):
             name = "m2s-" + job["name"] + "." + suffix
-            if ensure_file(module, unit_dir / name, job[suffix]):
+            if ensure_file(module, unit_dir / name, job[suffix], diffs):
                 changed_files.append(name)
     desired = {"m2s-" + name + ".timer" for name in names}
     installed = {
@@ -229,11 +239,14 @@ def reconcile(module, unit_dir=UNIT_DIR):
             run("restart", [name])
         elif state.get("ActiveState") not in ("active", "activating"):
             run("start", [name])
-    return dict(
+    result = dict(
         changed=bool(changed_files or actions),
         changed_files=changed_files,
         actions=actions,
     )
+    if module._diff:
+        result["diff"] = diffs
+    return result
 
 
 def main():

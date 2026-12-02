@@ -33,6 +33,7 @@ class Host:
     def __init__(self, directory, check=False):
         self.params = {"jobs": [copy.deepcopy(JOB)]}
         self.check_mode = check
+        self._diff = False
         self.tmpdir = str(directory)
         self.states = {}
         self.enablement = {}
@@ -213,7 +214,7 @@ def test_check_mode_predicts_creation_without_writes_or_systemctl_mutations(host
     assert all(command[1] in ("show", "is-enabled") for command in host.commands)
 
 
-@pytest.mark.parametrize("name", ["../bad", "x.service", "cleanup-login-attempts"])
+@pytest.mark.parametrize("name", ["../bad", "x/service", "cleanup-login-attempts"])
 def test_invalid_names_fail_before_writing(host, name):
     host.params["jobs"][0]["name"] = name
     with pytest.raises(ModuleFailure):
@@ -241,8 +242,10 @@ def test_role_renders_original_templates_for_batch_module():
     expression = render["ansible.builtin.set_fact"]["m2s_rendered_scheduled_jobs"]
     assert "scheduled-job.service.j2" in expression
     assert "scheduled-job.timer.j2" in expression
+    reconcile_task = next(task for task in tasks if "m2s_scheduled_jobs" in task)
     assert (
-        tasks[-1]["m2s_scheduled_jobs"]["jobs"] == "{{ m2s_rendered_scheduled_jobs }}"
+        reconcile_task["m2s_scheduled_jobs"]["jobs"]
+        == "{{ m2s_rendered_scheduled_jobs }}"
     )
 
 
@@ -363,3 +366,27 @@ def test_single_host_examples_include_public_cache_option():
         example = yaml.safe_load((ANSIBLE / "group_vars" / name).read_text())
         assert example["m2s_share_apt_cache"] is True
         assert "m2s_apt_cache_refreshed" not in example
+
+
+def test_dotted_existing_job_names_remain_supported(host):
+    host.params["jobs"][0]["name"] = "nightly.v2"
+    assert apply(host)["changed"]
+    assert (Path(host.tmpdir) / "m2s-nightly.v2.timer").is_file()
+    assert not apply(host)["changed"]
+
+
+def test_check_diff_reports_unit_content_changes_without_writing(host):
+    apply(host)
+    before = (Path(host.tmpdir) / "m2s-clearsessions.timer").read_text()
+    host.params["jobs"][0]["timer"] += "AccuracySec=1s\n"
+    host._diff = host.check_mode = host.files.check_mode = True
+    result = apply(host)
+    assert result["diff"] == [
+        dict(
+            before_header=str(Path(host.tmpdir) / "m2s-clearsessions.timer"),
+            after_header=str(Path(host.tmpdir) / "m2s-clearsessions.timer"),
+            before=before,
+            after=host.params["jobs"][0]["timer"],
+        )
+    ]
+    assert (Path(host.tmpdir) / "m2s-clearsessions.timer").read_text() == before
