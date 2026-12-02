@@ -78,6 +78,7 @@ from knowledgetest.views import (
     _has_written_test_capability,
     get_presets,
 )
+from logsheet.eligibility import get_eligibility_context
 from logsheet.models import Flight, Towplane
 from logsheet.utils.finalization_email import html_to_text_preserve_links
 from logsheet.utils.tow_logbook import get_tow_logbook_data
@@ -87,7 +88,6 @@ from members.authorization import (
 )
 from members.decorators import active_member_required
 from members.models import Member
-from members.utils.membership import get_active_membership_statuses
 from utils.csv import sanitize_csv_cell as _sanitize_csv_cell
 from utils.url_helpers import build_absolute_url
 
@@ -1172,8 +1172,8 @@ def assign_qualification_modal(request, member_id):
 # progress_dashboard
 #
 # Renders the instructor dashboard showing two sections:
-#  - Active student members ('student')
-#  - Active rated pilots (non-students)
+#  - Active student and transition pilots
+#  - Active rated pilots
 #
 # The view fetches snapshots of precomputed progress, combining
 # solo and checkride percentages and session counts.
@@ -1190,10 +1190,17 @@ def assign_qualification_modal(request, member_id):
 def progress_dashboard(request):
     # ————————————————————————————————
     # 1) split “students” vs “rated” by glider_rating
-    active_statuses = get_active_membership_statuses()
+    eligibility = get_eligibility_context()
+    active_statuses = (
+        set(eligibility["active_statuses"]) & eligibility["pilot_eligible_statuses"]
+    )
+    active_statuses.discard("Deceased")
+    if not eligibility["visiting_enabled"]:
+        active_statuses.discard(eligibility["visiting_status"])
     students_qs = (
         Member.objects.filter(
-            membership_status__in=active_statuses, glider_rating="student"
+            membership_status__in=active_statuses,
+            glider_rating__in=["student", "transition"],
         )
         .annotate(
             last_flight=Max("flights_as_pilot__logsheet__log_date"),
@@ -1203,7 +1210,7 @@ def progress_dashboard(request):
 
     rated_qs = (
         Member.objects.filter(membership_status__in=active_statuses)
-        .exclude(glider_rating="student")
+        .exclude(glider_rating__in=["student", "transition"])
         .annotate(
             last_flight=Max("flights_as_pilot__logsheet__log_date"),
         )
@@ -1265,6 +1272,7 @@ def progress_dashboard(request):
         instructor=request.user,
         logsheet__log_date__gte=cutoff,
         pilot__isnull=False,
+        pilot__membership_status__in=active_statuses,
     ).select_related("pilot", "logsheet")
 
     # Count flights and collect one entry per pilot+date
