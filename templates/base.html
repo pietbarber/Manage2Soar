@@ -49,6 +49,7 @@
   <link href="{% static 'css/cms.css' %}" rel="stylesheet">
   <link href="{% static 'css/mobile-fixes.css' %}" rel="stylesheet">
   <link href="{% static 'css/navbar-enhanced.css' %}" rel="stylesheet">
+  <style>@media (max-width: 767.98px){#main-navbar .navbar-brand{display:flex;align-items:center}#main-navbar .navbar-brand img{height:56px!important;width:auto}#main-navbar .navbar-brand .brand-abbr{font-size:3rem;font-weight:700;letter-spacing:.04em;line-height:56px}}</style>
 
   {% block extra_css %}{% endblock %}
 
@@ -78,7 +79,7 @@
         {% else %}
           <img src="{% static 'images/Manage2Soar-square-Logo-black.png' %}" alt="Manage2Soar Logo" height="30" class="d-inline-block align-text-top me-2">
         {% endif %}
-        {{ siteconfig.club_name|default:'Manage2Soar' }}
+        <span class="d-none d-md-inline">{{ siteconfig.club_name|default:'Manage2Soar' }}</span><span class="d-md-none brand-abbr">{{ siteconfig.club_abbreviation|default:siteconfig.club_name }}</span>
       </a>
 
       <!-- Hamburger toggle button - triggers off-canvas on mobile -->
@@ -92,7 +93,7 @@
         <div class="offcanvas-header bg-dark">
           <span class="offcanvas-title text-white" id="navbarOffcanvasLabel">
             {% if siteconfig and siteconfig.club_logo %}
-              <img src="{{ siteconfig.club_logo.url }}" alt="{{ siteconfig.club_name }} Logo" height="24" class="me-2">
+              <img src="{{ siteconfig.club_logo.url }}" alt="{{ siteconfig.club_name }} Logo" height="48" class="me-2">
             {% endif %}
             {{ siteconfig.club_name|default:'Menu' }}
           </span>

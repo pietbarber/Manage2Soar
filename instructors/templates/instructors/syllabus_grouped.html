@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Training Syllabus{% endblock %}
 {% block content %}
+  <style>@media (max-width: 767.98px){table.training-grid.syllabus-overview{min-width:0!important;width:100%!important}table.training-grid.syllabus-overview th.lesson-title,table.training-grid.syllabus-overview td.lesson-title{text-align:left!important;min-width:0!important;width:auto!important}table.training-grid.syllabus-overview th:first-child,table.training-grid.syllabus-overview td:first-child{width:3.5rem!important;white-space:nowrap}}</style>
   <h1>Training Syllabus</h1>
 
   <div class="accordion mb-4" id="syllabusAccordion">
@@ -50,7 +51,7 @@
   </div>
 
   <div class="table-responsive">
-    <table class="table table-bordered training-grid">
+    <table class="table table-bordered training-grid syllabus-overview">
       <thead>
         <tr>
           <th class="table-secondary">Code</th>
