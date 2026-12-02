@@ -75,6 +75,7 @@ def test_single_host_matches_active_gke_jobs():
             f"/opt/m2s/venv/bin/python manage.py {command}"
         ) in service
         assert "User=m2s" in service
+        assert "UMask=0027" in service
         assert "StandardOutput=append:" not in service
         assert "StandardError=append:" not in service
         assert "--verbosity=1" in service
@@ -210,3 +211,21 @@ def test_scheduled_job_wrapper_preserves_arguments_output_and_failure(tmp_path):
         assert result.returncode == 7
         assert result.stdout == result.stderr == ""
     assert log.read_text() == "literal $value; argument\nerror\n" * 2
+
+
+def test_disabled_jobs_do_not_require_log_or_wrapper_setup():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    for name in (
+        "Ensure scheduled job log exists",
+        "Install unprivileged scheduled job wrapper",
+    ):
+        task = next(task for task in tasks if task["name"] == name)
+        assert task["when"] == "m2s_enabled_scheduled_jobs | length > 0"
+
+
+def test_cron_logging_retains_rename_rotation():
+    policy = (ROLE / "templates" / "logrotate.j2").read_text()
+    assert "copytruncate" not in policy
+    assert "delaycompress" in policy
+    assert "daily" in policy
+    assert "create 0640" in policy

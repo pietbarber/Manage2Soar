@@ -2,8 +2,6 @@
 # Managed by Ansible - DO NOT EDIT MANUALLY
 
 {{ m2s_log_dir }}/*.log {
-    # systemd append output keeps its file descriptor open across rotations.
-    copytruncate
     daily
     rotate 14
     compress

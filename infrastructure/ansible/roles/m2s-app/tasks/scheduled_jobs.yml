@@ -20,6 +20,7 @@
   # The log directory is app-writable; never follow a substituted link as root.
   become: true
   become_user: "{{ m2s_app_user }}"
+  when: m2s_enabled_scheduled_jobs | length > 0
 
 - name: Find installed Django scheduled job timers
   ansible.builtin.find:
@@ -49,6 +50,7 @@
     owner: root
     group: root
     mode: "0755"
+  when: m2s_enabled_scheduled_jobs | length > 0
 
 - name: Install Django scheduled job services
   ansible.builtin.template:
