@@ -66,10 +66,17 @@ def test_single_host_matches_active_gke_jobs():
             m2s_app_group="m2s",
             m2s_app_home="/opt/m2s",
             m2s_venv_path="/opt/m2s/venv",
+            m2s_log_dir="/var/log/m2s",
         )
         service = service_template.render(**context)
         timer = timer_template.render(**context)
-        assert f"ExecStart=/opt/m2s/venv/bin/python manage.py {command}" in service
+        assert (
+            f'ExecStart=/usr/local/bin/m2s-scheduled-job "/var/log/m2s/cron.log" '
+            f"/opt/m2s/venv/bin/python manage.py {command}"
+        ) in service
+        assert "User=m2s" in service
+        assert "StandardOutput=append:" not in service
+        assert "StandardError=append:" not in service
         assert "--verbosity=1" in service
         assert "EnvironmentFile=/opt/m2s/app/.env" in service
         assert f"TimeoutStartSec={job['timeout']}s" in service
@@ -177,3 +184,29 @@ def test_cron_log_setup_runs_without_root_privileges():
     assert task["ansible.builtin.file"]["mode"] == "0640"
     assert task["ansible.builtin.file"]["access_time"] == "preserve"
     assert task["ansible.builtin.file"]["modification_time"] == "preserve"
+
+
+def test_scheduled_job_wrapper_preserves_arguments_output_and_failure(tmp_path):
+    import subprocess
+    import sys
+
+    wrapper = ROLE / "templates" / "scheduled-job-wrapper.sh.j2"
+    log = tmp_path / "cron log"
+    for _ in range(2):
+        result = subprocess.run(
+            [
+                "/bin/sh",
+                str(wrapper),
+                str(log),
+                sys.executable,
+                "-c",
+                "import sys; print(sys.argv[1], flush=True); "
+                "print('error', file=sys.stderr); sys.exit(7)",
+                "literal $value; argument",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 7
+        assert result.stdout == result.stderr == ""
+    assert log.read_text() == "literal $value; argument\nerror\n" * 2

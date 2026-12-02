@@ -42,6 +42,14 @@
       (item.path | basename | regex_replace('\.timer$', '') | regex_replace('^m2s-', ''))
       not in (m2s_enabled_scheduled_jobs | map(attribute='name') | list)
 
+- name: Install unprivileged scheduled job wrapper
+  ansible.builtin.template:
+    src: scheduled-job-wrapper.sh.j2
+    dest: /usr/local/bin/m2s-scheduled-job
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install Django scheduled job services
   ansible.builtin.template:
     src: scheduled-job.service.j2

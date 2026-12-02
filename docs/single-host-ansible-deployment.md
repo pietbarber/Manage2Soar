@@ -386,6 +386,8 @@ sudo tail -f /var/log/m2s/cron.log
 Jobs log stdout and stderr to `{{ m2s_log_dir }}/cron.log` (normally
 `/var/log/m2s/cron.log`), owned by the application user with mode `0640`.
 The application logrotate policy rotates this file daily and keeps 14 rotations.
+Log redirection runs inside a root-owned wrapper after systemd applies the
+application user, so an app-controlled symlink cannot make systemd append as root.
 Systemd service status remains available through `systemctl status`.
 
 Override these variables in your single-host inventory to disable all scheduled
