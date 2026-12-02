@@ -29,6 +29,14 @@ from members.models import Member
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("private_stats_storage")]
 
 
+def stats_export_permission():
+    """The registered capability the download view gates on."""
+    return Permission.objects.get(
+        content_type=ContentType.objects.get(app_label="logsheet", model="logsheet"),
+        codename="can_export_stats_dump",
+    )
+
+
 @pytest.fixture
 def export():
     owner = Member.objects.create_user(
@@ -37,11 +45,7 @@ def export():
     # The download view gates on the registered capability, not the legacy
     # stats_monger flag, so grant the permission explicitly (the owner is
     # created after the legacy-mapping migration has already run).
-    permission = Permission.objects.get(
-        content_type=ContentType.objects.get(app_label="logsheet", model="logsheet"),
-        codename="can_export_stats_dump",
-    )
-    owner.user_permissions.add(permission)
+    owner.user_permissions.add(stats_export_permission())
     job = StatsDumpOutbox.objects.create(
         requested_by=owner,
         status=StatsDumpOutbox.STATUS_READY,
@@ -75,6 +79,13 @@ def test_download_permissions_and_cache_headers(client, export, identity):
         if identity in ("non-stats", "inactive"):
             export.requested_by = user
             export.save(update_fields=["requested_by"])
+        elif identity == "other-owner":
+            # Grant the capability so the request reaches the ownership check;
+            # without it the 403 comes from the capability gate and the
+            # ownership rule goes unexercised. Assert that precondition before
+            # the request so the 403 can only be the ownership denial.
+            user.user_permissions.add(stats_export_permission())
+            assert user.has_perm("logsheet.can_export_stats_dump")
     else:
         user = None
     if user is not None:
