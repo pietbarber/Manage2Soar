@@ -1,6 +1,11 @@
 ---
 # Safe defaults for older inventories that predate inbound-mail synchronization.
 m2s_sync_dir: "/opt/m2s-mail-sync"
+m2s_mail_sync_enabled: true
+m2s_mail_sync_receive_enabled: "{{ mail_server_receive_enabled | default(true) | bool }}"
+postfix_filter_user: m2s-mail-filter
+postfix_filter_group: m2s-mail-filter
+m2s_sync_migration_lease_seconds: 3600
 postfix_whitelist_dir: "{{ postfix_config_dir | default('/etc/postfix') }}/tenant-whitelists"
 
 # Backward-compatible mail configuration for older single-host inventories.

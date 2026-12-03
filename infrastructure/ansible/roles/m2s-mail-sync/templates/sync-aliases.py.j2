@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -26,7 +27,13 @@ import requests
 import yaml
 
 MAP_LOCK_FILE = '/run/lock/m2s-mail-map.lock'
+SYNC_LOCK_FILE = '/run/lock/m2s-mail-sync-script.lock'
+SYNC_MIGRATION_GATE_FILE = '/run/lock/m2s-mail-sync.migrating'
+SYNC_MIGRATION_STATE_LOCK_FILE = '/run/lock/m2s-mail-sync-migration-state.lock'
+SYNC_MIGRATION_LEASE_SECONDS = {{ m2s_sync_migration_lease_seconds }}
+SYNC_ENABLED = {{ m2s_mail_sync_enabled | bool }}
 MAP_TRANSACTION_SUFFIX = '.transaction'
+FILTER_GROUP = "{{ postfix_filter_group | default('m2s-mail-filter') }}"
 
 
 def load_config():
@@ -615,13 +622,18 @@ def guarded_rspamd_map(filepath, new_content):
     )
 
 
-def secure_postfix_map(filepath):
+def secure_postfix_map(filepath, *, filter_read=False):
     """Restrict a Postfix map and its database to the Postfix group."""
     postfix_gid = grp.getgrnam('postfix').gr_gid
     for path in (filepath, f"{filepath}.db"):
         if os.path.exists(path):
             os.chown(path, 0, postfix_gid)
             os.chmod(path, 0o640)
+    if filter_read:
+        subprocess.run(
+            ['/usr/bin/setfacl', '-m', f'g:{FILTER_GROUP}:r', filepath],
+            check=True,
+        )
 
 
 def _map_transaction_path(filepath):
@@ -644,7 +656,7 @@ def _write_map_transaction(filepath, files):
         raise
 
 
-def recover_map_transaction(filepath):
+def recover_map_transaction(filepath, *, filter_read=False):
     """Restore the last complete source/database pair after an interrupted publish."""
     transaction_path = _map_transaction_path(filepath)
     if not os.path.exists(transaction_path):
@@ -659,6 +671,8 @@ def recover_map_transaction(filepath):
         if entry['existed']:
             if not backup or not os.path.exists(backup):
                 raise RuntimeError(f'missing backup for interrupted map transaction: {target}')
+            if filter_read and target == filepath:
+                secure_postfix_map(backup, filter_read=True)
             os.replace(backup, target)
         elif os.path.exists(target):
             os.unlink(target)
@@ -668,15 +682,15 @@ def recover_map_transaction(filepath):
     return True
 
 
-def write_and_postmap(filepath, content):
+def write_and_postmap(filepath, content, *, filter_read=False):
     """Atomically publish a complete map and rebuild its Postfix database."""
     database_path = f"{filepath}.db"
     directory = os.path.dirname(filepath) or '.'
     lock_fd = os.open(MAP_LOCK_FILE, os.O_RDWR)
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
-    recover_map_transaction(filepath)
+    recover_map_transaction(filepath, filter_read=filter_read)
     if not file_changed(filepath, content) and os.path.exists(database_path):
-        secure_postfix_map(filepath)
+        secure_postfix_map(filepath, filter_read=filter_read)
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
         return False
@@ -685,11 +699,11 @@ def write_and_postmap(filepath, content):
     temp_database_path = f"{temp_path}.db"
     try:
         with os.fdopen(fd, 'w') as f:
-            os.fchmod(f.fileno(), 0o644)
             f.write(content)
 
-        # The rewriter runs as postfix and reads the virtual map through the
-        # postfix group. Never expose member addresses to other local users.
+        # Keep the map private to Postfix and explicitly grant the filter
+        # account's primary group read access. Never expose addresses to all
+        # local users.
         postfix_gid = grp.getgrnam('postfix').gr_gid
         os.chown(temp_path, 0, postfix_gid)
         os.chmod(temp_path, 0o640)
@@ -700,8 +714,7 @@ def write_and_postmap(filepath, content):
         subprocess.run(['/usr/sbin/postmap', temp_path], check=True)
         if not os.path.exists(temp_database_path):
             raise RuntimeError(f'postmap did not create {temp_database_path}')
-        os.chown(temp_database_path, 0, postfix_gid)
-        os.chmod(temp_database_path, 0o640)
+        secure_postfix_map(temp_path, filter_read=filter_read)
         transaction_files = []
         for target in (filepath, database_path):
             existed = os.path.exists(target)
@@ -728,7 +741,7 @@ def write_and_postmap(filepath, content):
             os.unlink(_map_transaction_path(filepath))
         except Exception:
             if os.path.exists(_map_transaction_path(filepath)):
-                recover_map_transaction(filepath)
+                recover_map_transaction(filepath, filter_read=filter_read)
             raise
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -749,8 +762,6 @@ def write_and_postmap(filepath, content):
                 os.unlink(path)
         raise
 
-    secure_postfix_map(filepath)
-
     return True
 
 
@@ -767,7 +778,7 @@ def clear_virtual_aliases(config, reason):
         f"# Reason: {safe_reason}\n"
         "# This file will be regenerated after configuration is corrected.\n"
     )
-    write_and_postmap(config['postfix_virtual_file'], content)
+    write_and_postmap(config['postfix_virtual_file'], content, filter_read=True)
 
 
 def clear_authorization_maps(config, reason):
@@ -966,8 +977,12 @@ def ensure_rspamd_whitelist_dir(dir_path):
         pass  # _rspamd user doesn't exist (dev machine)
 
 
-def main():
+def _run_sync():
     print(f"[{datetime.now()}] Starting M2S mail alias sync...")
+
+    if not SYNC_ENABLED:
+        print(f"[{datetime.now()}] Alias sync disabled; preserving current maps")
+        return
 
     config = load_config()
     try:
@@ -1179,7 +1194,9 @@ def main():
         publish_rspamd_maps(rspamd_maps)
 
     # Routing goes live only after every authorization map was published.
-    if write_and_postmap(config['postfix_virtual_file'], virtual_content):
+    if write_and_postmap(
+        config['postfix_virtual_file'], virtual_content, filter_read=True
+    ):
         print(f"[{datetime.now()}] Updated virtual aliases")
     else:
         print(f"[{datetime.now()}] Virtual aliases unchanged")
@@ -1206,6 +1223,51 @@ def main():
         publish_rspamd_maps(rspamd_maps)
 
     print(f"[{datetime.now()}] Sync complete")
+
+
+def _migration_pause_active():
+    state_lock_fd = os.open(
+        SYNC_MIGRATION_STATE_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o660
+    )
+    fcntl.flock(state_lock_fd, fcntl.LOCK_EX)
+    try:
+        try:
+            gate_stat = os.stat(SYNC_MIGRATION_GATE_FILE)
+        except FileNotFoundError:
+            return False
+        if time.time() - gate_stat.st_mtime <= SYNC_MIGRATION_LEASE_SECONDS:
+            return True
+        os.unlink(SYNC_MIGRATION_GATE_FILE)
+        return False
+    finally:
+        fcntl.flock(state_lock_fd, fcntl.LOCK_UN)
+        os.close(state_lock_fd)
+
+
+def main():
+    """Serialize sync publishers and pause cleanly during account migration."""
+    if _migration_pause_active():
+        print(f"[{datetime.now()}] Sync paused for mail-filter migration")
+        return
+
+    lock_fd = os.open(SYNC_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o660)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        print(f"[{datetime.now()}] Another alias sync is already running")
+        return
+
+    try:
+        # A migration may have started while this invocation waited for the
+        # lock. Recheck after acquiring it so no publisher enters the cutover.
+        if _migration_pause_active():
+            print(f"[{datetime.now()}] Sync paused for mail-filter migration")
+            return
+        _run_sync()
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 if __name__ == '__main__':

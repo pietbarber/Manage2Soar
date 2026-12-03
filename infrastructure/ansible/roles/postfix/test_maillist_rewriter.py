@@ -6,7 +6,9 @@ infrastructure/ansible/roles/postfix/templates/maillist-rewriter.py.j2
 so test behavior stays aligned with the deployed script.
 """
 
+import os
 import re
+import subprocess
 import tempfile
 import uuid
 from email.message import EmailMessage
@@ -16,7 +18,8 @@ from typing import Any, Callable, cast
 from unittest.mock import mock_open, patch
 
 import pytest
-from jinja2 import Environment
+import yaml
+from jinja2 import Environment, StrictUndefined
 
 _TEMPLATE_PATH = Path(__file__).parent / "templates" / "maillist-rewriter.py.j2"
 _MAIN_CF_TEMPLATE_PATH = Path(__file__).parent / "templates" / "main.cf.j2"
@@ -44,7 +47,7 @@ def test_rewriter_transport_limits_delivery_and_keeps_master_command_clean():
     assert "smtpd_milters=unix:/opendkim/opendkim.sock" in master_cf
 
 
-def test_filter_account_and_submission_trust_boundary_are_configured():
+def test_filter_account_and_submission_trust_boundary_are_configured(tmp_path):
     master_cf = _MASTER_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
     postfix_tasks = (_TEMPLATE_PATH.parent.parent / "tasks" / "main.yml").read_text(
         encoding="utf-8"
@@ -52,7 +55,247 @@ def test_filter_account_and_submission_trust_boundary_are_configured():
     rspamd_tasks = (
         _TEMPLATE_PATH.parent.parent.parent / "rspamd" / "tasks" / "main.yml"
     ).read_text(encoding="utf-8")
-    assert "group: postfix" in postfix_tasks
+    sync_defaults = (
+        _TEMPLATE_PATH.parent.parent.parent / "m2s-mail-sync" / "defaults" / "main.yml"
+    ).read_text(encoding="utf-8")
+    sync_template = (
+        _TEMPLATE_PATH.parent.parent.parent
+        / "m2s-mail-sync"
+        / "templates"
+        / "sync-aliases.py.j2"
+    ).read_text(encoding="utf-8")
+    sync_launcher = (
+        _TEMPLATE_PATH.parent.parent.parent
+        / "m2s-mail-sync"
+        / "templates"
+        / "sync-aliases-launcher.sh.j2"
+    ).read_text(encoding="utf-8")
+    sync_tasks = (
+        _TEMPLATE_PATH.parent.parent.parent / "m2s-mail-sync" / "tasks" / "main.yml"
+    ).read_text(encoding="utf-8")
+    single_host_playbook = (
+        _TEMPLATE_PATH.parent.parent.parent.parent / "playbooks" / "single-host.yml"
+    ).read_text(encoding="utf-8")
+    mail_server_playbook = (
+        _TEMPLATE_PATH.parent.parent.parent.parent / "playbooks" / "mail-server.yml"
+    ).read_text(encoding="utf-8")
+    gcp_mail_playbook = (
+        _TEMPLATE_PATH.parent.parent.parent.parent / "playbooks" / "gcp-mail-server.yml"
+    ).read_text(encoding="utf-8")
+    postfix_task_list = yaml.safe_load(postfix_tasks)
+    postfix_user_task = next(
+        task["ansible.builtin.user"]
+        for task in postfix_task_list
+        if task.get("ansible.builtin.user", {}).get("name")
+        == "{{ postfix_filter_user }}"
+    )
+    postfix_user_lookup = next(
+        task
+        for task in postfix_task_list
+        if task.get("ansible.builtin.command", {}).get("argv", [None])[0] == "getent"
+    )
+    postfix_map_acl_index = next(
+        index
+        for index, task in enumerate(postfix_task_list)
+        if "setfacl" in task.get("ansible.builtin.command", {}).get("argv", [])
+        and "virtual" in " ".join(task["ansible.builtin.command"]["argv"])
+    )
+    postfix_user_index = next(
+        index
+        for index, task in enumerate(postfix_task_list)
+        if task.get("ansible.builtin.user", {}).get("name")
+        == "{{ postfix_filter_user }}"
+    )
+    assert (
+        "a+ /run/lock/m2s-mail-map.lock - - - - g:{{ postfix_filter_group }}:r--"
+        in postfix_tasks
+    )
+    assert "- acl" in postfix_tasks
+    assert postfix_map_acl_index < postfix_user_index
+    assert "postfix_filter_group_defer_migration" in postfix_user_task["group"]
+    assert postfix_user_task["append"] is False
+    assert postfix_user_lookup["check_mode"] is False
+    assert "- acl" in sync_tasks
+    assert "postfix_filter_group_defer_migration: true" in mail_server_playbook
+    assert "postfix_filter_group_defer_migration: true" in single_host_playbook
+    assert "postfix_filter_group_defer_migration: true" in gcp_mail_playbook
+    assert "m2s_mail_sync_enabled:" in single_host_playbook
+    assert "m2s_mail_sync_enabled:" in gcp_mail_playbook
+    assert "postfix_filter_group" in sync_defaults
+    assert "setfacl" in sync_template
+    assert "SYNC_MIGRATION_GATE_FILE" in sync_template
+    assert "SYNC_LOCK_FILE" in sync_template
+    assert "SYNC_MIGRATION_LEASE_SECONDS" in sync_template
+    assert "SYNC_ENABLED = {{ m2s_mail_sync_enabled | bool }}" in sync_template
+    assert (
+        "state_lock_file=/run/lock/m2s-mail-sync-migration-state.lock" in sync_launcher
+    )
+    assert "/run/lock/m2s-mail-sync.lock" in sync_launcher
+    assert "/usr/bin/flock -n 8" in sync_launcher
+    assert "m2s_sync_migration_lease_seconds" in sync_defaults
+    rendered_launcher = (
+        Environment()
+        .from_string(sync_launcher)
+        .render(
+            m2s_sync_dir="/opt/m2s-mail-sync",
+            m2s_sync_migration_lease_seconds=3600,
+        )
+    )
+    shell_syntax = subprocess.run(
+        ["/bin/sh", "-n"], input=rendered_launcher, text=True, capture_output=True
+    )
+    assert shell_syntax.returncode == 0, shell_syntax.stderr
+
+    process_pattern = r"(^|[[:space:]])([^[:space:]]*/)?sync-aliases\.py([[:space:]]|$)"
+    process_examples = (
+        "/usr/bin/python3.12 /opt/m2s-mail-sync/sync-aliases.py\n"
+        "python3.14 sync-aliases.py\n"
+        "/usr/bin/python3 /opt/m2s-mail-sync/other-script.py\n"
+    )
+    matched_processes = subprocess.run(
+        ["grep", "-E", process_pattern],
+        input=process_examples,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert matched_processes.stdout.splitlines() == process_examples.splitlines()[:2]
+
+    tasks = yaml.safe_load(sync_tasks)
+    migration_task = next(
+        task
+        for task in tasks
+        if "block" in task and task.get("when") == "not ansible_check_mode"
+    )
+    migration_block = migration_task["block"]
+    cron_task = next(
+        task
+        for task in tasks
+        if task.get("ansible.builtin.cron", {}).get("name") == "Sync M2S email aliases"
+    )
+    assert "sync-aliases-launcher.sh" in cron_task["ansible.builtin.cron"]["job"]
+    assert tasks.index(cron_task) < tasks.index(migration_task)
+    drain_index = next(
+        index
+        for index, task in enumerate(migration_block)
+        if "flock --wait 300" in task.get("ansible.builtin.command", {}).get("cmd", "")
+    )
+    install_index = next(
+        index
+        for index, task in enumerate(migration_block)
+        if task.get("ansible.builtin.template", {}).get("src") == "sync-aliases.py.j2"
+    )
+    map_acl_indexes = [
+        index
+        for index, task in enumerate(migration_block)
+        if "setfacl" in task.get("ansible.builtin.command", {}).get("argv", [])
+    ]
+    activate_index = next(
+        index
+        for index, task in enumerate(migration_block)
+        if task.get("ansible.builtin.command", {}).get("argv", [None])[0] == "mv"
+    )
+    account_index = next(
+        index
+        for index, task in enumerate(migration_block)
+        if task.get("ansible.builtin.user", {}).get("name")
+        == "{{ postfix_filter_user }}"
+    )
+    handler_flushes = [
+        index
+        for index, task in enumerate(migration_block)
+        if task.get("ansible.builtin.meta") == "flush_handlers"
+    ]
+    assert len(map_acl_indexes) == 2
+    pgrep_patterns = [
+        task["ansible.builtin.command"]["argv"][-1]
+        for task in migration_block
+        if "pgrep" in task.get("ansible.builtin.command", {}).get("argv", [])
+    ]
+    assert len(pgrep_patterns) == 2
+    assert all("sync-aliases\\.py" in pattern for pattern in pgrep_patterns)
+    assert pgrep_patterns[0] == process_pattern
+    pgrep_indexes = [
+        index
+        for index, task in enumerate(migration_block)
+        if "pgrep" in task.get("ansible.builtin.command", {}).get("argv", [])
+    ]
+    assert (
+        drain_index
+        < pgrep_indexes[0]
+        < install_index
+        < map_acl_indexes[0]
+        < handler_flushes[0]
+        < activate_index
+        < pgrep_indexes[1]
+        < map_acl_indexes[1]
+        < account_index
+        < handler_flushes[-1]
+    )
+    assert not any("ansible.builtin.cron" in task for task in migration_block)
+
+    lease_acquire = next(
+        task["ansible.builtin.command"]["argv"]
+        for task in migration_block
+        if task.get("ansible.builtin.command", {}).get("argv", [None])[0]
+        == "/usr/bin/flock"
+        and "current=$(cat" in task["ansible.builtin.command"]["argv"][4]
+    )
+    lease_release = next(
+        task["ansible.builtin.command"]["argv"]
+        for task in migration_task["rescue"]
+        if 'rm -f "$gate"'
+        in task.get("ansible.builtin.command", {}).get("argv", [None] * 5)[4]
+    )
+    lease_path = tmp_path / "migration.gate"
+    lease_lock_path = tmp_path / "migration.lock"
+
+    def run_lease_acquire(token):
+        argv = list(lease_acquire)
+        argv[1] = str(lease_lock_path)
+        argv[-3] = str(lease_path)
+        argv[-2] = token
+        argv[-1] = "3600"
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    assert run_lease_acquire("owner-a").returncode == 0
+    assert lease_path.read_text().strip() == "owner-a"
+    assert run_lease_acquire("owner-b").returncode == 75
+    assert lease_path.read_text().strip() == "owner-a"
+    expired_at = lease_path.stat().st_mtime - 3601
+    os.utime(lease_path, (expired_at, expired_at))
+    assert run_lease_acquire("owner-b").returncode == 0
+    assert lease_path.read_text().strip() == "owner-b"
+
+    def run_lease_release(token):
+        argv = list(lease_release)
+        argv[1] = str(lease_lock_path)
+        argv[-2] = str(lease_path)
+        argv[-1] = token
+        return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+    assert run_lease_release("owner-a").returncode == 0
+    assert lease_path.exists()
+    assert run_lease_release("owner-b").returncode == 0
+    assert not lease_path.exists()
+
+    initial_sync_notice = next(
+        task
+        for task in tasks
+        if "Initial mail sync was deferred"
+        in task.get("ansible.builtin.debug", {}).get("msg", "")
+    )
+    initial_sync_condition = initial_sync_notice["when"]
+    condition = Environment(undefined=StrictUndefined).compile_expression(
+        initial_sync_condition
+    )
+    assert condition() is False
+    assert condition(m2s_initial_sync={"rc": 1}) is True
+    assert any(
+        'rm -f "$gate"'
+        in task.get("ansible.builtin.command", {}).get("argv", [None] * 5)[4]
+        for task in migration_task["rescue"]
+    )
     assert "M2S_TRUSTED_SUBMISSION" in rspamd_tasks
     assert "authenticated = yes;" in rspamd_tasks
     assert "inet:127.0.0.1:11332" in master_cf
