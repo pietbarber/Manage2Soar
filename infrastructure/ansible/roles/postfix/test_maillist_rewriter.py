@@ -419,7 +419,7 @@ def test_header_rewriting_with_bcc():
     assert "John Doe via Webmaster" in msg["From"]
     assert "john@example.com" in msg["Reply-To"]
     assert msg["List-Post"] == "<mailto:webmaster@skylinesoaring.org>"
-    assert "webmaster.skylinesoaring.org" in msg["List-Id"]
+    assert msg["List-Id"] == "Webmaster <webmaster.skylinesoaring.org>"
     assert msg["Precedence"] == "list"
 
 
