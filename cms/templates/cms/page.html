@@ -3,6 +3,8 @@
 
 {% block head_extra %}
   <link href="{% static 'css/banner-parallax.css' %}" rel="stylesheet">
+  {# CMS print geometry/styles apply to this document only (Issue #1187) #}
+  <link href="{% static 'css/print_cms.css' %}" rel="stylesheet" media="print">
 {% endblock %}
 
 {% block content %}

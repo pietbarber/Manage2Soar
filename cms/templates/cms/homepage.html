@@ -1,5 +1,10 @@
 {% extends "base.html" %}
-{% load cms_tags %}
+{% load cms_tags static %}
+
+{% block head_extra %}
+  {# CMS print geometry/styles apply to this document only (Issue #1187) #}
+  <link href="{% static 'css/print_cms.css' %}" rel="stylesheet" media="print">
+{% endblock %}
 
 {% block content %}
   <div class="homepage-content">
