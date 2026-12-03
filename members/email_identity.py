@@ -3,7 +3,7 @@
 from django.core.exceptions import ValidationError
 from django.db import DEFAULT_DB_ALIAS, connections
 from django.db.models import Func, Value
-from django.db.models.functions import Lower
+from django.db.models.functions import Lower, NullIf
 
 EMAIL_CONFLICT_MESSAGE = "This email address is already registered to another account."
 # Frozen Unicode whitespace set: use identically in Python and PostgreSQL BTRIM.
@@ -48,9 +48,9 @@ def canonical_email(email, *, using=DEFAULT_DB_ALIAS):
 
 def email_matches(queryset, email):
     """Use the same comparison as the unique database expression."""
-    return queryset.alias(_identity_email=Lower(TrimEmail("email"))).filter(
-        _identity_email=Lower(TrimEmail(Value(email or "")))
-    )
+    return queryset.alias(
+        _identity_email=NullIf(Lower(TrimEmail("email")), Value(""))
+    ).filter(_identity_email=Lower(TrimEmail(Value(email or ""))))
 
 
 def validate_email_available(queryset, email, *, exclude_pk=None):
