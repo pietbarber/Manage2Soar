@@ -1848,6 +1848,7 @@ def manage_logsheet(request, pk):
         Flight.objects.select_related(
             "pilot",
             "instructor",
+            "passenger",
             "glider",
             "towplane",
             "tow_pilot",

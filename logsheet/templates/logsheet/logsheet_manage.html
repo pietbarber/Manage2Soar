@@ -479,21 +479,21 @@
                           </small>
                         </div>
                       {% endif %}
-                      {% if flight.passenger %}
-                        <div>
-                          <small class="text-muted">
-                            <i class="bi bi-person-fill me-1"></i>
-                            {{ flight.passenger|full_display_name }}
-                          </small>
-                        </div>
-                      {% elif flight.passenger_name %}
-                        <div>
-                          <small class="text-muted">
-                            <i class="bi bi-person-fill me-1"></i>
-                            {{ flight.passenger_name }}
-                          </small>
-                        </div>
-                      {% endif %}
+                    {% endif %}
+                    {% if flight.passenger %}
+                      <div>
+                        <small class="text-muted">
+                          <i class="bi bi-person-fill me-1"></i>
+                          {{ flight.passenger|full_display_name }}
+                        </small>
+                      </div>
+                    {% elif flight.passenger_name %}
+                      <div>
+                        <small class="text-muted">
+                          <i class="bi bi-person-fill me-1"></i>
+                          {{ flight.passenger_name }}
+                        </small>
+                      </div>
                     {% endif %}
                   </div>
                 </td>
