@@ -119,7 +119,10 @@ class VisitingPilotSignupForm(forms.Form):
     def clean_email(self):
         """Check if email is already in use."""
         email = self.cleaned_data.get("email")
-        if email and Member.objects.filter(email=email).exists():
+        from members.email_identity import email_matches, normalize_email
+
+        email = normalize_email(email)
+        if email and email_matches(Member.objects.all(), email).exists():
             raise ValidationError(
                 "This email address is already registered. If you've flown with us before, "
                 'go back and choose "I\'ve flown here before" instead of this form.'

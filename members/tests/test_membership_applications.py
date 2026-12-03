@@ -163,8 +163,8 @@ class MembershipApplicationModelTests:
         assert app.status == "approved"
         assert app.member_account == member
 
-    def test_approve_application_allows_existing_member_email(self):
-        """Approving an application may create another account sharing an email."""
+    def test_approve_application_rejects_existing_member_email(self):
+        """An address claimed since submission prevents approval."""
         Member.objects.create_user(
             username="existing_shared_email",
             email="shared@example.com",
@@ -187,10 +187,13 @@ class MembershipApplicationModelTests:
             agrees_to_financial_obligations=True,
         )
 
-        member = app.approve_application()
+        with pytest.raises(ValidationError, match="already registered"):
+            app.approve_application()
 
-        assert member.email == "shared@example.com"
-        assert Member.objects.filter(email__iexact="shared@example.com").count() == 2
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.filter(email__iexact="shared@example.com").count() == 1
 
     def test_add_to_waitlist(self):
         """Test adding an application to the waitlist."""
@@ -1706,7 +1709,7 @@ def test_non_us_form_allows_blank_state_and_zip():
 
 
 @pytest.mark.django_db
-def test_membership_application_accepts_an_existing_member_email():
+def test_membership_application_rejects_an_existing_member_email():
     Member.objects.create_user(
         username="existing_application_email",
         email="john@example.com",
@@ -1714,7 +1717,8 @@ def test_membership_application_accepts_an_existing_member_email():
 
     form = MembershipApplicationForm(data=_valid_application_form_data())
 
-    assert form.is_valid(), form.errors
+    assert not form.is_valid()
+    assert "already registered" in str(form.errors["email"])
 
 
 @pytest.mark.django_db

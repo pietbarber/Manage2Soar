@@ -1,3 +1,5 @@
+import logging
+
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordResetForm
@@ -9,14 +11,9 @@ from tinymce.widgets import TinyMCE
 
 from utils.email import enforce_noreply_from_email
 
+from .email_identity import email_matches, normalize_email
 from .models import Biography, EmergencyContact, Member, SafetyReport
 from .utils.image_processing import generate_profile_thumbnails
-
-
-def _emails_match_case_insensitive(left, right):
-    """Unicode-safe, case-insensitive email comparison using public APIs."""
-    return (left or "").casefold() == (right or "").casefold()
-
 
 #########################
 # MemberProfilePhotoForm Class
@@ -181,20 +178,18 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
         start with an unusable local password. They should still be able to use
         "Forgot your password?" to bootstrap a local password.
         """
-        email_field_name = get_user_model().get_email_field_name()
-        active_users = get_user_model()._default_manager.filter(
-            **{
-                f"{email_field_name}__iexact": email,
-                "is_active": True,
-            }
-        )
-        return (
-            user
-            for user in active_users
-            if _emails_match_case_insensitive(
-                email, getattr(user, email_field_name, "")
+        if not normalize_email(email):
+            return []
+        # Include inactive accounts in ambiguity detection: the identity rule
+        # applies to every account, even before a tenant finishes migration.
+        matches = list(email_matches(get_user_model()._default_manager.all(), email))
+        if len(matches) > 1:
+            logging.getLogger(__name__).error(
+                "Password reset blocked: ambiguous email identity for member IDs %s",
+                [user.pk for user in matches],
             )
-        )
+            return []
+        return [user for user in matches if user.is_active]
 
     def send_mail(
         self,
@@ -214,7 +209,7 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
             subject=subject,
             body=body,
             from_email=normalized_from_email,
-            to=[to_email],
+            to=[normalize_email(to_email)],
         )
 
         if html_email_template_name is not None:

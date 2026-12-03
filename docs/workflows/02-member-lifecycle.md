@@ -199,8 +199,9 @@ erDiagram
     Badge ||--o{ MemberBadge : awarded
 ```
 
-Member usernames are unique account identifiers, but email addresses may be
-shared by multiple member accounts.
+Member usernames are unique account identifiers. Each nonblank email address belongs
+to one account per tenant, including inactive members and superusers. Comparison
+ignores case and surrounding whitespace; multiple blank addresses are permitted.
 
 ## Key Integration Points
 

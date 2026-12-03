@@ -10,10 +10,14 @@
         <div class="card-header"><h1 class="h4 mb-0">Confirm your email address</h1></div>
         <div class="card-body">
           <p>Confirm changing the email address for {{ member.get_full_name|default:member.username }} to <strong>{{ pending_email }}</strong>.</p>
+          {% if email_conflict %}
+          <div class="alert alert-danger" role="alert">This email address is already in use by another member. Please choose a different email address or keep your current one.</div>
+          {% else %}
           <form method="post">
             {% csrf_token %}
             <button class="btn btn-primary" type="submit">Confirm email address</button>
           </form>
+          {% endif %}
         </div>
       </div>
     </div>

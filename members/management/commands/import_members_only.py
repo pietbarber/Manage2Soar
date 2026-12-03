@@ -4,9 +4,10 @@ from datetime import datetime
 
 import psycopg2
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils.timezone import make_aware
 
+from members.email_identity import canonical_email, email_matches
 from members.models import Member
 
 logging.basicConfig(level=logging.DEBUG)
@@ -147,6 +148,36 @@ def generate_username(first, last, nickname):
     return username
 
 
+def check_email_conflicts(rows):
+    """Preflight dry and live imports before any tenant accounts are written."""
+    source_handles = {}
+    conflicts = []
+    for row in rows:
+        handle = row["handle"].strip()
+        email = sanitize(row.get("email"))
+        key = canonical_email(email)
+        if not key:
+            continue
+        previous = source_handles.setdefault(key, handle)
+        if previous != handle:
+            conflicts.append(
+                f"source handles {previous!r} and {handle!r} share {key!r}"
+            )
+        matches = email_matches(Member.objects.all(), email).exclude(
+            legacy_username=handle
+        )
+        accounts = list(matches.values_list("pk", "username", "legacy_username"))
+        if accounts:
+            conflicts.append(
+                f"source handle {handle!r}, email {key!r}: existing accounts (ID, username, handle) {accounts!r}"
+            )
+    if conflicts:
+        raise CommandError(
+            "Email conflicts found; no accounts were written. Resolve conflicts and retry.\n"
+            + "\n".join(conflicts)
+        )
+
+
 class Command(BaseCommand):
     help = "Import legacy members from the SQL_ASCII database using psycopg2 via settings.DATABASES['legacy']"
 
@@ -180,6 +211,8 @@ class Command(BaseCommand):
             )
             rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
 
+        conn.close()
+        check_email_conflicts(rows)
         imported = 0
 
         for row in rows:
