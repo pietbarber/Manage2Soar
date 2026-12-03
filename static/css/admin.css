@@ -18,8 +18,7 @@
     padding: 10px;
 }
 
-.admin-helper .helper-text,
-.admin-helper .helper-text * {
+.admin-helper .helper-text {
     color: var(--body-fg);
 }
 
