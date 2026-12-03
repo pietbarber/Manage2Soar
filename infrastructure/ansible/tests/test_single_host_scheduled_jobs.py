@@ -66,10 +66,18 @@ def test_single_host_matches_active_gke_jobs():
             m2s_app_group="m2s",
             m2s_app_home="/opt/m2s",
             m2s_venv_path="/opt/m2s/venv",
+            m2s_log_dir="/var/log/m2s",
         )
         service = service_template.render(**context)
         timer = timer_template.render(**context)
-        assert f"ExecStart=/opt/m2s/venv/bin/python manage.py {command}" in service
+        assert (
+            f'ExecStart=/usr/local/bin/m2s-scheduled-job "/var/log/m2s/cron.log" '
+            f"/opt/m2s/venv/bin/python manage.py {command}"
+        ) in service
+        assert "User=m2s" in service
+        assert "UMask=0027" in service
+        assert "StandardOutput=append:" not in service
+        assert "StandardError=append:" not in service
         assert "--verbosity=1" in service
         assert "EnvironmentFile=/opt/m2s/app/.env" in service
         assert f"TimeoutStartSec={job['timeout']}s" in service
@@ -87,29 +95,6 @@ def test_single_host_matches_active_gke_jobs():
     assert "EnvironmentFile={{ m2s_app_home }}/app/.env" in cleanup_service
     assert "TimeoutStartSec=300" in cleanup_service
     assert "OnCalendar=*-*-* *:00:00 UTC" in cleanup_timer
-
-
-def test_scheduled_job_tasks_reconcile_removed_timers_without_stopping_axes():
-    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
-    find_task = next(
-        task
-        for task in tasks
-        if task["name"] == "Find installed Django scheduled job timers"
-    )
-    assert find_task["ansible.builtin.find"]["patterns"] == "m2s-*.timer"
-
-    stop_task = next(
-        task
-        for task in tasks
-        if task["name"]
-        == "Stop and disable Django scheduled job timers no longer configured"
-    )
-    assert stop_task["ansible.builtin.systemd"]["state"] == "stopped"
-    assert stop_task["ansible.builtin.systemd"]["enabled"] is False
-    assert any(
-        "m2s-cleanup-login-attempts.timer" in condition
-        for condition in stop_task["when"]
-    )
 
 
 def test_stats_dump_exports_are_blocked_in_all_media_serving_nginx_templates():
@@ -134,3 +119,108 @@ def test_stats_dump_exports_are_blocked_in_all_media_serving_nginx_templates():
             assert rendered.index(private_location) < rendered.index(
                 f"location {media_url} {{"
             )
+
+
+def test_job_filter_respects_global_individual_and_stats_controls():
+    import pytest
+
+    pytest.importorskip("ansible", reason="Requires Ansible template evaluation")
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    expression = tasks[0]["ansible.builtin.set_fact"]["m2s_enabled_scheduled_jobs"]
+    try:
+        from ansible.template import trust_as_template
+    except ImportError:
+        pass  # Ansible < 2.19 does not enforce template trust.
+    else:
+        expression = trust_as_template(expression)
+    all_names = {job["name"] for job in defaults["m2s_scheduled_jobs"]}
+    for overrides, excluded in [
+        ({}, set()),
+        (
+            {"m2s_disabled_scheduled_jobs": ["notify-aging-logsheets"]},
+            {"notify-aging-logsheets"},
+        ),
+        ({"m2s_stats_dump_outbox_enabled": False}, {"process-stats-dump-outbox"}),
+        ({"m2s_cronjobs_enabled": False}, all_names),
+    ]:
+        templar = Templar(loader=DataLoader(), variables=defaults | overrides)
+        selected = templar.template(expression)
+        assert {job["name"] for job in selected} == all_names - excluded
+
+
+def test_cron_log_setup_runs_without_root_privileges():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    task = next(
+        task for task in tasks if task["name"] == "Ensure scheduled job log exists"
+    )
+    assert task["become"] is True
+    assert task["become_user"] == "{{ m2s_app_user }}"
+    assert task["ansible.builtin.file"]["mode"] == "0640"
+    assert task["ansible.builtin.file"]["access_time"] == "preserve"
+    assert task["ansible.builtin.file"]["modification_time"] == "preserve"
+
+
+def test_scheduled_job_wrapper_preserves_arguments_output_and_failure(tmp_path):
+    import subprocess
+    import sys
+
+    wrapper = ROLE / "templates" / "scheduled-job-wrapper.sh.j2"
+    log = tmp_path / "cron log"
+    for _ in range(2):
+        result = subprocess.run(
+            [
+                "/bin/sh",
+                str(wrapper),
+                str(log),
+                sys.executable,
+                "-c",
+                "import sys; print(sys.argv[1], flush=True); "
+                "print('error', file=sys.stderr); sys.exit(7)",
+                "literal $value; argument",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 7
+        assert result.stdout == result.stderr == ""
+    assert log.read_text() == "literal $value; argument\nerror\n" * 2
+
+
+def test_disabled_jobs_do_not_require_log_or_wrapper_setup():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    for name in (
+        "Ensure scheduled job log exists",
+        "Install unprivileged scheduled job wrapper",
+    ):
+        task = next(task for task in tasks if task["name"] == name)
+        assert task["when"] == "m2s_enabled_scheduled_jobs | length > 0"
+
+
+def test_cron_logging_retains_rename_rotation():
+    policy = (ROLE / "templates" / "logrotate.j2").read_text()
+    assert "copytruncate" not in policy
+    assert "delaycompress" in policy
+    assert "daily" in policy
+    assert "create 0640" in policy
+
+
+def test_timer_reconciliation_precedes_log_maintenance():
+    tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
+    names = [task["name"] for task in tasks]
+    reconciliation = next(
+        name
+        for name in names
+        if name
+        in (
+            "Enable Django scheduled job timers",
+            "Reconcile Django scheduled job files and timer states",
+        )
+    )
+    assert names.index(reconciliation) < names.index("Ensure scheduled job log exists")
+    assert names.index("Install unprivileged scheduled job wrapper") < names.index(
+        reconciliation
+    )

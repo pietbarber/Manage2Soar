@@ -13,6 +13,24 @@ The GCP database deployment supports:
 - **Firewall rules**: GCP and UFW firewall configuration
 - **Backup configuration support**: PostgreSQL backup options (retention, scheduling) via role variables
 
+## Package-index refresh configuration
+
+The shared PostgreSQL role supports this option in
+`infrastructure/ansible/group_vars/gcp_database_servers/vars.yml`:
+
+```yaml
+# Default false for this VM deployment; true enables refresh sharing in the role.
+m2s_share_apt_cache: false
+```
+
+With `false`, the role retains its existing separate APT refresh operations.
+With `true`, its first package task refreshes indexes and later package tasks
+reuse that refresh. Adding or changing a repository still refreshes immediately.
+The playbook pre-task's existing `cache_valid_time: 3600` remains unchanged.
+This controls Ansible VM provisioning, not PostgreSQL buffers, Django caching,
+or GKE application rollouts. Do not configure the internal
+`m2s_apt_cache_refreshed` fact; it records refresh work during execution.
+
 ## Architecture
 
 ```mermaid

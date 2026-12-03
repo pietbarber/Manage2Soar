@@ -8,8 +8,15 @@
       - acl
       - ssl-cert  # Required for system SSL certificate handling used by PostgreSQL SSL/TLS configuration (see ssl.yml)
     state: present
-    update_cache: true
+    update_cache: "{{ not (m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool and m2s_apt_cache_refreshed | default(false) | bool) }}"
   become: true
+
+- name: Remember package indexes were refreshed
+  ansible.builtin.set_fact:
+    m2s_apt_cache_refreshed: true
+  when:
+    - m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool
+    - not ansible_check_mode
 
 - name: Add PostgreSQL APT repository key
   ansible.builtin.apt_key:
@@ -30,7 +37,7 @@
       - "postgresql-{{ postgresql_version }}"
       - "postgresql-contrib-{{ postgresql_version }}"
     state: present
-    update_cache: true
+    update_cache: "{{ not (m2s_share_apt_cache | default(m2s_apt_cache_sharing_default | default(false)) | bool and m2s_apt_cache_refreshed | default(false) | bool) }}"
   become: true
 
 - name: Ensure PostgreSQL is started and enabled

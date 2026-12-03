@@ -9,6 +9,11 @@
 # For secrets (passwords, keys), use a separate vault.yml file.
 # See gcp_app.vault.yml.example for the vault template.
 
+# Package-index sharing (m2s_share_apt_cache) applies to VM roles, not this
+# GKE application deployment. Configure the supporting database VM in
+# group_vars/gcp_database_servers/vars.yml; see gcp_database.vars.yml.example.
+# The single-host systemd job batching does not change GKE CronJobs.
+
 ---
 # ============================================================
 # GCP PROJECT CONFIGURATION

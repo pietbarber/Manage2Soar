@@ -23,6 +23,16 @@ club_prefix: "ysc"
 m2s_domain: "m2s.your-club.com"
 
 # ============================================================
+# DEPLOYMENT PACKAGE CACHE
+# ============================================================
+
+# Share one fresh APT package-index refresh across roles in each deployment.
+# Default: true for single-host.yml. Set false to disable refresh sharing.
+# Repository changes still trigger an immediate refresh either way.
+# This does not change application caching or package-index cache lifetime.
+m2s_share_apt_cache: true
+
+# ============================================================
 # POSTGRESQL DATABASE
 # ============================================================
 

@@ -380,12 +380,43 @@ is blocked by NGINX; downloads continue through the authenticated Django view.
 ```bash
 sudo systemctl list-timers 'm2s-*.timer'
 sudo systemctl status m2s-process-stats-dump-outbox.timer
-sudo journalctl -u m2s-process-stats-dump-outbox.service --since today
+sudo tail -f /var/log/m2s/cron.log
 ```
 
-The weekly maintenance digest is **not** scheduled: its management command
-does not yet exist, and the GKE job is disabled too. PostgreSQL backup cron
-and systemd-tmpfiles cleanup are separate from these Django timers.
+Jobs log stdout and stderr to `{{ m2s_log_dir }}/cron.log` (normally
+`/var/log/m2s/cron.log`), owned by the application user with mode `0640`.
+The application logrotate policy rotates this file daily and keeps 14 rotations.
+Log redirection runs inside a root-owned wrapper after systemd applies the
+application user, so an app-controlled symlink cannot make systemd append as root.
+Systemd service status remains available through `systemctl status`.
+
+Override these variables in your single-host inventory to disable all scheduled
+Django jobs or individual jobs:
+
+```yaml
+m2s_cronjobs_enabled: true
+m2s_disabled_scheduled_jobs:
+  - notify-aging-logsheets
+```
+
+The names match `name` entries in `m2s_scheduled_jobs`. Redeploy with the
+`scheduled_jobs` tag to stop and disable excluded timers. The separate
+`m2s_stats_dump_outbox_enabled` safety switch still takes precedence, and the
+separately managed django-axes cleanup timer is unaffected by these controls.
+To change a schedule, override `m2s_scheduled_jobs`; all default calendars use UTC.
+
+`send_maintenance_digest`, `cleanup_old_notifications`, and
+`cleanup_applications_cronjob` are not scheduled here because they are not active
+in the GKE Ansible deployment. The maintenance command exists in `duty_roster`;
+the GKE template's disabled example references an outdated location.
+PostgreSQL backup cron and systemd-tmpfiles cleanup are separate from these timers.
+
+Before closing issue #437, validate on the test VM: deploy twice and confirm the
+second run does not change scheduled-job resources, inspect `systemctl list-timers
+'m2s-*.timer'`, check the log ownership and output, and disable/re-enable a job to
+verify reconciliation. Check distributed locking using the procedure in
+[the cronjob architecture guide](cronjob-architecture.md). These deployment
+checks cannot be established by template tests alone.
 
 ### Database Operations
 

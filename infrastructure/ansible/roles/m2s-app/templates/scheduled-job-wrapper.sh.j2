@@ -1,0 +1,6 @@
+#!/bin/sh
+# Managed by Ansible. Log redirection must run after systemd applies User=.
+set -eu
+log_file=$1
+shift
+exec "$@" >> "$log_file" 2>&1

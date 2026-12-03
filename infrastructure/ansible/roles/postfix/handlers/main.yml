@@ -30,12 +30,3 @@
   ansible.builtin.command:
     cmd: postmap {{ postfix_config_dir }}/sasl_passwd
   changed_when: true
-
-- name: Copy sasldb to chroot
-  ansible.builtin.copy:
-    src: /etc/sasldb2
-    dest: /var/spool/postfix/etc/sasldb2
-    remote_src: true
-    owner: root
-    group: postfix
-    mode: "0640"

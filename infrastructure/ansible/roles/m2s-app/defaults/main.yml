@@ -28,6 +28,9 @@ m2s_django_media_root: "/var/www/m2s/media"
 m2s_stats_dump_outbox_enabled: true
 # Match the active GKE Django CronJobs on single-host installations. Calendar
 # expressions specify UTC explicitly, independently of the server's timezone.
+# Disable all Django timers, or exclude individual jobs by name.
+m2s_cronjobs_enabled: true
+m2s_disabled_scheduled_jobs: []
 m2s_scheduled_jobs:
   - name: clearsessions
     calendar: "*-*-* 03:00:00 UTC"

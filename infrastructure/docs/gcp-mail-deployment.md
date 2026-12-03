@@ -13,6 +13,21 @@ The GCP mail server deployment supports:
 - **DKIM signing**: Automatic key generation for email authentication
 - **Full DNS record guidance**: SPF, DKIM, DMARC configuration
 
+## Shared-role deployment behavior
+
+The Postfix role reconciles the SASL database's chroot copy directly after
+updating SASL users. The redundant copy handler has been removed; password
+updates, chroot database contents, ownership, and permissions are still applied.
+This also benefits mail VMs serving GKE tenants and requires no new variable.
+The shared Rspamd role batches static file checks in one remote module call while
+preserving contents, permissions, ownership behavior, and restart notifications.
+Generated authorization maps are excluded and retain their existing handling.
+There is no new configuration variable or remote package requirement.
+
+The existing APT `cache_valid_time: 3600` pre-task and mail synchronization,
+map publication locks, and routing behavior are unchanged. Single-host systemd
+job batching does not apply to this mail-server playbook or to GKE CronJobs.
+
 ## Architecture
 
 ```mermaid
