@@ -10,6 +10,9 @@
 {% duty_emoji_legend %}
 
 <div class="container-fluid mt-4">
+  {% for message in messages %}
+  <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags|default:'info' }}{% endif %}" role="alert">{{ message }}</div>
+  {% endfor %}
   {% get_siteconfig as siteconfig %}
   {% can_view_personal_info_tag member as can_view_personal %}
 

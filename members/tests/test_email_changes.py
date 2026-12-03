@@ -743,6 +743,12 @@ def test_email_change_request_rejects_an_email_used_by_another_member(
 
     assert response.status_code == 302
     assert response.url == reverse("members:member_view", args=[member.pk])
+    profile = client.get(response.url)
+    assert (
+        b"This email address is already registered to another account."
+        in profile.content
+    )
+    assert b"alert-danger" in profile.content
     member.refresh_from_db()
     assert member.pending_email == ""
     assert not mailoutbox
