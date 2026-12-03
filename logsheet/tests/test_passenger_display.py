@@ -10,16 +10,77 @@ Finalized logsheets, so the full occupant manifest is visible at a glance.
 Note on assertions: names are asserted by last name (a stable substring of both
 the `full_display_name` template filter and the `Member.full_display_name`
 property, which differ in nickname/suffix handling). Test members use
-distinctive last names so counts are unambiguous.
+distinctive last names so counts are unambiguous. Passenger display is asserted
+against the pilot cell's rendered text (not the whole response), because the
+active sheet's Edit button also embeds the passenger name in a
+`data-passenger-name` attribute and would mask a lost visible rendering.
 """
 
 from datetime import time
+from html.parser import HTMLParser
 
 import pytest
 from django.urls import reverse
 
 from logsheet.models import Flight
 from members.models import Member
+
+# Void elements never receive an end tag; they must not affect depth tracking.
+_VOID_ELEMENTS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
+
+
+class PilotCellText(HTMLParser):
+    """Collect the rendered text of each ``<td class="pilot-col">`` cell."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cells = []
+        self._depth = 0
+        self._chunk = None
+
+    def handle_starttag(self, tag, attrs):
+        if self._chunk is not None:
+            if tag not in _VOID_ELEMENTS:
+                self._depth += 1
+            return
+        classes = (dict(attrs).get("class") or "").split()
+        if tag == "td" and "pilot-col" in classes:
+            self._depth = 1
+            self._chunk = []
+
+    def handle_endtag(self, tag):
+        if self._chunk is None or tag in _VOID_ELEMENTS:
+            return
+        self._depth -= 1
+        if self._depth == 0:
+            self.cells.append("".join(self._chunk))
+            self._chunk = None
+
+    def handle_data(self, data):
+        if self._chunk is not None:
+            self._chunk.append(data)
+
+
+def _pilot_cells(html):
+    """Return the text content of every pilot cell in the page HTML."""
+    parser = PilotCellText()
+    parser.feed(html)
+    return parser.cells
 
 
 @pytest.fixture
@@ -85,6 +146,7 @@ class TestFinalizedPassengerDisplay:
         response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
 
         assert response.status_code == 200
+        assert any("Adams" in cell for cell in _pilot_cells(response.content.decode()))
         assert response.content.count(b"Adams") == 1
 
     def test_finalized_logsheet_displays_guest_passenger(
@@ -100,7 +162,9 @@ class TestFinalizedPassengerDisplay:
         response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
 
         assert response.status_code == 200
-        assert b"Bill Guesty" in response.content
+        assert any(
+            "Bill Guesty" in cell for cell in _pilot_cells(response.content.decode())
+        )
 
     def test_active_logsheet_still_displays_member_passenger(
         self, client, logsheet, glider, pilot, passenger, active_member
@@ -112,8 +176,10 @@ class TestFinalizedPassengerDisplay:
         response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
 
         assert response.status_code == 200
-        # Appears in the pilot cell plus the Edit button's data-passenger-name attribute.
-        assert response.content.count(b"Adams") >= 1
+        # Assert on the visible pilot cell, not the whole response: the Edit button's
+        # data-passenger-name attribute also carries the name and would mask a lost
+        # visible rendering.
+        assert any("Adams" in cell for cell in _pilot_cells(response.content.decode()))
 
     def test_finalized_logsheet_does_not_duplicate_instructor(
         self, client, logsheet, glider, pilot, passenger, instructor, active_member
