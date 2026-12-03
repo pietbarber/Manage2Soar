@@ -6,6 +6,8 @@ check-in step, including the yearly visit cap and the rule that an already
 active member's membership_status is never downgraded.
 """
 
+from unittest.mock import patch
+
 from django.test import Client, TestCase
 from django.urls import reverse
 
@@ -62,24 +64,26 @@ class VisitingPilotReturningFlowTests(TestCase):
             response, reverse("members:visiting_pilot_signup", args=[self.TOKEN])
         )
 
-    def test_lookup_ambiguous_match_shows_warning_without_session(self):
-        Member.objects.create_user(
-            username="dup1", email="dup@example.com", first_name="A", last_name="One"
-        )
-        Member.objects.create_user(
-            username="dup2", email="dup@example.com", first_name="B", last_name="Two"
-        )
+    @patch("members.views.email_matches")
+    def test_lookup_ambiguous_match_shows_warning_without_session(self, mock_matches):
+        # Simulate pre-constraint matches without storing prohibited duplicates.
+        mock_matches.return_value = [
+            Member(email="dup@example.com"),
+            Member(email="dup@example.com"),
+        ]
         response = self._lookup("dup@example.com")
-        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "more than one record")
         self.assertNotIn("visiting_pilot_candidate_id", self.client.session)
 
-    def test_lookup_clears_stale_candidate_session_on_ambiguous_match(self):
-        Member.objects.create_user(
-            username="dup1", email="dup@example.com", first_name="A", last_name="One"
-        )
-        Member.objects.create_user(
-            username="dup2", email="dup@example.com", first_name="B", last_name="Two"
-        )
+    @patch("members.views.email_matches")
+    def test_lookup_clears_stale_candidate_session_on_ambiguous_match(
+        self, mock_matches
+    ):
+        # Simulate pre-constraint matches without storing prohibited duplicates.
+        mock_matches.return_value = [
+            Member(email="dup@example.com"),
+            Member(email="dup@example.com"),
+        ]
         session = self.client.session
         session["visiting_pilot_candidate_id"] = 999999
         session["visiting_pilot_candidate_token"] = self.TOKEN

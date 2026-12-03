@@ -742,7 +742,17 @@ class Member(AbstractUser):
             self.email = original_email
             return
         self.email = normalize_email(self.email)
-        validate_email_available(members, self.email, exclude_pk=self.pk)
+
+    def clean_fields(self, exclude=None):
+        super().clean_fields(exclude=exclude)
+        if not exclude or "email" not in exclude:
+            validate_email_available(
+                type(self).objects.using(
+                    self._state.db or router.db_for_write(type(self), instance=self)
+                ),
+                self.email,
+                exclude_pk=self.pk,
+            )
 
     def save(self, *args, **kwargs):
         using = (
