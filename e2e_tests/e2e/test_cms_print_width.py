@@ -166,11 +166,13 @@ def _verify_cms_print_width(page, url, tmp_path):
         f"(expect ~{SIDE_MARGIN_PT} post-fix, ~115 pre-fix)"
     )
 
-    # Distinguish the intended margin from the extra centered inset.
-    assert marker_left < 90, (
-        "article is still inset into a narrow centered column: "
-        f"left={marker_left:.1f}pt "
-        f"(expected ~{SIDE_MARGIN_PT}pt)"
+    # The first word must sit at the intended page margin (±2 pt absorbs
+    # font side-bearing rounding), not in the extra centered inset
+    # (pre-fix the column started at ~115 pt).
+    assert abs(marker_left - SIDE_MARGIN_PT) <= 2, (
+        f"article left inset is {marker_left:.1f}pt; expected "
+        f"~{SIDE_MARGIN_PT}pt (±2pt): content is inset into a narrow "
+        "centered column or pushed outside the margin"
     )
 
     # Content must remain inside the intended side margins.
