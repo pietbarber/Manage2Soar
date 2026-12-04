@@ -16,6 +16,26 @@
 
 @media print {
 
+    /* Let CMS content fill the printable area; @page supplies the margins.
+     *
+     * Bootstrap 5.3.3 applies responsive `max-width` constraints and centered
+     * auto-margins to `.container`, and mobile-fixes.css adds horizontal
+     * padding — both via width-based media queries that also fire at the
+     * printed page width, leaving the article in a narrow centered column.
+     * Reset only the outer page container (the direct child of <body>);
+     * nested containers, tables, and cells keep their own layout.
+     * `body > .container` (0,1,1) out-specifics the `!important` mobile
+     * `.container` (0,1,0) padding rules.
+     */
+    body > .container {
+        width: 100% !important;
+        max-width: none !important;
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+
     /* Hide edit/admin buttons and controls */
     .page-title-row .btn,
     .page-title-row .btn-group,
