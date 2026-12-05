@@ -334,6 +334,7 @@ def member_view(request, member_id):
         member,
         include_contact=can_view_personal,
         contact_visibility=contact_visibility,
+        site_config=site_config,
     )
     qr_base64 = base64.b64encode(qr_png).decode("utf-8")
 
@@ -472,7 +473,8 @@ def member_vcard(request, member_id):
         for field in ("email", "phone", "address")
     }
     response = HttpResponse(
-        generate_vcard(member, contact_visibility=visibility), content_type="text/vcard"
+        generate_vcard(member, contact_visibility=visibility, site_config=site_config),
+        content_type="text/vcard",
     )
     response["Content-Disposition"] = f'attachment; filename="member-{member.pk}.vcf"'
     return response
