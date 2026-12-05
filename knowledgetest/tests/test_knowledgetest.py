@@ -146,6 +146,32 @@ class QuizFlowTests(TestCase):
         self.assertIn("qnum", questions[0])
         self.assertIn("option_a", questions[0])
 
+    def test_start_view_shows_assigner_and_no_one_sitting(self):
+        """Issue #1130: the start page renders the test name and the
+        assigning instructor, and no longer hints at a one-sitting
+        requirement (there is no enforced time limit)."""
+        instructor = User.objects.create_user(
+            username="instr1130",
+            password="pass",
+            first_name="Ivy",
+            last_name="Instructor",
+        )
+        instructor.membership_status = "Student Member"
+        instructor.save()
+        self.tmpl.created_by = instructor
+        self.tmpl.save(update_fields=["created_by"])
+
+        url = reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        # the template object is now available in the context
+        self.assertEqual(resp.context["template"], self.tmpl)
+        # the test name and the assigning instructor are rendered
+        self.assertContains(resp, self.tmpl.name)
+        self.assertContains(resp, "Ivy Instructor")
+        # the misleading one-sitting requirement is gone
+        self.assertNotContains(resp, "one sitting")
+
     def test_submit_creates_attempt_and_answers(self):
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
         # 1 correct (A), 1 wrong (C)
