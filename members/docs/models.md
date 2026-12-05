@@ -211,7 +211,9 @@ Values that do not fit the controlled choices are retained in
 ### `Member`
 - Extends Django's `AbstractUser`.
 - Stores all member profile data, authentication info, and group/role logic.
-- Email addresses are not unique; multiple member accounts may share an address, while usernames identify individual accounts.
+- Nonblank email addresses are unique within each tenant, ignoring case and surrounding Unicode whitespace, including inactive members and superusers. Multiple blank addresses are permitted; usernames remain unique account identifiers.
+- The database enforces normalized email uniqueness. Creation and actual email edits store the database-normalized address; unrelated saves preserve historical email spelling so pending confirmation and recovery tokens remain valid.
+- Audit and reconcile existing shared addresses before applying migration `0060`; see the [email uniqueness rollout](../../docs/runbooks/member-email-uniqueness.md).
 - Methods for profile image, display name, group syncing, and status.
 - Includes `home_club` field for visiting pilots from other soaring clubs.
 - Stores per-field email, phone, and address visibility preferences in `contact_visibility`.

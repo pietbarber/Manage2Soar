@@ -139,6 +139,11 @@ class TestMemberProfilePhotoForm:
             email="confirmed@example.com",
             pending_email="pending@example.com",
         )
+        django_user_model.objects.create_user(
+            username="photo_old_email_owner",
+            email="old@example.com",
+            membership_status="Full Member",
+        )
         form = MemberProfilePhotoForm(
             data={},
             files={"profile_photo": create_test_image(600, 600)},

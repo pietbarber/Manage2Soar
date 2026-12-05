@@ -10,6 +10,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.core import signing
+from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 from django.test import Client, RequestFactory
 from django.urls import reverse
@@ -720,7 +721,7 @@ def test_email_confirmation_rejects_consumed_token_after_address_is_requested_ag
 
 
 @pytest.mark.django_db
-def test_email_change_request_allows_an_email_used_by_another_member(
+def test_email_change_request_rejects_an_email_used_by_another_member(
     client, mailoutbox
 ):
     configure_email_changes()
@@ -741,14 +742,20 @@ def test_email_change_request_allows_an_email_used_by_another_member(
     )
 
     assert response.status_code == 302
-    assert response.url == reverse("members:email_change_requested")
+    assert response.url == reverse("members:member_view", args=[member.pk])
+    profile = client.get(response.url)
+    assert (
+        b"This email address is already registered to another account."
+        in profile.content
+    )
+    assert b"alert-danger" in profile.content
     member.refresh_from_db()
-    assert member.pending_email == existing.email
-    assert mailoutbox[0].to == [existing.email]
+    assert member.pending_email == ""
+    assert not mailoutbox
 
 
 @pytest.mark.django_db
-def test_members_can_share_email_addresses_case_insensitively():
+def test_members_cannot_share_email_addresses_case_insensitively():
     configure_email_changes()
     Member.objects.create_user(
         username="case_email_existing",
@@ -756,18 +763,20 @@ def test_members_can_share_email_addresses_case_insensitively():
         membership_status="Email Active",
     )
 
-    Member.objects.create_user(
-        username="case_email_duplicate",
-        email="caseemail@EXAMPLE.com",
-        membership_status="Email Active",
-    )
+    with pytest.raises(ValidationError, match="already registered"):
+        Member.objects.create_user(
+            username="case_email_duplicate",
+            email="caseemail@EXAMPLE.com",
+            membership_status="Email Active",
+        )
 
-    assert Member.objects.filter(email__iexact="caseemail@example.com").count() == 2
+    assert Member.objects.filter(email__iexact="caseemail@example.com").count() == 1
 
 
 @pytest.mark.django_db
-def test_email_confirmation_allows_an_address_used_by_another_member(
-    mailoutbox, django_capture_on_commit_callbacks
+@pytest.mark.parametrize("database_conflict", [False, True])
+def test_email_confirmation_rejects_an_address_used_by_another_member(
+    mailoutbox, django_capture_on_commit_callbacks, monkeypatch, database_conflict
 ):
     configure_email_changes()
     existing = Member.objects.create_user(
@@ -783,16 +792,21 @@ def test_email_confirmation_allows_an_address_used_by_another_member(
     member.pending_email = existing.email
     member.save(update_fields=["pending_email"])
     token = make_email_token(member, member.pending_email)
+    if database_conflict:
+        # Simulate another writer claiming the address after application validation.
+        monkeypatch.setattr(
+            "members.models.validate_email_available", lambda *a, **kw: None
+        )
 
     with django_capture_on_commit_callbacks(execute=True):
         response = Client().post(reverse("members:confirm_email_change", args=[token]))
 
-    assert response.status_code == 302
-    assert response["Location"] == reverse("members:member_view", args=[member.pk])
+    assert response.status_code == 409
+    assert b"already in use by another member" in response.content
     member.refresh_from_db()
-    assert member.email == existing.email
-    assert member.pending_email == ""
-    assert mailoutbox[0].to == ["old@example.com"]
+    assert member.email == "old@example.com"
+    assert member.pending_email == existing.email
+    assert not mailoutbox
 
 
 @pytest.mark.django_db
@@ -842,3 +856,26 @@ def test_email_confirmation_rechecks_current_policy():
     member.refresh_from_db()
     assert member.email == "old@example.com"
     assert member.pending_email == "new@example.com"
+
+
+@pytest.mark.django_db
+def test_unrelated_save_preserves_historical_email_and_pending_confirmation():
+    configure_email_changes()
+    member = Member.objects.create_user(
+        username="historic-email",
+        email="historic@example.com",
+        membership_status="Email Active",
+    )
+    historical = " Historic@example.com "
+    Member.objects.filter(pk=member.pk).update(email=historical)
+    member.refresh_from_db()
+    token = set_pending_email(member, "new@example.com")
+    member.first_name = "Updated"
+    member.clean()
+    member.save()
+    member.refresh_from_db()
+    assert member.email == historical
+    response = Client().post(reverse("members:confirm_email_change", args=[token]))
+    assert response.status_code == 302
+    member.refresh_from_db()
+    assert member.email == "new@example.com"

@@ -122,6 +122,7 @@ Order:
 * Username self-editing is deferred for future investigation.
 * Member-manager approval workflows and request-policy behavior are deferred;
   this rebuild does not implement them.
-* Multiple member accounts may share an email address. Profile self-service
-  verifies mailbox access without imposing email uniqueness or requiring
-  existing shared addresses to be deduplicated.
+* Tenant-wide email uniqueness and existing-data reconciliation are handled by
+  #1103; see [the email uniqueness rollout](runbooks/member-email-uniqueness.md).
+  Profile self-service verifies mailbox ownership and rechecks availability at
+  confirmation.

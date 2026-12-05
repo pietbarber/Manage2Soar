@@ -163,7 +163,7 @@ erDiagram
     Member {
         int id PK
         string username UK
-        string email
+        string email "Unique when nonblank, after normalization"
         string first_name
         string last_name
         string nickname
@@ -199,8 +199,13 @@ erDiagram
     Badge ||--o{ MemberBadge : awarded
 ```
 
-Member usernames are unique account identifiers, but email addresses may be
-shared by multiple member accounts.
+Member usernames are unique account identifiers. Each nonblank email address belongs
+to one account per tenant, including inactive members and superusers. Comparison
+ignores case and surrounding whitespace; multiple blank addresses are permitted.
+The uniqueness rule applies within a tenant; the same address can be used by a
+member in different clubs. Password recovery does not send reset links for an
+ambiguous legacy match. Before upgrading, audit every tenant and resolve existing
+conflicts using the [email uniqueness rollout](../runbooks/member-email-uniqueness.md).
 
 ## Key Integration Points
 
