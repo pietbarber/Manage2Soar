@@ -51,10 +51,9 @@ def _encode_photo_base64(member):
     if not photo_field:
         return None
     try:
-        photo_field.open("rb")
-        image = Image.open(photo_field).convert("RGB")
-        buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=85, optimize=True)
+        with photo_field.open("rb") as photo_file, Image.open(photo_file) as image:
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, format="JPEG", quality=85, optimize=True)
         return base64.b64encode(buffer.getvalue()).decode("ascii")
     except Exception:
         return None
@@ -193,6 +192,9 @@ def generate_vcard_qr(
     The profile photo is always omitted from the QR payload: even the
     200x200 thumbnail exceeds QR byte capacity (v40/M ~2.3 KB) once
     base64-encoded, so it is only included in downloaded vCards.
+
+    If the club identity fields push the payload past QR capacity, retry
+    without them so the profile page still renders a scannable card.
     """
     vcard = generate_vcard(
         member,
@@ -201,8 +203,21 @@ def generate_vcard_qr(
         site_config=site_config,
         include_photo=False,
     )
+    try:
+        qr = qrcode.make(vcard)
+    except ValueError:
+        # qrcode raises ValueError ("Invalid version (was 41, ...)") when the
+        # payload exceeds v40 capacity. The minimal card (no club fields) is
+        # bounded by model field lengths and always fits.
+        vcard = generate_vcard(
+            member,
+            include_contact,
+            contact_visibility,
+            site_config=None,
+            include_photo=False,
+        )
+        qr = qrcode.make(vcard)
 
-    qr = qrcode.make(vcard)
     buffer = BytesIO()
     # qrcode.make returns a PIL Image; call .save without kwarg name for compatibility
     qr.save(buffer, "PNG")

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import qrcode
 from django.core.files.base import ContentFile
 from django.test import Client
 from django.urls import reverse
@@ -165,6 +166,22 @@ def test_vcard_download_includes_photo_with_folded_lines():
 
 
 @pytest.mark.django_db
+def test_vcard_photo_encoding_closes_photo_file():
+    member = Member.objects.create_user(username="photo_close_member")
+    image = Image.new("RGB", (20, 20), (30, 30, 200))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    member.profile_photo_medium.save(
+        "test-photo.jpg", ContentFile(buffer.getvalue()), save=True
+    )
+
+    generate_vcard(member)
+
+    photo_file = member.profile_photo_medium.file
+    assert photo_file is None or photo_file.closed
+
+
+@pytest.mark.django_db
 def test_qr_vcard_excludes_photo():
     member = Member.objects.create_user(username="qr_photo_member")
     image = Image.new("RGB", (20, 20), (30, 200, 30))
@@ -219,6 +236,30 @@ def test_qr_vcard_payload_stays_within_capacity():
 
     # QR v40 with medium error correction holds ~2331 bytes of data.
     assert len(payload["vcard"].encode("utf-8")) < 2000
+
+
+def test_qr_falls_back_when_club_fields_exceed_capacity():
+    # A long member address plus long club fields pushes the payload past QR
+    # capacity; the real encoder rejects it ...
+    member = _member_double(
+        address="Soaring Lane " * 150,
+    )
+    config = _club_config(club_name="Skyline Soaring Club " * 10)
+
+    with pytest.raises(ValueError):
+        qrcode.make(
+            generate_vcard(
+                member,
+                site_config=config,
+                include_photo=False,
+            )
+        )
+
+    # ... so the QR falls back to the minimal card (no club fields), which
+    # always fits, and the profile page still renders a scannable PNG.
+    png = generate_vcard_qr(member, site_config=config)
+
+    assert png.startswith(b"\x89PNG")
 
 
 @pytest.mark.django_db
