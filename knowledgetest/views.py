@@ -176,6 +176,7 @@ class WrittenTestStartView(TemplateView):
         qs = tmpl.questions.all().values(
             # from knowledgetest.views import get_presets
         )
+        ctx["template"] = tmpl
         ctx["questions"] = list(qs)  # <-- a Python list of dicts
         ctx["submit_url"] = reverse("knowledgetest:quiz-submit", args=[tmpl.pk])
         return ctx
