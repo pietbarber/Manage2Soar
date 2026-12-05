@@ -1,6 +1,15 @@
+import base64
 from io import BytesIO
 
 import qrcode
+from django.urls import reverse
+from PIL import Image
+
+from members.utils.roles import get_member_role_metadata
+from utils.url_helpers import build_absolute_url, get_canonical_url
+
+# RFC 2426: lines SHOULD NOT be longer than 75 octets, excluding the break.
+VCARD_MAX_LINE_OCTETS = 75
 
 
 def _escape_vcard_text(value):
@@ -16,8 +25,70 @@ def _escape_vcard_text(value):
     )
 
 
-def generate_vcard(member, include_contact=True, contact_visibility=None):
-    """Return a vCard string filtered by per-field contact visibility."""
+def _role_labels(member, site_config):
+    """Public club role labels for the member, in metadata order.
+
+    Uses the same curation as the public directory (``render_duties``): only
+    roles flagged ``show_in_duties`` and set on the member are included, and
+    club-configured title overrides are honored.
+    """
+    return [
+        role["label"]
+        for role in get_member_role_metadata(site_config)
+        if role.get("show_in_duties") and getattr(member, role["field"], False)
+    ]
+
+
+def _encode_photo_base64(member):
+    """Return the member's profile photo as JPEG base64, or None if unusable.
+
+    Prefers the 200x200 medium thumbnail and re-encodes to a deterministic
+    JPEG so the vCard stays small regardless of the stored format.
+    """
+    photo_field = getattr(member, "profile_photo_medium", None) or getattr(
+        member, "profile_photo", None
+    )
+    if not photo_field:
+        return None
+    try:
+        photo_field.open("rb")
+        image = Image.open(photo_field).convert("RGB")
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=85, optimize=True)
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _fold_photo_line(photo_b64, prefix="PHOTO;ENCODING=b;TYPE=JPEG:"):
+    """Fold a base64 photo into RFC 2426-compliant vCard lines.
+
+    The first line carries the property name and stays within the 75-octet
+    limit; continuation lines carry a single leading space (vCard folding).
+    """
+    first_width = VCARD_MAX_LINE_OCTETS - len(prefix)
+    first_chunk = photo_b64[:first_width]
+    rest = photo_b64[first_width:]
+    lines = [f"{prefix}{first_chunk}"]
+    lines.extend(f" {rest[i : i + 74]}" for i in range(0, len(rest), 74))
+    return lines
+
+
+def generate_vcard(
+    member,
+    include_contact=True,
+    contact_visibility=None,
+    site_config=None,
+    include_photo=True,
+):
+    """Return a vCard string filtered by per-field contact visibility.
+
+    When ``site_config`` is provided, club identity fields are added: ORG
+    (club name), TITLE (public club roles), CATEGORIES (club abbreviation),
+    NOTE (membership status) and URL (member profile link). These describe
+    the club rather than the member's personal contact data, so they are
+    not gated by contact visibility.
+    """
     visibility = contact_visibility or {
         "email": include_contact,
         "phone": include_contact,
@@ -33,18 +104,48 @@ def generate_vcard(member, include_contact=True, contact_visibility=None):
         f"{_escape_vcard_text(member.last_name)}"
     )
 
+    if site_config is not None:
+        club_name = str(getattr(site_config, "club_name", "") or "").strip()
+        if club_name:
+            vcard_lines.append(f"ORG:{_escape_vcard_text(club_name)}")
+        role_labels = _role_labels(member, site_config)
+        if role_labels:
+            vcard_lines.append(f"TITLE:{_escape_vcard_text(', '.join(role_labels))}")
+        categories = str(
+            getattr(site_config, "club_abbreviation", "") or club_name
+        ).strip()
+        if categories:
+            vcard_lines.append(f"CATEGORIES:{_escape_vcard_text(categories)}")
+        if club_name:
+            membership_status = str(
+                getattr(member, "membership_status", "") or ""
+            ).strip()
+            note = (
+                f"{membership_status} at {club_name}"
+                if membership_status
+                else f"Member of {club_name}"
+            )
+            vcard_lines.append(f"NOTE:{_escape_vcard_text(note)}")
+        member_id = getattr(member, "id", None) or getattr(member, "pk", None)
+        if member_id:
+            profile_url = build_absolute_url(
+                reverse("members:member_view", args=[member_id]),
+                canonical=get_canonical_url(site_config),
+            )
+            vcard_lines.append(f"URL:{profile_url}")
+
     if any(visibility.values()):
         if visibility["email"] and member.email:
             vcard_lines.append(
                 f"EMAIL;TYPE=INTERNET,HOME:{_escape_vcard_text(member.email)}"
             )
-        if visibility["phone"] and member.phone:
-            vcard_lines.append(
-                f"TEL;TYPE=home,voice:{_escape_vcard_text(member.phone)}"
-            )
         if visibility["phone"] and member.mobile_phone:
             vcard_lines.append(
                 f"TEL;TYPE=cell,voice:{_escape_vcard_text(member.mobile_phone)}"
+            )
+        if visibility["phone"] and member.phone:
+            vcard_lines.append(
+                f"TEL;TYPE=home,voice:{_escape_vcard_text(member.phone)}"
             )
         if member.glider_rating:
             vcard_lines.append(
@@ -67,19 +168,39 @@ def generate_vcard(member, include_contact=True, contact_visibility=None):
     else:
         vcard_lines.append("NOTE: Contact information redacted")
 
+    if include_photo:
+        photo_b64 = _encode_photo_base64(member)
+        if photo_b64:
+            vcard_lines.extend(_fold_photo_line(photo_b64))
+
     vcard_lines.append("END:VCARD")
     return "\r\n".join(vcard_lines) + "\r\n"
 
 
-def generate_vcard_qr(member, include_contact=True, contact_visibility=None):
+def generate_vcard_qr(
+    member,
+    include_contact=True,
+    contact_visibility=None,
+    site_config=None,
+):
     """Generate a PNG vCard QR for a member.
 
     If include_contact is False, only include the minimal name fields and a
     NOTE that contact information is redacted. This prevents leaking emails,
     phone numbers, or postal addresses in the QR when a member has chosen to
     redact their contact details.
+
+    The profile photo is always omitted from the QR payload: even the
+    200x200 thumbnail exceeds QR byte capacity (v40/M ~2.3 KB) once
+    base64-encoded, so it is only included in downloaded vCards.
     """
-    vcard = generate_vcard(member, include_contact, contact_visibility)
+    vcard = generate_vcard(
+        member,
+        include_contact,
+        contact_visibility,
+        site_config=site_config,
+        include_photo=False,
+    )
 
     qr = qrcode.make(vcard)
     buffer = BytesIO()
