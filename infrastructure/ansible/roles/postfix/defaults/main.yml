@@ -20,6 +20,10 @@ postfix_whitelist_dir: "{{ postfix_config_dir }}/tenant-whitelists"
 
 # The content filter only needs read access to routing maps through postfix.
 postfix_filter_user: m2s-mail-filter
+postfix_filter_group: m2s-mail-filter
+# Inbound deployments migrate the account after mail-sync installs its ACL-aware
+# publisher; send-only deployments can use the dedicated group immediately.
+postfix_filter_group_defer_migration: false
 
 # Mail server hostname (FQDN for this server)
 # Defaults to the primary domain for single-host deployments

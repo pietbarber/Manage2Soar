@@ -1,5 +1,6 @@
 """Test admin forwarding aliases in the generated mail sync script."""
 
+import fcntl
 import os
 import stat
 import tempfile
@@ -8,12 +9,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from jinja2 import Template
+from jinja2 import Environment, Template
 
 
 def load_sync_module(**context):
     template = Path(__file__).parent / "templates" / "sync-aliases.py.j2"
-    source = Template(template.read_text()).render(**context)
+    context.setdefault("m2s_sync_migration_lease_seconds", 3600)
+    context.setdefault("m2s_mail_sync_enabled", True)
+    environment = Environment()
+    environment.filters["bool"] = bool
+    source = environment.from_string(template.read_text()).render(**context)
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as temp:
         temp.write(source)
         path = Path(temp.name)
@@ -23,6 +28,16 @@ def load_sync_module(**context):
             raise RuntimeError(f"Unable to load generated sync script: {path}")
         module = module_from_spec(spec)
         spec.loader.exec_module(module)
+        module.SYNC_LOCK_FILE = str(
+            Path(tempfile.gettempdir()) / f"m2s-mail-sync-test-{os.getpid()}.lock"
+        )
+        module.SYNC_MIGRATION_GATE_FILE = str(
+            Path(tempfile.gettempdir()) / f"m2s-mail-sync-test-{os.getpid()}.migrating"
+        )
+        module.SYNC_MIGRATION_STATE_LOCK_FILE = str(
+            Path(tempfile.gettempdir())
+            / f"m2s-mail-sync-test-{os.getpid()}.migration-lock"
+        )
         return module
     finally:
         path.unlink(missing_ok=True)
@@ -65,6 +80,61 @@ def test_rejects_invalid_forwarding_alias_data():
         }
     )
     assert "bad name@club.org" not in content
+
+
+def test_main_does_not_publish_during_filter_migration(tmp_path, monkeypatch):
+    sync = load_sync_module()
+    gate = tmp_path / "migrating"
+    gate.touch()
+    monkeypatch.setattr(sync, "SYNC_MIGRATION_GATE_FILE", str(gate))
+    monkeypatch.setattr(sync, "_run_sync", lambda: pytest.fail("sync should be paused"))
+
+    sync.main()
+
+
+def test_stale_migration_gate_expires(tmp_path, monkeypatch):
+    sync = load_sync_module()
+    gate = tmp_path / "migrating"
+    gate.touch()
+    old_time = sync.time.time() - sync.SYNC_MIGRATION_LEASE_SECONDS - 1
+    os.utime(gate, (old_time, old_time))
+    monkeypatch.setattr(sync, "SYNC_MIGRATION_GATE_FILE", str(gate))
+
+    assert not sync._migration_pause_active()
+    assert not gate.exists()
+
+
+def test_main_skips_duplicate_publisher(tmp_path, monkeypatch):
+    sync = load_sync_module()
+    lock_path = tmp_path / "sync.lock"
+    monkeypatch.setattr(sync, "SYNC_LOCK_FILE", str(lock_path))
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        monkeypatch.setattr(
+            sync, "_run_sync", lambda: pytest.fail("duplicate sync ran")
+        )
+        sync.main()
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def test_disabled_alias_sync_preserves_existing_maps(monkeypatch):
+    sync = load_sync_module(m2s_mail_sync_enabled=False)
+    monkeypatch.setattr(
+        sync, "load_config", lambda: pytest.fail("disabled sync loaded config")
+    )
+    with (
+        patch.object(sync, "clear_virtual_aliases") as clear_virtual_aliases,
+        patch.object(sync, "clear_authorization_maps") as clear_authorization_maps,
+        patch.object(sync, "write_and_postmap") as write_and_postmap,
+    ):
+        sync.main()
+
+    clear_virtual_aliases.assert_not_called()
+    clear_authorization_maps.assert_not_called()
+    write_and_postmap.assert_not_called()
 
 
 def test_forwarding_addresses_allow_trailing_plus_or_hyphen():
@@ -139,10 +209,20 @@ def test_virtual_map_publish_is_readable_by_rewriter(tmp_path):
     Path(sync.MAP_LOCK_FILE).touch()
 
     def fake_postmap(command, check):
-        Path(f"{command[1]}.db").write_text("database")
+        if command[0] == "/usr/sbin/postmap":
+            Path(f"{command[1]}.db").write_text("database")
+        elif command[0] == "/usr/bin/setfacl":
+            assert Path(command[-1]).exists()
+
+    real_fdopen = os.fdopen
+
+    def assert_private_until_open(fd, mode):
+        assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o600
+        return real_fdopen(fd, mode)
 
     with (
         patch.object(sync.subprocess, "run", side_effect=fake_postmap) as run,
+        patch.object(sync.os, "fdopen", side_effect=assert_private_until_open),
         patch.object(
             sync.grp,
             "getgrnam",
@@ -150,10 +230,19 @@ def test_virtual_map_publish_is_readable_by_rewriter(tmp_path):
         ),
         patch.object(sync.os, "chown"),
     ):
-        assert sync.write_and_postmap(str(virtual_file), "admin@example.com\n")
+        assert sync.write_and_postmap(
+            str(virtual_file), "admin@example.com\n", filter_read=True
+        )
 
     assert stat.S_IMODE(os.stat(virtual_file).st_mode) == 0o640
-    run.assert_called_once()
+    commands = [call.args[0] for call in run.call_args_list]
+    postmap = next(command for command in commands if command[0] == "/usr/sbin/postmap")
+    assert [
+        "/usr/bin/setfacl",
+        "-m",
+        "g:m2s-mail-filter:r",
+        postmap[1],
+    ] in commands
 
 
 def test_virtual_map_restores_database_if_source_publish_fails(tmp_path):
@@ -166,17 +255,24 @@ def test_virtual_map_restores_database_if_source_publish_fails(tmp_path):
     database_file.write_text("old database")
     real_replace = os.replace
     source_publish_attempts = 0
+    filter_acl_paths = set()
+    restored_filter_acl = False
 
     def fake_replace(source, target):
-        nonlocal source_publish_attempts
+        nonlocal source_publish_attempts, restored_filter_acl
         if target == str(virtual_file):
             source_publish_attempts += 1
             if source_publish_attempts == 1:
                 raise OSError("source publication failed")
+            if source in filter_acl_paths:
+                restored_filter_acl = True
         return real_replace(source, target)
 
     def fake_postmap(command, check):
-        Path(f"{command[1]}.db").write_text("new database")
+        if command[0] == "/usr/sbin/postmap":
+            Path(f"{command[1]}.db").write_text("new database")
+        elif command[0] == "/usr/bin/setfacl":
+            filter_acl_paths.add(command[-1])
 
     with (
         patch.object(sync.subprocess, "run", side_effect=fake_postmap),
@@ -189,10 +285,11 @@ def test_virtual_map_restores_database_if_source_publish_fails(tmp_path):
         patch.object(sync.os, "replace", side_effect=fake_replace),
     ):
         with pytest.raises(OSError, match="source publication failed"):
-            sync.write_and_postmap(str(virtual_file), "new source")
+            sync.write_and_postmap(str(virtual_file), "new source", filter_read=True)
 
     assert virtual_file.read_text() == "old source"
     assert database_file.read_text() == "old database"
+    assert restored_filter_acl
 
 
 def test_virtual_map_publishes_database_before_source_under_lock(tmp_path):
@@ -550,9 +647,12 @@ def test_main_publishes_authorization_before_routing_and_finalizes_afterward():
         ],
     }
     writes = []
+    filter_read_paths = []
 
-    def record_write(path, content):
+    def record_write(path, content, **kwargs):
         writes.append(path)
+        if kwargs.get("filter_read"):
+            filter_read_paths.append(path)
         return True
 
     with (
@@ -577,6 +677,7 @@ def test_main_publishes_authorization_before_routing_and_finalizes_afterward():
     assert writes.index(recipient_path) < writes.index(virtual_path)
     assert writes.index(virtual_path) < len(writes) - 1
     assert writes[-1] == recipient_path
+    assert filter_read_paths == [virtual_path]
 
 
 def test_routing_failure_leaves_guarded_authorization_in_place(tmp_path):
@@ -601,7 +702,7 @@ def test_routing_failure_leaves_guarded_authorization_in_place(tmp_path):
     }
     writes = []
 
-    def fail_on_routing(path, content):
+    def fail_on_routing(path, content, **kwargs):
         writes.append((path, content))
         if path == config["postfix_virtual_file"]:
             raise OSError("routing publication failed")
@@ -711,7 +812,7 @@ def test_dev_mode_redirects_bounces_to_preview_recipients():
 def test_clear_virtual_aliases_sanitizes_reason_text():
     sync = load_sync_module()
     written = {}
-    sync.write_and_postmap = lambda path, content: written.update(
+    sync.write_and_postmap = lambda path, content, **kwargs: written.update(
         path=path, content=content
     )
 

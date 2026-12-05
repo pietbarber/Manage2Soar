@@ -5,15 +5,16 @@ import yaml
 PLAYBOOK = Path(__file__).with_name("gcp-mail-server.yml")
 
 
-def test_postfix_tag_includes_milter_dependencies_and_inbound_sync_guard():
+def test_postfix_tag_includes_milter_dependencies_and_sync_migration_mode():
     plays = yaml.safe_load(PLAYBOOK.read_text())
     configure = next(play for play in plays if play["name"] == "Configure Mail Server")
     roles = {role["role"]: role for role in configure["roles"]}
 
     assert "postfix" in roles["opendkim"]["tags"]
     assert "postfix" in roles["rspamd"]["tags"]
-    assert roles["m2s-mail-sync"]["when"] == (
-        "gcp_enable_inbound_smtp | default(true) | bool"
+    assert "when" not in roles["m2s-mail-sync"]
+    assert roles["m2s-mail-sync"]["vars"]["m2s_mail_sync_enabled"] == (
+        "{{ gcp_enable_inbound_smtp | default(true) | bool }}"
     )
 
 

@@ -197,6 +197,7 @@
       tags: [postfix, mail]
       vars:
         postfix_rspamd_enabled: "{{ gcp_enable_inbound_smtp | default(true) | bool }}"
+        postfix_filter_group_defer_migration: true
 
     - role: opendkim
       tags: [opendkim, dkim, mail, postfix]
@@ -207,7 +208,9 @@
 
     - role: m2s-mail-sync
       tags: [mail-sync, mail, postfix]
-      when: gcp_enable_inbound_smtp | default(true) | bool
+      vars:
+        m2s_mail_sync_enabled: "{{ gcp_enable_inbound_smtp | default(true) | bool }}"
+        m2s_mail_sync_receive_enabled: "{{ gcp_enable_inbound_smtp | default(true) | bool }}"
 
   post_tasks:
     - name: Create DKIM keys output directory
