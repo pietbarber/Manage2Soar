@@ -5,6 +5,7 @@ import qrcode
 from django.urls import reverse
 from PIL import Image
 
+from members.utils.image_processing import THUMBNAIL_MEDIUM, create_square_thumbnail
 from members.utils.roles import get_member_role_metadata
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
@@ -42,8 +43,10 @@ def _role_labels(member, site_config):
 def _encode_photo_base64(member):
     """Return the member's profile photo as JPEG base64, or None if unusable.
 
-    Prefers the 200x200 medium thumbnail and re-encodes to a deterministic
-    JPEG so the vCard stays small regardless of the stored format.
+    Prefers the 200x200 medium thumbnail; when only the full-resolution
+    original exists (imported photos have no dimension limit), bound it to
+    the same square thumbnail size so the vCard stays small. Re-encodes to
+    a deterministic JPEG regardless of the stored format.
     """
     photo_field = getattr(member, "profile_photo_medium", None) or getattr(
         member, "profile_photo", None
@@ -52,8 +55,11 @@ def _encode_photo_base64(member):
         return None
     try:
         with photo_field.open("rb") as photo_file, Image.open(photo_file) as image:
+            photo = image.convert("RGB")
+            if max(photo.size) > THUMBNAIL_MEDIUM:
+                photo = create_square_thumbnail(photo, THUMBNAIL_MEDIUM)
             buffer = BytesIO()
-            image.convert("RGB").save(buffer, format="JPEG", quality=85, optimize=True)
+            photo.save(buffer, format="JPEG", quality=85, optimize=True)
         return base64.b64encode(buffer.getvalue()).decode("ascii")
     except Exception:
         return None

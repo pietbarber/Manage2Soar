@@ -13,6 +13,7 @@ from django.urls import reverse
 from PIL import Image
 
 from members.models import Member
+from members.utils.image_processing import THUMBNAIL_MEDIUM
 from members.utils.membership import clear_active_membership_statuses_cache
 from members.utils.vcard_tools import generate_vcard, generate_vcard_qr
 from siteconfig.models import MembershipStatus, SiteConfiguration
@@ -49,6 +50,22 @@ def _club_config(**overrides):
     for key, value in overrides.items():
         setattr(config, key, value)
     return config
+
+
+def _decoded_photo_bytes(vcard):
+    """Unfold the PHOTO property lines and return the decoded image bytes."""
+    lines = vcard.split("\r\n")
+    photo_idx = next(
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("PHOTO;ENCODING=b;TYPE=JPEG:")
+    )
+    encoded = lines[photo_idx].split(":", 1)[1]
+    next_idx = photo_idx + 1
+    while next_idx < len(lines) and lines[next_idx].startswith(" "):
+        encoded += lines[next_idx][1:]
+        next_idx += 1
+    return base64.b64decode(encoded)
 
 
 def test_vcard_lists_mobile_phone_before_home_phone():
@@ -153,14 +170,7 @@ def test_vcard_download_includes_photo_with_folded_lines():
         line for line in lines if line.startswith("PHOTO;ENCODING=b;TYPE=JPEG:")
     ]
     assert len(photo_lines) == 1
-    photo_idx = lines.index(photo_lines[0])
-    encoded = lines[photo_idx].split(":", 1)[1]
-    next_idx = photo_idx + 1
-    while next_idx < len(lines) and lines[next_idx].startswith(" "):
-        encoded += lines[next_idx][1:]
-        next_idx += 1
-
-    assert base64.b64decode(encoded).startswith(b"\xff\xd8")
+    assert _decoded_photo_bytes(vcard).startswith(b"\xff\xd8")
     for line in lines:
         assert len(line.encode("ascii")) <= 75, f"line too long: {line[:40]!r}"
 
@@ -179,6 +189,22 @@ def test_vcard_photo_encoding_closes_photo_file():
 
     photo_file = member.profile_photo_medium.file
     assert photo_file is None or photo_file.closed
+
+
+@pytest.mark.django_db
+def test_vcard_photo_fallback_bounds_full_resolution_original():
+    member = Member.objects.create_user(username="photo_fallback_member")
+    image = Image.new("RGB", (800, 600), (200, 30, 30))
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+    member.profile_photo.save(
+        "test-photo-full.jpg", ContentFile(buffer.getvalue()), save=True
+    )
+
+    decoded = _decoded_photo_bytes(generate_vcard(member))
+
+    with Image.open(BytesIO(decoded)) as photo:
+        assert photo.size == (THUMBNAIL_MEDIUM, THUMBNAIL_MEDIUM)
 
 
 @pytest.mark.django_db
