@@ -24,8 +24,10 @@ from logsheet.models import (
     Logsheet,
     LogsheetCloseout,
     LogsheetPayment,
+    LogsheetTowplane,
     Towplane,
     TowplaneCloseout,
+    TowplaneRentalCharge,
 )
 from members.models import Member
 from siteconfig.models import (
@@ -977,4 +979,273 @@ class TestSelfLaunchCloseoutRequirement:
         )
 
         logsheet.refresh_from_db()
+        assert logsheet.finalized is True
+
+
+@pytest.mark.django_db
+class TestOrphanCloseoutFinalization:
+    """Issue #1122: an orphan towplane closeout row (no flight, no rental)
+    must not block finalization, while towplanes that actually flew or carry
+    rental charges still require closeout data."""
+
+    @staticmethod
+    def _setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot):
+        """Create a tow flight on the logsheet plus the supporting rows."""
+        logsheet.tow_pilot = tow_pilot
+        logsheet.save()
+        Flight.objects.create(
+            logsheet=logsheet,
+            pilot=pilot,
+            glider=glider,
+            launch_method=Flight.LaunchMethod.TOWPLANE,
+            launch_time=time(10, 0),
+            landing_time=time(11, 0),
+            release_altitude=3000,
+            towplane=towplane,
+            tow_pilot=tow_pilot,
+        )
+        LogsheetCloseout.objects.create(logsheet=logsheet)
+        LogsheetPayment.objects.create(
+            logsheet=logsheet, member=pilot, payment_method="cash"
+        )
+
+    @staticmethod
+    def _create_orphan_towplane():
+        """Create a second towplane that will not fly."""
+        return Towplane.objects.create(
+            name="Orphan Towplane",
+            n_number="N98765",
+            is_active=True,
+            club_owned=True,
+        )
+
+    @staticmethod
+    def _attempt_finalize(client, logsheet, duty_officer):
+        """POST the finalize action and refresh the logsheet."""
+        client.force_login(duty_officer)
+        response = client.post(
+            reverse("logsheet:manage", args=[logsheet.pk]),
+            {"finalize": "true"},
+            follow=True,
+        )
+        logsheet.refresh_from_db()
+        return response
+
+    def test_orphan_empty_closeout_does_not_block_finalization(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """A stale closeout row with no flight and no rental must not block."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        # Complete closeout for the towplane that actually flew
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        # Stale empty closeout for the orphan (no flight, no rental)
+        TowplaneCloseout.objects.create(logsheet=logsheet, towplane=orphan)
+
+        self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is True
+
+    def test_roster_only_towplane_does_not_block_finalization(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """A towplane with only a roster row and empty closeout must not block."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        LogsheetTowplane.objects.create(
+            logsheet=logsheet,
+            towplane=orphan,
+            start_tach=Decimal("50.00"),
+        )
+        TowplaneCloseout.objects.create(logsheet=logsheet, towplane=orphan)
+
+        self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is True
+
+    def test_flying_towplane_still_requires_closeout_data(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """A towplane with a flight must still have closeout data."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        # No closeout row for the flying towplane; orphan row is irrelevant
+        TowplaneCloseout.objects.create(logsheet=logsheet, towplane=orphan)
+
+        response = self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is False
+
+        messages = list(get_messages(response.wsgi_request))
+        assert any(
+            f"Missing closeout data for {towplane.n_number}" in str(m) for m in messages
+        )
+
+    def test_orphan_with_rental_charge_still_requires_data(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """An orphan towplane carrying a rental charge still requires data."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        orphan_closeout = TowplaneCloseout.objects.create(
+            logsheet=logsheet, towplane=orphan
+        )
+        TowplaneRentalCharge.objects.create(
+            closeout=orphan_closeout, member=pilot, hours=Decimal("1.0")
+        )
+
+        response = self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is False
+
+        messages = list(get_messages(response.wsgi_request))
+        assert any(
+            f"Missing tach times or fuel data for {orphan.n_number}" in str(m)
+            for m in messages
+        )
+
+    def test_orphan_with_legacy_rental_columns_still_requires_data(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """An orphan towplane with legacy rental columns still requires data."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=orphan,
+            rental_hours_chargeable=Decimal("1.0"),
+            rental_charged_to=pilot,
+        )
+
+        response = self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is False
+
+        messages = list(get_messages(response.wsgi_request))
+        assert any(
+            f"Missing tach times or fuel data for {orphan.n_number}" in str(m)
+            for m in messages
+        )
+
+    def test_orphan_with_zero_hour_rental_does_not_block_finalization(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """A zero-hour rental row carries no rental and must not block."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        orphan_closeout = TowplaneCloseout.objects.create(
+            logsheet=logsheet, towplane=orphan
+        )
+        TowplaneRentalCharge.objects.create(
+            closeout=orphan_closeout, member=pilot, hours=Decimal("0.0")
+        )
+
+        self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is True
+
+    def test_orphan_with_zero_hour_rental_and_stale_legacy_hours_does_not_block(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """Per-renter rows override stale legacy hours; a zero-hour sum
+        carries no rental and must not block (mirrors total_rental_hours)."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        orphan_closeout = TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=orphan,
+            rental_hours_chargeable=Decimal("1.0"),
+            rental_charged_to=pilot,
+        )
+        # Per-renter rows exist, so the legacy hours above are ignored
+        TowplaneRentalCharge.objects.create(
+            closeout=orphan_closeout, member=pilot, hours=Decimal("0.0")
+        )
+
+        self._attempt_finalize(client, logsheet, duty_officer)
         assert logsheet.finalized is True
