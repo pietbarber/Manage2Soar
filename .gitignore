@@ -274,3 +274,6 @@ graphify-out
 
 # Local agent handoff notes and validation logs (not part of product docs)
 .agent-notes/
+
+# macOS Finder metadata
+.DS_Store
