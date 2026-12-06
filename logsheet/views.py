@@ -2004,17 +2004,17 @@ def manage_logsheet(request, pk):
         # Check towplane closeout data if there were flights
         # Use unfiltered queryset for validation
         if all_flights.exists():
-            from logsheet.utils.towplane_utils import get_relevant_towplanes
+            from logsheet.utils.towplane_utils import (
+                get_towplanes_requiring_closeout_data,
+            )
 
             towplane_closeouts = logsheet.towplane_closeouts.all()
             missing_towplane_data = []
 
-            # Get towplanes that require closeout using centralized logic
-            # This ensures finalization validation matches UI behavior
-            relevant_towplanes = get_relevant_towplanes(logsheet)
-            relevant_towplane_ids = set(relevant_towplanes.values_list("pk", flat=True))
-
-            for towplane in relevant_towplanes:
+            # Only towplanes that actually flew on this logsheet or carry
+            # rental charges require closeout data; orphan closeout/roster
+            # rows must not block finalization (issue #1122)
+            for towplane in get_towplanes_requiring_closeout_data(logsheet):
                 closeout = towplane_closeouts.filter(towplane=towplane).first()
 
                 if not closeout:
