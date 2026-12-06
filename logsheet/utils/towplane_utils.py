@@ -67,8 +67,10 @@ def get_towplanes_requiring_closeout_data(logsheet):
 
     A towplane requires closeout data when it either:
     - was used in a flight on this logsheet, or
-    - carries rental charges on this logsheet (TowplaneRentalCharge rows,
-      or the legacy rental_hours_chargeable / rental_charged_to columns).
+    - carries positive rental charges on this logsheet, mirroring
+      TowplaneCloseout.total_rental_hours: a per-renter
+      TowplaneRentalCharge row with positive hours, or — only when no
+      per-renter rows exist — positive legacy rental_hours_chargeable.
 
     A towplane appearing only via a stale closeout row or a roster row
     (no flight, no rental) does not block finalization. See issue #1122.
@@ -82,28 +84,26 @@ def get_towplanes_requiring_closeout_data(logsheet):
     Returns:
         QuerySet: Towplanes that must have closeout data to finalize
     """
-    from django.db.models import Q
-
     from logsheet.models import TowplaneCloseout, TowplaneRentalCharge
 
     required_ids = set(logsheet.flights.values_list("towplane_id", flat=True))
     required_ids.discard(None)
 
-    # Rental charges: per-renter rows (TowplaneRentalCharge)
+    # Rental charges: per-renter rows with positive hours
     required_ids.update(
-        TowplaneRentalCharge.objects.filter(closeout__logsheet=logsheet).values_list(
-            "closeout__towplane_id", flat=True
-        )
+        TowplaneRentalCharge.objects.filter(
+            closeout__logsheet=logsheet, hours__gt=0
+        ).values_list("closeout__towplane_id", flat=True)
     )
 
-    # Rental charges: legacy single-renter columns on the closeout
+    # Rental charges: legacy single-renter column, applied only when no
+    # per-renter rows override it (mirrors total_rental_hours)
     required_ids.update(
-        TowplaneCloseout.objects.filter(logsheet=logsheet)
-        .filter(
-            Q(rental_hours_chargeable__isnull=False)
-            | Q(rental_charged_to__isnull=False)
-        )
-        .values_list("towplane_id", flat=True)
+        TowplaneCloseout.objects.filter(
+            logsheet=logsheet,
+            rental_hours_chargeable__gt=0,
+            rental_charges__isnull=True,
+        ).values_list("towplane_id", flat=True)
     )
 
     return get_relevant_towplanes(logsheet).filter(pk__in=required_ids)

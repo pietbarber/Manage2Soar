@@ -1184,3 +1184,68 @@ class TestOrphanCloseoutFinalization:
             f"Missing tach times or fuel data for {orphan.n_number}" in str(m)
             for m in messages
         )
+
+    def test_orphan_with_zero_hour_rental_does_not_block_finalization(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """A zero-hour rental row carries no rental and must not block."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        orphan_closeout = TowplaneCloseout.objects.create(
+            logsheet=logsheet, towplane=orphan
+        )
+        TowplaneRentalCharge.objects.create(
+            closeout=orphan_closeout, member=pilot, hours=Decimal("0.0")
+        )
+
+        self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is True
+
+    def test_orphan_with_zero_hour_rental_and_stale_legacy_hours_does_not_block(
+        self,
+        client,
+        logsheet,
+        pilot,
+        glider,
+        towplane,
+        tow_pilot,
+        duty_officer,
+        duty_instructor,
+    ):
+        """Per-renter rows override stale legacy hours; a zero-hour sum
+        carries no rental and must not block (mirrors total_rental_hours)."""
+        orphan = self._create_orphan_towplane()
+        self._setup_valid_flying_day(logsheet, pilot, glider, towplane, tow_pilot)
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=towplane,
+            start_tach=Decimal("100.00"),
+            end_tach=Decimal("102.50"),
+        )
+        orphan_closeout = TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=orphan,
+            rental_hours_chargeable=Decimal("1.0"),
+            rental_charged_to=pilot,
+        )
+        # Per-renter rows exist, so the legacy hours above are ignored
+        TowplaneRentalCharge.objects.create(
+            closeout=orphan_closeout, member=pilot, hours=Decimal("0.0")
+        )
+
+        self._attempt_finalize(client, logsheet, duty_officer)
+        assert logsheet.finalized is True
