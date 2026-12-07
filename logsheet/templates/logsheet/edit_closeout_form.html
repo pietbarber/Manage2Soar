@@ -585,6 +585,7 @@
 {% endblock %}
 
 {% block extra_scripts %}
+<script src="{% static 'js/maintenance-issue-modal.js' %}"></script>
 <script>
 // Utility function to escape HTML and prevent XSS
 function escapeHtml(unsafe) {
@@ -604,97 +605,15 @@ function linebreaks(text) {
         .replace(/\n/g, '<br>') + '</p>';
 }
 
-// AJAX submission for maintenance issue form to preserve unsaved closeout data
+// "Report New Maintenance Issue" modal: js/maintenance-issue-modal.js
+// (loaded in extra_scripts) submits the form via AJAX, shows the server's
+// validation errors in the modal without losing the entered report, and
+// dispatches "m2s:maintenance-issue-submitted" on success. This page only
+// keeps its own closeout issue list in sync from that event.
 document.addEventListener('DOMContentLoaded', function() {
-    const maintenanceForm = document.querySelector('#addIssueModal form');
-    const modal = document.getElementById('addIssueModal');
-    const bsModal = bootstrap.Modal.getInstance(modal) || new bootstrap.Modal(modal);
+    function appendMaintenanceIssueToList(issue) {
+        if (!issue) return;
 
-    if (maintenanceForm) {
-        maintenanceForm.addEventListener('submit', function(e) {
-            e.preventDefault();
-
-            const formData = new FormData(maintenanceForm);
-            const submitBtn = maintenanceForm.querySelector('button[type="submit"]');
-            const originalBtnText = submitBtn.innerHTML;
-
-            // Disable submit button and show loading state
-            submitBtn.disabled = true;
-            submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Submitting...';
-
-            fetch(maintenanceForm.action, {
-                method: 'POST',
-                body: formData,
-                headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                    // Don't set Content-Type - let browser set it for FormData with boundary
-                },
-                credentials: 'same-origin'  // Include cookies
-            })
-            .then(response => {
-                // Try to parse as JSON first (handles both success and error responses)
-                return response.json().then(data => {
-                    if (!response.ok) {
-                        // JSON parsed successfully but response wasn't OK
-                        return Promise.reject(data);
-                    }
-                    return data;
-                }).catch(err => {
-                    // If JSON parsing fails, fall back to text error
-                    if (!response.ok) {
-                        return response.text().then(text => {
-                            throw new Error(`Server returned ${response.status}: ${text.substring(0, 100)}`);
-                        });
-                    }
-                    throw err;
-                });
-            })
-            .then(data => {
-                if (data.success) {
-                    // Create success alert with proper DOM manipulation to prevent XSS
-                    const alertDiv = document.createElement('div');
-                    alertDiv.className = 'alert alert-success alert-dismissible fade show';
-                    alertDiv.setAttribute('role', 'alert');
-
-                    // Create icon element
-                    const icon = document.createElement('i');
-                    icon.className = 'bi bi-check-circle me-2';
-                    alertDiv.appendChild(icon);
-
-                    // Add the message as plain text (prevents XSS)
-                    const messageNode = document.createTextNode(data.message);
-                    alertDiv.appendChild(messageNode);
-
-                    // Create close button
-                    const closeBtn = document.createElement('button');
-                    closeBtn.type = 'button';
-                    closeBtn.className = 'btn-close';
-                    closeBtn.setAttribute('data-bs-dismiss', 'alert');
-                    closeBtn.setAttribute('aria-label', 'Close');
-                    alertDiv.appendChild(closeBtn);
-
-                    // Insert alert at the top of the container
-                    const container = document.querySelector('.container');
-                    if (container) {
-                        // Insert as first child of container
-                        container.insertBefore(alertDiv, container.firstChild);
-                    } else {
-                        console.error('Container not found for alert insertion');
-                        alert(data.message); // Fallback
-                    }
-
-                    // Reset ONLY the modal form (not the main closeout form)
-                    // Verify we're resetting the correct form before doing so
-                    if (maintenanceForm && maintenanceForm.closest('#addIssueModal')) {
-                        maintenanceForm.reset();
-                    }
-                    bsModal.hide();
-
-                    // Scroll to top to see success message
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-
-                    // Add new issue to the list if it exists, or create the list if needed
-                    if (data.issue) {
                         let issuesList = document.querySelector('.maintenance-table');
                         let issuesContainer;
 
@@ -740,23 +659,23 @@ document.addEventListener('DOMContentLoaded', function() {
                             const titleStrong = document.createElement('strong');
                             titleStrong.className = 'text-primary';
 
-                            if (data.issue.glider) {
+                            if (issue.glider) {
                                 const gliderIcon = document.createElement('i');
                                 gliderIcon.className = 'bi bi-airplane me-1';
                                 titleStrong.appendChild(gliderIcon);
-                                titleStrong.appendChild(document.createTextNode(`Glider: ${data.issue.glider}`));
+                                titleStrong.appendChild(document.createTextNode(`Glider: ${issue.glider}`));
                             }
 
-                            if (data.issue.towplane) {
+                            if (issue.towplane) {
                                 const towplaneIcon = document.createElement('i');
                                 towplaneIcon.className = 'bi bi-airplane-engines me-1';
                                 titleStrong.appendChild(towplaneIcon);
-                                titleStrong.appendChild(document.createTextNode(`Towplane: ${data.issue.towplane}`));
+                                titleStrong.appendChild(document.createTextNode(`Towplane: ${issue.towplane}`));
                             }
 
                             headerDiv.appendChild(titleStrong);
 
-                            if (data.issue.grounded) {
+                            if (issue.grounded) {
                                 const groundedBadge = document.createElement('span');
                                 groundedBadge.className = 'badge bg-danger ms-2';
 
@@ -773,7 +692,7 @@ document.addEventListener('DOMContentLoaded', function() {
                             // Description with linebreaks
                             const descDiv = document.createElement('div');
                             descDiv.className = 'mb-2';
-                            descDiv.innerHTML = linebreaks(escapeHtml(data.issue.description));
+                            descDiv.innerHTML = linebreaks(escapeHtml(issue.description));
                             issueDiv.appendChild(descDiv);
 
                             // Metadata with report date
@@ -788,33 +707,16 @@ document.addEventListener('DOMContentLoaded', function() {
                             const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
                             const formattedDate = `${monthNames[today.getMonth()]} ${today.getDate()}, ${today.getFullYear()}`;
 
-                            metaDiv.appendChild(document.createTextNode(`Reported by ${data.issue.reported_by} on ${formattedDate}`));
+                            metaDiv.appendChild(document.createTextNode(`Reported by ${issue.reported_by} on ${formattedDate}`));
                             issueDiv.appendChild(metaDiv);
 
                             issuesContainer.appendChild(issueDiv);
                         }
-                    }
-                } else {
-                    // Show error message
-                    let errorMsg = data.error || 'Failed to submit maintenance issue';
-                    if (data.errors) {
-                        // Log detailed errors for debugging
-                        console.error('Form validation errors:', data.errors);
-                    }
-                    alert('Error: ' + errorMsg);
-                }
-            })
-            .catch(error => {
-                console.error('Error submitting maintenance issue:', error);
-                alert('Failed to submit maintenance issue: ' + error.message);
-            })
-            .finally(() => {
-                // Re-enable submit button
-                submitBtn.disabled = false;
-                submitBtn.innerHTML = originalBtnText;
-            });
-        });
     }
+
+    document.addEventListener('m2s:maintenance-issue-submitted', function(event) {
+        appendMaintenanceIssueToList(event.detail);
+    });
 });
 
 // --- Per-renter towplane rental charge rows (Issue #968) ---

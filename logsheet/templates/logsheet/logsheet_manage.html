@@ -616,7 +616,10 @@
   <div class="closeout-section">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
       <h4><i class="bi bi-clipboard2-check me-2"></i>Closeout Summary</h4>
-      <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#manageAddIssueModal">
+      <!-- online-only-btn: the issue form POSTs to the server and is not
+           queued by the offline service worker, so the connectivity
+           handler disables this launcher while offline -->
+      <button type="button" class="btn btn-outline-danger online-only-btn" data-bs-toggle="modal" data-bs-target="#manageAddIssueModal">
         <i class="bi bi-wrench me-2"></i>Add Maintenance Issue
       </button>
     </div>
@@ -2965,7 +2968,11 @@ document.addEventListener("click", async function(e) {
   }
 </script>
 
-<!-- Add Maintenance Issue modal (Issue #1155: direct towpilot reporting from the main view) -->
+<!-- Add Maintenance Issue modal (Issue #1155: direct towpilot reporting from the main view).
+     The shared AJAX handler submits via JSON so validation errors are shown
+     in the modal without losing the report; on success the page reloads so
+     the Closeout Summary card picks up the new issue server-side. -->
+<script src="{% static 'js/maintenance-issue-modal.js' %}"></script>
 {% url 'logsheet:add_maintenance_issue' logsheet.pk as manage_issue_form_action_url %}
-{% include "logsheet/includes/add_maintenance_issue_modal.html" with form_action_url=manage_issue_form_action_url gliders=gliders towplanes=towplanes modal_id="manageAddIssueModal" modal_label_id="manageAddIssueModalLabel" id_prefix="manage_" %}
+{% include "logsheet/includes/add_maintenance_issue_modal.html" with form_action_url=manage_issue_form_action_url gliders=gliders towplanes=towplanes modal_id="manageAddIssueModal" modal_label_id="manageAddIssueModalLabel" id_prefix="manage_" success_action="reload" %}
 {% endblock %}

@@ -9,13 +9,21 @@ Optional variables:
   - modal_id: custom ID for the modal (default: "addIssueModal")
   - modal_label_id: custom ID for the modal label (default: "addIssueModalLabel")
   - id_prefix: prefix for all form field IDs to avoid conflicts (default: "")
+  - success_action: post-success behavior handled by
+    js/maintenance-issue-modal.js (default: in-place success alert +
+    "m2s:maintenance-issue-submitted" event; "reload" reloads the page so
+    server-rendered issue lists update, e.g. the main logsheet view)
+
+The form carries data-maintenance-issue-form so the shared handler in
+js/maintenance-issue-modal.js (included by the host page) submits it via
+AJAX and keeps the user's input when validation fails.
 {% endcomment %}
 
 {% with modal_id=modal_id|default:"addIssueModal" modal_label_id=modal_label_id|default:"addIssueModalLabel" id_prefix=id_prefix|default:"" %}
 <div class="modal fade" id="{{ modal_id }}" tabindex="-1" aria-labelledby="{{ modal_label_id }}" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
   <div class="modal-dialog modal-lg">
     <div class="modal-content maintenance-modal">
-      <form method="post" action="{{ form_action_url }}">
+      <form method="post" action="{{ form_action_url }}" data-maintenance-issue-form{% if success_action %} data-success-action="{{ success_action }}"{% endif %}>
         {% csrf_token %}
         <div class="modal-header maintenance-modal-header">
           <h5 class="modal-title" id="{{ modal_label_id }}">

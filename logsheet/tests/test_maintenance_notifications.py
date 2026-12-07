@@ -364,6 +364,40 @@ def test_towplane_issue_notifies_individual_towpilots_without_list():
 
 
 @pytest.mark.django_db
+def test_towplane_issue_skips_disabled_towpilot_in_individual_fallback():
+    """Issue #1155: a disabled towpilot with an active membership status is
+    excluded from the individual fallback, matching get_subscribers()."""
+    from logsheet.models import Airfield, Logsheet
+
+    _seed_active_membership()
+    disabled_towpilot = Member.objects.create(
+        username="tp_disabled",
+        email="tp_disabled@example.com",
+        membership_status="Full Member",
+        is_active=False,
+        towpilot=True,
+    )
+    towplane = Towplane.objects.create(name="Club C-152", n_number="NTOWE")
+    airfield = Airfield.objects.create(name="Dis Field", identifier="TDSB")
+    logsheet = Logsheet.objects.create(
+        log_date=date(2025, 10, 22), airfield=airfield, created_by=disabled_towpilot
+    )
+
+    with patch("logsheet.signals.send_mail") as mock_send_mail:
+        MaintenanceIssue.objects.create(
+            towplane=towplane,
+            reported_by=disabled_towpilot,
+            logsheet=logsheet,
+            description="cowl flap stuck",
+            grounded=False,
+        )
+
+    # No eligible audience: no email to the disabled account
+    mock_send_mail.assert_not_called()
+    assert not Notification.objects.filter(user=disabled_towpilot).exists()
+
+
+@pytest.mark.django_db
 def test_towplane_issue_skips_mixed_audience_mailing_list():
     """Issue #1155: a list with non-towpilot subscribers is not towpilot-only."""
     from logsheet.models import Airfield, Logsheet

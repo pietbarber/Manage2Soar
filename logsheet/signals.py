@@ -157,8 +157,12 @@ def _resolve_towpilot_audience():
 
     from logsheet.forms import get_active_members_with_role
 
+    # get_active_members_with_role() filters membership status and role but
+    # not Member.is_active; MailingList.get_subscribers() does, so mirror
+    # that here to avoid emailing disabled accounts in the individual path.
     members = list(
         get_active_members_with_role("towpilot")
+        .filter(is_active=True)
         .exclude(email="")
         .exclude(email__isnull=True)
     )
