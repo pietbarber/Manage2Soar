@@ -40,14 +40,27 @@
             .forEach(function (el) { el.classList.remove('is-invalid'); });
     }
 
+    // Django's form.errors.get_json_data() entries are {message, code}
+    // objects, not strings; tolerate plain strings too so the messages
+    // render instead of showing "[object Object]".
+    function errorMessage(entry) {
+        if (entry && typeof entry === 'object') {
+            return entry.message != null
+                ? String(entry.message)
+                : JSON.stringify(entry);
+        }
+        return String(entry);
+    }
+
     // Render the server's validation payload (form.errors.get_json_data()):
-    // { "__all__": ["..."], "<field>": ["..."], ... }
+    // { "__all__": [{"message": "...", "code": "..."}], "<field>": [...], ... }
     function renderErrors(form, errors) {
         clearInlineErrors(form);
         const nonField = [];
         const byField = {};
         Object.keys(errors || {}).forEach(function (key) {
-            (errors[key] || []).forEach(function (msg) {
+            (errors[key] || []).forEach(function (entry) {
+                const msg = errorMessage(entry);
                 if (key === '__all__') {
                     nonField.push(msg);
                 } else {

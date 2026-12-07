@@ -128,46 +128,51 @@ def _send_maintenance_issue_email(issue, recipient_emails):
 def _resolve_towpilot_audience():
     """Resolve the immediate-notification audience for towplane issues.
 
-    Issue #1155: Prefers an active MailingList whose subscribers are composed
-    solely of tow pilots (detected semantically via the subscriber set, not by
-    list name) and returns its ``<name>@<domain>`` address. Falls back to the
-    individual active towpilot members when no such list exists or no site
-    domain is configured.
+    Issue #1155: Prefers an active MailingList whose subscriber set is exactly
+    the full towpilot audience (detected semantically via the subscriber set,
+    not by list name) and returns its ``<name>@<domain>`` address. A list that
+    is only a subset of towpilots would silence the towpilots it omits, so it
+    is skipped in favor of the individual fallback, as is a list with extra
+    non-towpilot subscribers. Falls back to the individual active towpilot
+    members when no such list exists or no site domain is configured.
 
     Returns:
         tuple[list | None, list[Member]]: (mailing-list email or None, member list)
     """
+    from logsheet.forms import get_active_members_with_role
+
     config = _get_club_config()
     domain = ""
     if config is not None:
         domain = _normalize_members_alias_domain(getattr(config, "domain_name", ""))
 
-    for mailing_list in MailingList.objects.filter(is_active=True).order_by(
-        "sort_order", "name"
-    ):
-        subscribers = list(mailing_list.get_subscribers())
-        if not subscribers or not all(
-            subscriber.towpilot for subscriber in subscribers
-        ):
-            continue
-        if domain:
-            return f"{mailing_list.name}@{domain}", subscribers
-        # List exists but no domain is configured: notify its members directly.
-        return None, subscribers
-
-    from logsheet.forms import get_active_members_with_role
-
-    # get_active_members_with_role() filters membership status and role but
-    # not Member.is_active; MailingList.get_subscribers() does, so mirror
-    # that here to avoid emailing disabled accounts in the individual path.
-    members = list(
+    # The full audience that must be reached. get_active_members_with_role()
+    # filters membership status and role but not Member.is_active;
+    # MailingList.get_subscribers() applies both plus a non-empty email, so
+    # mirror that here to avoid emailing disabled accounts in the individual
+    # path.
+    audience_members = list(
         get_active_members_with_role("towpilot")
         .filter(is_active=True)
         .exclude(email="")
         .exclude(email__isnull=True)
     )
-    if members:
-        return None, members
+    audience_ids = {member.id for member in audience_members}
+
+    if audience_ids:
+        for mailing_list in MailingList.objects.filter(is_active=True).order_by(
+            "sort_order", "name"
+        ):
+            subscribers = list(mailing_list.get_subscribers())
+            if {subscriber.id for subscriber in subscribers} != audience_ids:
+                continue
+            if domain:
+                return f"{mailing_list.name}@{domain}", subscribers
+            # List exists but no domain is configured: notify its members directly.
+            return None, subscribers
+
+    if audience_members:
+        return None, audience_members
     return None, []
 
 

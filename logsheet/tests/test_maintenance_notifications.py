@@ -527,3 +527,138 @@ def test_glider_issue_does_not_notify_towpilot_audience():
     mock_send_mail.assert_called_once()
     assert mock_send_mail.call_args[1]["recipient_list"] == ["meister_glid@example.com"]
     assert not Notification.objects.filter(user=towpilot, dismissed=False).exists()
+
+
+@pytest.mark.django_db
+def test_towplane_issue_uses_full_audience_list_over_subset_list():
+    """Issue #1155: a list whose subscribers are only a SUBSET of towpilots
+    (e.g. a treasurer who also tows) must not shadow the list that reaches
+    the full towpilot audience."""
+    from logsheet.models import Airfield, Logsheet
+    from siteconfig.models import MailingList, MailingListCriterion
+
+    _seed_active_membership()
+    _seed_site_config()
+    # Sorts before "towpilots" and contains only the treasurer, who also
+    # flies towplanes.
+    MailingList.objects.create(
+        name="treasurers",
+        description="Treasurer",
+        is_active=True,
+        sort_order=10,
+        criteria=[MailingListCriterion.TREASURER],
+    )
+    MailingList.objects.create(
+        name="towpilots",
+        description="Tow pilots",
+        is_active=True,
+        sort_order=20,
+        criteria=[MailingListCriterion.TOWPILOT],
+    )
+
+    treasurer_towpilot = Member.objects.create(
+        username="treas_tow",
+        email="treas_tow@example.com",
+        membership_status="Full Member",
+        is_active=True,
+        towpilot=True,
+        treasurer=True,
+    )
+    other_towpilot = Member.objects.create(
+        username="tp_other",
+        email="tp_other@example.com",
+        membership_status="Full Member",
+        is_active=True,
+        towpilot=True,
+    )
+    towplane = Towplane.objects.create(name="Club C-172C", n_number="NTOWF")
+    airfield = Airfield.objects.create(name="Subset Field", identifier="TSUB")
+    logsheet = Logsheet.objects.create(
+        log_date=date(2025, 10, 22), airfield=airfield, created_by=treasurer_towpilot
+    )
+
+    with patch("logsheet.signals.send_mail") as mock_send_mail:
+        MaintenanceIssue.objects.create(
+            towplane=towplane,
+            reported_by=treasurer_towpilot,
+            logsheet=logsheet,
+            description="oil level low",
+            grounded=False,
+        )
+
+    recipient_lists = [
+        call[1].get("recipient_list", []) for call in mock_send_mail.call_args_list
+    ]
+    # The subset list is skipped; the list matching the full audience is used
+    assert ["treasurers@demo.manage2soar.com"] not in recipient_lists
+    assert ["towpilots@demo.manage2soar.com"] in recipient_lists
+    mock_send_mail.assert_called_once()
+    # Both towpilots (list subscribers) get the in-app notification
+    assert Notification.objects.filter(
+        user=treasurer_towpilot, dismissed=False, message__contains="oil level low"
+    ).exists()
+    assert Notification.objects.filter(
+        user=other_towpilot, dismissed=False, message__contains="oil level low"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_towplane_issue_individual_fallback_when_only_subset_list():
+    """Issue #1155: when no list reaches the full towpilot audience, the
+    individual fallback must still reach every towpilot."""
+    from logsheet.models import Airfield, Logsheet
+    from siteconfig.models import MailingList, MailingListCriterion
+
+    _seed_active_membership()
+    _seed_site_config()
+    MailingList.objects.create(
+        name="treasurers",
+        description="Treasurer",
+        is_active=True,
+        criteria=[MailingListCriterion.TREASURER],
+    )
+
+    treasurer_towpilot = Member.objects.create(
+        username="treas_only",
+        email="treas_only@example.com",
+        membership_status="Full Member",
+        is_active=True,
+        towpilot=True,
+        treasurer=True,
+    )
+    other_towpilot = Member.objects.create(
+        username="tp_only",
+        email="tp_only@example.com",
+        membership_status="Full Member",
+        is_active=True,
+        towpilot=True,
+    )
+    towplane = Towplane.objects.create(name="Club DA-40", n_number="NTOWG")
+    airfield = Airfield.objects.create(name="OnlySub Field", identifier="TOLS")
+    logsheet = Logsheet.objects.create(
+        log_date=date(2025, 10, 22), airfield=airfield, created_by=treasurer_towpilot
+    )
+
+    with patch("logsheet.signals.send_mail") as mock_send_mail:
+        MaintenanceIssue.objects.create(
+            towplane=towplane,
+            reported_by=treasurer_towpilot,
+            logsheet=logsheet,
+            description="hydraulic leak",
+            grounded=False,
+        )
+
+    recipient_lists = [
+        call[1].get("recipient_list", []) for call in mock_send_mail.call_args_list
+    ]
+    # The subset list is not used; both towpilots are emailed individually
+    assert ["treasurers@demo.manage2soar.com"] not in recipient_lists
+    assert ["treas_only@example.com"] in recipient_lists
+    assert ["tp_only@example.com"] in recipient_lists
+    assert mock_send_mail.call_count == 2
+    assert Notification.objects.filter(
+        user=treasurer_towpilot, dismissed=False, message__contains="hydraulic leak"
+    ).exists()
+    assert Notification.objects.filter(
+        user=other_towpilot, dismissed=False, message__contains="hydraulic leak"
+    ).exists()
