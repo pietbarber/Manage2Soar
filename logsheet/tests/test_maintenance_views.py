@@ -340,7 +340,7 @@ def test_add_maintenance_issue_redirects_to_same_origin_referer(
         HTTP_REFERER=referer,
     )
     assert response.status_code == 302
-    assert response.url == referer
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
     assert MaintenanceIssue.objects.filter(description="Nose wheel shimmy").exists()
 
 
@@ -372,6 +372,41 @@ def test_add_maintenance_issue_ignores_cross_origin_referer(
     )
     assert response.status_code == 302
     assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_ignores_unknown_same_origin_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: only the two known logsheet pages are valid redirect
+    targets; any other same-origin path falls back to the manage page."""
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Wing crack", "glider": glider.pk},
+        HTTP_REFERER=f"http://testserver/some/other/page",
+    )
+    assert response.status_code == 302
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_redirects_to_closeout_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: submitting from the closeout page keeps the user there
+    (preserves the pre-#1155 behavior for members with closeout access)."""
+    referer = f"http://testserver{reverse('logsheet:edit_logsheet_closeout', args=[logsheet.pk])}"
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Oil pressure drop", "glider": glider.pk},
+        HTTP_REFERER=referer,
+    )
+    assert response.status_code == 302
+    assert response.url == reverse(
+        "logsheet:edit_logsheet_closeout", args=[logsheet.pk]
+    )
 
 
 @pytest.mark.django_db
