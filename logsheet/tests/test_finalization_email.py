@@ -314,6 +314,7 @@ class TestGetFinalizationEmailContext:
             "safety_issues_text",
             "equipment_issues_text",
             "operations_summary_text",
+            "towplane_notes",
             "club_name",
             "club_nickname",
             "club_logo_url",
@@ -331,6 +332,52 @@ class TestGetFinalizationEmailContext:
         assert "All clear." in ctx["safety_issues_html"]
         assert "Good day." in ctx["operations_summary_html"]
         assert ctx["equipment_issues_html"] == ""
+
+    def test_towplane_closeout_notes_included(self):
+        """Issue #1155: towplane closeout notes appear in the email context."""
+        from logsheet.models import Towplane, TowplaneCloseout
+
+        TowplaneCloseout.objects.create(
+            logsheet=self.logsheet,
+            towplane=Towplane.objects.create(name="Club C-172", n_number="N1AA"),
+            notes="<p>Oil top-off done. Brake wear noted.</p>",
+        )
+
+        ctx = get_finalization_email_context(self.logsheet)
+
+        assert len(ctx["towplane_notes"]) == 1
+        note = ctx["towplane_notes"][0]
+        assert note["towplane_name"] == "Club C-172"
+        assert "Oil top-off done." in note["notes_html"]
+        assert "Oil top-off done." in note["notes_text"]
+
+    def test_blank_towplane_closeout_notes_skipped(self):
+        """Issue #1155: closeouts with empty notes produce no section entry."""
+        from logsheet.models import Towplane, TowplaneCloseout
+
+        TowplaneCloseout.objects.create(
+            logsheet=self.logsheet,
+            towplane=Towplane.objects.create(name="Club C-150", n_number="N2BB"),
+            notes="",
+        )
+
+        ctx = get_finalization_email_context(self.logsheet)
+        assert ctx["towplane_notes"] == []
+
+    def test_towplane_closeout_notes_sanitized_for_email(self):
+        """Issue #1155: unrenderable embeds are stripped from towplane notes."""
+        from logsheet.models import Towplane, TowplaneCloseout
+
+        TowplaneCloseout.objects.create(
+            logsheet=self.logsheet,
+            towplane=Towplane.objects.create(name="Club PA-22", n_number="N3CC"),
+            notes='<p>Notes here.</p><iframe src="https://example.com/embed"></iframe>',
+        )
+
+        ctx = get_finalization_email_context(self.logsheet)
+
+        assert len(ctx["towplane_notes"]) == 1
+        assert "<iframe" not in ctx["towplane_notes"][0]["notes_html"]
 
     def test_closeout_context_preserves_embedded_images(self):
         closeout = self.logsheet.closeout
@@ -513,6 +560,25 @@ class TestSendFinalizationSummaryEmail:
         called_addresses = {r[0] for r in all_recipients}
         assert "do@example.com" in called_addresses
         assert "member2@example.com" in called_addresses
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    @patch("logsheet.utils.finalization_email.send_mail")
+    def test_email_includes_towplane_closeout_notes(self, mock_send):
+        """Issue #1155: towplane closeout notes appear in both email parts."""
+        from logsheet.models import Towplane, TowplaneCloseout
+
+        TowplaneCloseout.objects.create(
+            logsheet=self.logsheet,
+            towplane=Towplane.objects.create(name="Club C-172", n_number="N1AA"),
+            notes="<p>Oil pressure low at 20 psi.</p>",
+        )
+
+        send_finalization_summary_email(self.logsheet)
+
+        assert mock_send.call_count >= 1
+        first_call = mock_send.call_args_list[0].kwargs
+        assert "Oil pressure low at 20 psi." in first_call["message"]
+        assert "Oil pressure low at 20 psi." in first_call["html_message"]
 
     @override_settings(
         EMAIL_DEV_MODE=True,
