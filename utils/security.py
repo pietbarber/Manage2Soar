@@ -5,6 +5,8 @@ This module provides helper functions for common security operations
 like URL validation, input sanitization, and safe redirects.
 """
 
+import bleach
+from bleach.css_sanitizer import CSSSanitizer
 from django.utils.http import url_has_allowed_host_and_scheme
 
 
@@ -53,3 +55,156 @@ def get_safe_redirect_url(url: str | None, default: str = "/", request=None) -> 
     if is_safe_redirect_url(url, request):
         return url  # type: ignore[return-value]
     return default
+
+
+# ---------------------------------------------------------------------------
+# Member-authored HTML sanitization (stored XSS protection)
+# ---------------------------------------------------------------------------
+
+# Tags permitted in member-authored rich text (TinyMCE closeout notes, etc.)
+# when rendered read-only in the web UI.  Anything else -- <script>, <style>,
+# <iframe>, <object>, <form>, <svg>, ... -- is stripped by bleach because it
+# is not in this list.  Mirrors the email allowlist in
+# logsheet/utils/finalization_email.py.
+_MEMBER_HTML_ALLOWED_TAGS = [
+    # Inline text formatting
+    "a",
+    "abbr",
+    "acronym",
+    "b",
+    "blockquote",
+    "br",
+    "code",
+    "em",
+    "i",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "u",
+    "ul",
+    # Headings
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    # Tables (TinyMCE frequently produces these)
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "thead",
+    "tr",
+    # Images / layout
+    "div",
+    "hr",
+    "img",
+]
+
+# Protocols allowed in href/src values; any other scheme (javascript:, data:,
+# vbscript:, ...) causes the attribute to be dropped.  Scheme-less (relative)
+# URLs are always kept, so /media/... image and link paths still work.
+_MEMBER_HTML_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
+
+# Inline style is permitted, but only these CSS properties survive the
+# sanitizer (same list and rationale as the email sanitizer: the
+# "background" shorthand is intentionally omitted -- it can carry external
+# url() references).
+_MEMBER_HTML_CSS_SANITIZER = CSSSanitizer(
+    allowed_css_properties=[
+        "background-color",
+        "border",
+        "border-collapse",
+        "border-color",
+        "border-radius",
+        "border-spacing",
+        "border-style",
+        "border-width",
+        "color",
+        "display",
+        "font-family",
+        "font-size",
+        "font-style",
+        "font-weight",
+        "height",
+        "line-height",
+        "margin",
+        "margin-bottom",
+        "margin-left",
+        "margin-right",
+        "margin-top",
+        "max-width",
+        "min-width",
+        "padding",
+        "padding-bottom",
+        "padding-left",
+        "padding-right",
+        "padding-top",
+        "text-align",
+        "text-decoration",
+        "vertical-align",
+        "white-space",
+        "width",
+    ]
+)
+
+
+def _member_html_allowed_attribute(tag, name, value):
+    """Bleach attribute filter for member-authored HTML rendered in the UI.
+
+    ``style`` is allowed on every element but is additionally run through
+    ``_MEMBER_HTML_CSS_SANITIZER`` (see ``sanitize_member_html``).  Event
+    handler attributes (``onclick``, ``onerror``, ...) are rejected because
+    they are not in these lists.
+    """
+    if name in ("style", "class", "title"):
+        return True
+    if tag == "a":
+        return name in ("href", "rel", "target")
+    if tag == "img":
+        return name in ("src", "alt", "width", "height")
+    if tag in ("td", "th"):
+        return name in ("colspan", "rowspan", "align", "valign")
+    if tag == "table":
+        return name in ("border", "cellpadding", "cellspacing", "width", "align")
+    return False
+
+
+def sanitize_member_html(html) -> str:
+    """
+    Sanitize member-authored HTML (e.g. TinyMCE closeout notes) for safe
+    rendering in the web UI.
+
+    The result is safe to mark as ``|safe`` in a template: only the benign
+    tags/attributes from the allowlists above survive.  Scripts, iframes,
+    objects, forms, event handlers, ``javascript:``/``data:`` URLs, and
+    disallowed inline CSS are stripped, while the human-readable text of the
+    note is preserved (``strip=True``).
+
+    Sanitizing at render time (rather than only on save) also covers notes
+    that were stored before the sanitizer existed.
+
+    Args:
+        html: Member-authored HTML, possibly ``None`` or empty
+
+    Returns:
+        Sanitized HTML string; ``""`` for ``None``/empty input
+    """
+    if not html:
+        return ""
+    return bleach.clean(
+        html,
+        tags=_MEMBER_HTML_ALLOWED_TAGS,
+        attributes=_member_html_allowed_attribute,
+        css_sanitizer=_MEMBER_HTML_CSS_SANITIZER,
+        protocols=_MEMBER_HTML_ALLOWED_PROTOCOLS,
+        strip=True,
+    )

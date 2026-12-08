@@ -5,7 +5,11 @@ Tests for security utility functions.
 import pytest
 from django.test import RequestFactory
 
-from utils.security import get_safe_redirect_url, is_safe_redirect_url
+from utils.security import (
+    get_safe_redirect_url,
+    is_safe_redirect_url,
+    sanitize_member_html,
+)
 
 
 @pytest.fixture
@@ -150,3 +154,85 @@ class TestSecurityEdgeCases:
         """URLs with Unicode characters should be handled."""
         assert is_safe_redirect_url("/member/Müller") is True
         assert is_safe_redirect_url("/search?q=测试") is True
+
+
+class TestSanitizeMemberHTML:
+    """Tests for sanitize_member_html (stored XSS protection for
+    member-authored rich text rendered read-only in the UI)."""
+
+    def test_none_and_empty_return_empty_string(self):
+        """None/empty input should return an empty string."""
+        assert sanitize_member_html(None) == ""
+        assert sanitize_member_html("") == ""
+
+    def test_benign_formatting_is_preserved(self):
+        """Benign TinyMCE HTML should pass through intact."""
+        html = "<p>Oil top-off done.</p><ul><li>Brake wear noted.</li></ul>"
+        out = sanitize_member_html(html)
+        assert "<p>Oil top-off done.</p>" in out
+        assert "<li>Brake wear noted.</li>" in out
+
+    def test_benign_links_and_images_are_preserved(self):
+        """First-party and https links/images should survive."""
+        out = sanitize_member_html(
+            '<a href="https://example.com/aircraft" target="_blank">Aircraft</a>'
+            '<img src="/media/uploads/photo.jpg" alt="photo">'
+        )
+        assert 'href="https://example.com/aircraft"' in out
+        assert 'src="/media/uploads/photo.jpg"' in out
+        assert 'alt="photo"' in out
+
+    def test_benign_inline_style_is_preserved(self):
+        """Allowed inline CSS properties should survive."""
+        out = sanitize_member_html(
+            '<span style="color: #c00; font-size: 14px">low oil</span>'
+        )
+        assert "low oil" in out
+        assert "color" in out
+        assert "font-size" in out
+
+    def test_script_tag_is_removed(self):
+        """<script> elements must not survive sanitization."""
+        out = sanitize_member_html("<p>ok</p><script>alert('x')</script>")
+        assert "<script" not in out
+        assert "<p>ok</p>" in out
+
+    def test_event_handler_attributes_are_removed(self):
+        """on* event handler attributes must be stripped."""
+        out = sanitize_member_html('<img src="x" onerror="alert(1)">')
+        assert "onerror" not in out
+        assert "<img" in out
+
+    def test_javascript_urls_are_removed(self):
+        """javascript: (and other non-http) hrefs must be dropped."""
+        out = sanitize_member_html('<a href="javascript:alert(1)">click</a>')
+        assert "javascript:" not in out
+        assert "click" in out
+
+    def test_data_url_images_are_removed(self):
+        """data: image sources must be dropped."""
+        out = sanitize_member_html(
+            '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="d">'
+        )
+        assert "data:" not in out
+        assert 'alt="d"' in out
+
+    def test_dangerous_tags_are_removed_but_text_kept(self):
+        """iframe/object/form tags are stripped, readable text preserved."""
+        out = sanitize_member_html('<iframe src="https://evil.example/x"></iframe>done')
+        assert "<iframe" not in out
+        assert "done" in out
+
+    def test_dangerous_css_is_removed(self):
+        """Disallowed CSS (background shorthand / url()) must be stripped."""
+        out = sanitize_member_html(
+            '<div style="background: url(https://evil.example/x)">x</div>'
+        )
+        assert "url(" not in out
+        assert "x" in out
+
+    def test_svg_is_removed(self):
+        """<svg> elements must not survive sanitization."""
+        out = sanitize_member_html('<svg onload="alert(1)"><circle r="4"/></svg>')
+        assert "<svg" not in out
+        assert "onload" not in out

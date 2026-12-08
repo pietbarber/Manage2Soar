@@ -673,7 +673,7 @@
           <div class="fw-semibold text-primary mb-2">
             <i class="bi bi-airplane-engines me-1"></i>Towplane Closeout Notes — {{ tc.towplane }}
           </div>
-          <div class="cms-content">{{ tc.notes|safe }}</div>
+          <div class="cms-content">{{ tc.notes|sanitize_html }}</div>
         </div>
       {% endif %}
     {% endfor %}

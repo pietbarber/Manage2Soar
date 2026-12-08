@@ -445,6 +445,40 @@ def test_manage_view_shows_closeout_summary(client, active_member, logsheet, tow
 
 
 @pytest.mark.django_db
+def test_manage_view_sanitizes_malicious_closeout_notes(
+    client, active_member, logsheet, towplane
+):
+    """Issue #1155 code review (stored XSS): towplane closeout notes are
+    sanitized before rendering, including notes stored before the fix."""
+    from logsheet.models import TowplaneCloseout
+
+    towplane.name = "Club C-172"
+    towplane.save()
+    TowplaneCloseout.objects.create(
+        logsheet=logsheet,
+        towplane=towplane,
+        notes=(
+            "<p>Oil top-off done.</p>"
+            "<script>XSS_SCRIPT_PAYLOAD</script>"
+            '<img src=x onerror="XSS_ONERROR_PAYLOAD">'
+            '<a href="javascript:XSS_JS_URL">click</a>'
+        ),
+    )
+
+    client.force_login(active_member)
+    response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    # Benign note text survives sanitization
+    assert "Oil top-off done." in content
+    # None of the executable payloads is rendered
+    assert "<script>XSS_SCRIPT_PAYLOAD</script>" not in content
+    assert "XSS_ONERROR_PAYLOAD" not in content
+    assert "javascript:XSS_JS_URL" not in content
+
+
+@pytest.mark.django_db
 def test_add_maintenance_issue_ajax_success(client, active_member, glider, logsheet):
     """Test AJAX submission of maintenance issue returns JSON response"""
     client.force_login(active_member)
