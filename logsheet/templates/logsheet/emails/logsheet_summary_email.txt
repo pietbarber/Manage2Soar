@@ -32,7 +32,13 @@ EQUIPMENT SUMMARY
 ------------------------------------------------------------
 {{ equipment_issues_text|wordwrap:70 }}
 
-{% endif %}{% if maintenance_issues %}------------------------------------------------------------
+{% endif %}{% if towplane_notes %}------------------------------------------------------------
+TOWPLANE CLOSEOUT NOTES
+------------------------------------------------------------
+{% for note in towplane_notes %}{{ note.towplane_name }}:
+{{ note.notes_text|wordwrap:70 }}
+
+{% endfor %}{% endif %}{% if maintenance_issues %}------------------------------------------------------------
 MAINTENANCE ISSUES
 ------------------------------------------------------------
 {% for issue in maintenance_issues %}* {% if issue.glider %}{{ issue.glider }}{% elif issue.towplane %}{{ issue.towplane }}{% else %}Aircraft TBD{% endif %}{% if issue.grounded %} [GROUNDED]{% endif %}

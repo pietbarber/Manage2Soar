@@ -2,6 +2,9 @@
 from datetime import timedelta
 
 from django import template
+from django.utils.safestring import SafeString
+
+from utils.security import sanitize_member_html
 
 register = template.Library()
 
@@ -29,6 +32,18 @@ def format_duration(value):
     hours, remainder = divmod(total_seconds, 3600)
     minutes = remainder // 60
     return f"{hours}:{minutes:02d}"
+
+
+@register.filter
+def sanitize_html(value):
+    """Sanitize member-authored HTML (TinyMCE fields) and mark it safe.
+
+    Use instead of the raw ``|safe`` filter for fields that hold
+    member-supplied HTML, so stored scripts, event handlers, and
+    ``javascript:`` URLs cannot execute in another member's browser
+    (stored XSS).  ``None``/empty input renders as empty.
+    """
+    return SafeString(sanitize_member_html(value))
 
 
 @register.filter

@@ -178,6 +178,34 @@
                 </tr>
                 {% endif %}
 
+                <!-- ───────────── TOWPLANE CLOSEOUT NOTES (Issue #1155) ───────────── -->
+                {% if towplane_notes %}
+                <tr>
+                    <td style="padding:0 24px 16px 24px;">
+                        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                               style="background-color:#f7fafc;border-radius:6px;border-left:4px solid #718096;">
+                            <tr>
+                                <td style="padding:16px;">
+                                    <h2 style="margin:0 0 10px 0;color:#4a5568;font-size:18px;font-weight:600;">
+                                        Towplane Closeout Notes
+                                    </h2>
+                                    {% for note in towplane_notes %}
+                                    <p style="margin:12px 0 4px 0;color:#2d3748;font-size:14px;font-weight:600;">
+                                        {{ note.towplane_name }}
+                                    </p>
+                                    <div style="color:#2d3748;font-size:14px;line-height:1.6;">
+                                        <div class="cms-content" style="max-width:100%;overflow-x:auto;word-wrap:break-word;overflow-wrap:anywhere;">
+                                            {{ note.notes_html|safe }}
+                                        </div>
+                                    </div>
+                                    {% endfor %}
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+                {% endif %}
+
                 <!-- ───────────── MAINTENANCE ISSUES ───────────── -->
                 {% if maintenance_issues %}
                 <tr>

@@ -328,6 +328,157 @@ def test_add_maintenance_issue_success(client, active_member, glider, logsheet):
 
 
 @pytest.mark.django_db
+def test_add_maintenance_issue_redirects_to_same_origin_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: return to the page the issue was submitted from."""
+    referer = f"http://testserver{reverse('logsheet:manage', args=[logsheet.pk])}"
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Nose wheel shimmy", "glider": glider.pk},
+        HTTP_REFERER=referer,
+    )
+    assert response.status_code == 302
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+    assert MaintenanceIssue.objects.filter(description="Nose wheel shimmy").exists()
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_falls_back_to_manage_page(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: without a referer, redirect to the manage page, not the
+    closeout page (which 403s for non-privileged members)."""
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Aileron tab loose", "glider": glider.pk},
+    )
+    assert response.status_code == 302
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_ignores_cross_origin_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: a cross-origin referer is never used as the redirect target."""
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Tail wheel pressure low", "glider": glider.pk},
+        HTTP_REFERER="https://evil.example.com/phish",
+    )
+    assert response.status_code == 302
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_ignores_unknown_same_origin_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: only the two known logsheet pages are valid redirect
+    targets; any other same-origin path falls back to the manage page."""
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Wing crack", "glider": glider.pk},
+        HTTP_REFERER=f"http://testserver/some/other/page",
+    )
+    assert response.status_code == 302
+    assert response.url == reverse("logsheet:manage", args=[logsheet.pk])
+
+
+@pytest.mark.django_db
+def test_add_maintenance_issue_redirects_to_closeout_referer(
+    client, active_member, glider, logsheet
+):
+    """Issue #1155: submitting from the closeout page keeps the user there
+    (preserves the pre-#1155 behavior for members with closeout access)."""
+    referer = f"http://testserver{reverse('logsheet:edit_logsheet_closeout', args=[logsheet.pk])}"
+    client.force_login(active_member)
+    response = client.post(
+        reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
+        {"description": "Oil pressure drop", "glider": glider.pk},
+        HTTP_REFERER=referer,
+    )
+    assert response.status_code == 302
+    assert response.url == reverse(
+        "logsheet:edit_logsheet_closeout", args=[logsheet.pk]
+    )
+
+
+@pytest.mark.django_db
+def test_manage_view_shows_closeout_summary(client, active_member, logsheet, towplane):
+    """Issue #1155: the main logsheet view surfaces towplane closeout notes,
+    maintenance issues, and an inline Add Maintenance Issue modal."""
+    from logsheet.models import TowplaneCloseout
+
+    towplane.name = "Club C-172"
+    towplane.save()
+    TowplaneCloseout.objects.create(
+        logsheet=logsheet,
+        towplane=towplane,
+        notes="<p>Oil top-off done. Brake wear noted.</p>",
+    )
+    MaintenanceIssue.objects.create(
+        logsheet=logsheet,
+        towplane=towplane,
+        reported_by=active_member,
+        description="Brake pedal soft",
+        grounded=False,
+    )
+
+    client.force_login(active_member)
+    response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    # AC#4: closeout notes visible on the main view
+    assert "Oil top-off done." in content
+    # AC#4: maintenance issues visible on the main view
+    assert "Brake pedal soft" in content
+    # AC#2: inline Add Maintenance Issue modal wired to the create endpoint
+    assert 'id="manageAddIssueModal"' in content
+    assert reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]) in content
+
+
+@pytest.mark.django_db
+def test_manage_view_sanitizes_malicious_closeout_notes(
+    client, active_member, logsheet, towplane
+):
+    """Issue #1155 code review (stored XSS): towplane closeout notes are
+    sanitized before rendering, including notes stored before the fix."""
+    from logsheet.models import TowplaneCloseout
+
+    towplane.name = "Club C-172"
+    towplane.save()
+    TowplaneCloseout.objects.create(
+        logsheet=logsheet,
+        towplane=towplane,
+        notes=(
+            "<p>Oil top-off done.</p>"
+            "<script>XSS_SCRIPT_PAYLOAD</script>"
+            '<img src=x onerror="XSS_ONERROR_PAYLOAD">'
+            '<a href="javascript:XSS_JS_URL">click</a>'
+        ),
+    )
+
+    client.force_login(active_member)
+    response = client.get(reverse("logsheet:manage", args=[logsheet.pk]))
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    # Benign note text survives sanitization
+    assert "Oil top-off done." in content
+    # None of the executable payloads is rendered
+    assert "<script>XSS_SCRIPT_PAYLOAD</script>" not in content
+    assert "XSS_ONERROR_PAYLOAD" not in content
+    assert "javascript:XSS_JS_URL" not in content
+
+
+@pytest.mark.django_db
 def test_add_maintenance_issue_ajax_success(client, active_member, glider, logsheet):
     """Test AJAX submission of maintenance issue returns JSON response"""
     client.force_login(active_member)

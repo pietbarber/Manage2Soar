@@ -3,6 +3,7 @@ import csv
 import logging
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib import messages
@@ -2149,6 +2150,17 @@ def manage_logsheet(request, pk):
         "flight_flying": flight_flying,
         "flight_pending": flight_pending,
         "reservations": reservations,
+        # Issue #1155: closeout summary on the main logsheet view
+        "towplane_closeouts": logsheet.towplane_closeouts.select_related(
+            "towplane"
+        ).order_by("towplane__name"),
+        "maintenance_issues": logsheet.maintenance_issues.select_related(
+            "reported_by", "glider", "towplane"
+        ),
+        "gliders": Glider.objects.filter(club_owned=True, is_active=True).order_by(
+            "n_number"
+        ),
+        "towplanes": Towplane.objects.filter(is_active=True).order_by("n_number"),
     }
     # Find previous logsheet
     previous_logsheet = (
@@ -4183,7 +4195,24 @@ def add_maintenance_issue(request, logsheet_id):
             )
         messages.error(request, "Failed to submit maintenance issue.")
 
-    return redirect("logsheet:edit_logsheet_closeout", pk=logsheet.id)
+    # Issue #1155: return to the page the issue was submitted from (e.g. the
+    # main logsheet view) when that page is one of the two known logsheet
+    # pages on this site, otherwise fall back to the main view. The closeout
+    # page 403s for non-privileged members on a finalized logsheet, so it's
+    # no longer a safe default. The Referer header only selects between the
+    # known URLs; the redirect target is always computed here via reverse(),
+    # so no untrusted value is ever passed to redirect().
+    referer = request.headers.get("referer", "")
+    if referer:
+        parts = urlsplit(referer)
+        if parts.scheme in ("http", "https") and parts.netloc == request.get_host():
+            for path in (
+                reverse("logsheet:manage", args=[logsheet.id]),
+                reverse("logsheet:edit_logsheet_closeout", args=[logsheet.id]),
+            ):
+                if parts.path == path:
+                    return redirect(path)
+    return redirect("logsheet:manage", pk=logsheet.id)
 
 
 #################################################

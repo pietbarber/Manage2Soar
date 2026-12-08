@@ -569,6 +569,23 @@ def get_finalization_email_context(logsheet, config=None, site_url=None):
         equipment_issues_text = html_to_text_preserve_links(equipment_issues_html)
         operations_summary_text = html_to_text_preserve_links(operations_summary_html)
 
+    # Issue #1155: towplane closeout notes, sanitised for email rendering
+    towplane_notes = []
+    for tc in logsheet.towplane_closeouts.select_related("towplane").order_by(
+        "towplane__name"
+    ):
+        raw_notes = tc.notes or ""
+        if not raw_notes.strip():
+            continue
+        notes_html = sanitize_closeout_html_for_email(raw_notes, site_url=site_url)
+        towplane_notes.append(
+            {
+                "towplane_name": tc.towplane.name if tc.towplane else str(tc.towplane),
+                "notes_html": notes_html,
+                "notes_text": html_to_text_preserve_links(notes_html),
+            }
+        )
+
     return {
         "logsheet": logsheet,
         "ops_report_url": ops_report_url,
@@ -580,6 +597,7 @@ def get_finalization_email_context(logsheet, config=None, site_url=None):
         "safety_issues_text": safety_issues_text,
         "equipment_issues_text": equipment_issues_text,
         "operations_summary_text": operations_summary_text,
+        "towplane_notes": towplane_notes,
         "club_name": config.club_name if config else "Soaring Club",
         "club_nickname": config.club_nickname if config else "",
         "club_logo_url": get_absolute_club_logo_url(config),

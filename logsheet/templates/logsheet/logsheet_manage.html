@@ -609,6 +609,77 @@
   {% endif %}
 </div>
 
+<!-- ───────────── Closeout Summary (Issue #1155) ─────────────
+     Towplane closeout notes + the day's maintenance issues on the main
+     view, plus a direct "Add Maintenance Issue" path for towpilots. -->
+<div class="container-fluid">
+  <div class="closeout-section">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <h4><i class="bi bi-clipboard2-check me-2"></i>Closeout Summary</h4>
+      <!-- online-only-btn: the issue form POSTs to the server and is not
+           queued by the offline service worker, so the connectivity
+           handler disables this launcher while offline -->
+      <button type="button" class="btn btn-outline-danger online-only-btn" data-bs-toggle="modal" data-bs-target="#manageAddIssueModal">
+        <i class="bi bi-wrench me-2"></i>Add Maintenance Issue
+      </button>
+    </div>
+
+    {% if maintenance_issues %}
+      <h5 class="text-muted mb-2"><i class="bi bi-wrench me-1"></i>Maintenance Issues ({{ maintenance_issues|length }})</h5>
+      {% for issue in maintenance_issues %}
+        <div class="maintenance-item">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div>
+              <strong class="text-primary">
+                {% if issue.glider %}
+                  <i class="bi bi-airplane me-1"></i>Glider: {{ issue.glider }}
+                {% elif issue.towplane %}
+                  <i class="bi bi-airplane-engines me-1"></i>Towplane: {{ issue.towplane }}
+                {% endif %}
+              </strong>
+              {% if issue.grounded %}
+                <span class="badge badge-grounded ms-2">
+                  <i class="bi bi-exclamation-triangle me-1"></i>Grounded
+                </span>
+              {% endif %}
+              {% if issue.resolved %}
+                <span class="badge badge-resolved ms-2">
+                  <i class="bi bi-check-circle me-1"></i>Resolved
+                </span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="text-muted small mb-2">
+            <i class="bi bi-person me-1"></i>Reported by {{ issue.reported_by.full_display_name }} on {{ issue.report_date|date:"M j, Y" }}
+          </div>
+          <div class="mb-2">{{ issue.description|linebreaks }}</div>
+          {% if issue.resolved %}
+            <div class="bg-light p-2 rounded">
+              <div class="text-muted small mb-1">
+                <i class="bi bi-person-check me-1"></i>Resolved by {{ issue.resolved_by.full_display_name }} on {{ issue.resolved_date|date:"M j, Y" }}
+              </div>
+              <div>{{ issue.resolution_notes|linebreaks }}</div>
+            </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="text-muted mb-2">No maintenance issues recorded for this day.</p>
+    {% endif %}
+
+    {% for tc in towplane_closeouts %}
+      {% if tc.notes %}
+        <div class="maintenance-item">
+          <div class="fw-semibold text-primary mb-2">
+            <i class="bi bi-airplane-engines me-1"></i>Towplane Closeout Notes — {{ tc.towplane }}
+          </div>
+          <div class="cms-content">{{ tc.notes|sanitize_html }}</div>
+        </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+</div>
+
 <!-- Logsheet Admin Actions (Issue #712: moved to bottom of page) -->
 <div class="container-fluid mt-3 mb-4">
   <div class="management-actions">
@@ -2896,4 +2967,12 @@ document.addEventListener("click", async function(e) {
     }
   }
 </script>
+
+<!-- Add Maintenance Issue modal (Issue #1155: direct towpilot reporting from the main view).
+     The shared AJAX handler submits via JSON so validation errors are shown
+     in the modal without losing the report; on success the page reloads so
+     the Closeout Summary card picks up the new issue server-side. -->
+<script src="{% static 'js/maintenance-issue-modal.js' %}"></script>
+{% url 'logsheet:add_maintenance_issue' logsheet.pk as manage_issue_form_action_url %}
+{% include "logsheet/includes/add_maintenance_issue_modal.html" with form_action_url=manage_issue_form_action_url gliders=gliders towplanes=towplanes modal_id="manageAddIssueModal" modal_label_id="manageAddIssueModalLabel" id_prefix="manage_" success_action="reload" %}
 {% endblock %}

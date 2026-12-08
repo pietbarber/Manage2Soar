@@ -7,11 +7,13 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from notifications.models import Notification
+from siteconfig.models import MailingList
 from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
 from .models import Flight, MaintenanceIssue
+from .utils.finalization_email import _normalize_members_alias_domain
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +44,16 @@ def _get_club_config():
     return SiteConfiguration.objects.first()
 
 
-def _send_maintenance_issue_email(issue, meisters):
-    """Send email notification to meisters about a new maintenance issue.
+def _send_maintenance_issue_email(issue, recipient_emails):
+    """Send email notification about a new maintenance issue.
 
     Issue #463: Send maintenance issue emails immediately when created,
     rather than waiting for logsheet finalization.
+    Issue #1155: Accepts a plain list of recipient email addresses so the
+    same email can be delivered to meisters, a towpilots mailing list, or
+    individual towpilot members.
     """
-    if not meisters:
+    if not recipient_emails:
         return
 
     config = _get_club_config()
@@ -86,14 +91,13 @@ def _send_maintenance_issue_email(issue, meisters):
     )
 
     # Build recipient list
-    recipient_emails = [
-        meister.member.email
-        for meister in meisters
-        if meister.member and meister.member.email
-    ]
+    recipient_emails = [email for email in recipient_emails if email]
 
     if not recipient_emails:
-        logger.warning("No valid email addresses for meisters of aircraft %s", aircraft)
+        logger.warning(
+            "No valid email addresses for recipients of maintenance issue on %s",
+            aircraft,
+        )
         return
 
     # Build subject line
@@ -111,7 +115,7 @@ def _send_maintenance_issue_email(issue, meisters):
             fail_silently=False,
         )
         logger.info(
-            "Sent maintenance issue email for %s to %d meister(s)",
+            "Sent maintenance issue email for %s to %d recipient(s)",
             aircraft,
             len(recipient_emails),
         )
@@ -119,6 +123,57 @@ def _send_maintenance_issue_email(issue, meisters):
         logger.exception(
             "Failed to send maintenance issue email for %s: %s", aircraft, e
         )
+
+
+def _resolve_towpilot_audience():
+    """Resolve the immediate-notification audience for towplane issues.
+
+    Issue #1155: Prefers an active MailingList whose subscriber set is exactly
+    the full towpilot audience (detected semantically via the subscriber set,
+    not by list name) and returns its ``<name>@<domain>`` address. A list that
+    is only a subset of towpilots would silence the towpilots it omits, so it
+    is skipped in favor of the individual fallback, as is a list with extra
+    non-towpilot subscribers. Falls back to the individual active towpilot
+    members when no such list exists or no site domain is configured.
+
+    Returns:
+        tuple[list | None, list[Member]]: (mailing-list email or None, member list)
+    """
+    from logsheet.forms import get_active_members_with_role
+
+    config = _get_club_config()
+    domain = ""
+    if config is not None:
+        domain = _normalize_members_alias_domain(getattr(config, "domain_name", ""))
+
+    # The full audience that must be reached. get_active_members_with_role()
+    # filters membership status and role but not Member.is_active;
+    # MailingList.get_subscribers() applies both plus a non-empty email, so
+    # mirror that here to avoid emailing disabled accounts in the individual
+    # path.
+    audience_members = list(
+        get_active_members_with_role("towpilot")
+        .filter(is_active=True)
+        .exclude(email="")
+        .exclude(email__isnull=True)
+    )
+    audience_ids = {member.id for member in audience_members}
+
+    if audience_ids:
+        for mailing_list in MailingList.objects.filter(is_active=True).order_by(
+            "sort_order", "name"
+        ):
+            subscribers = list(mailing_list.get_subscribers())
+            if {subscriber.id for subscriber in subscribers} != audience_ids:
+                continue
+            if domain:
+                return f"{mailing_list.name}@{domain}", subscribers
+            # List exists but no domain is configured: notify its members directly.
+            return None, subscribers
+
+    if audience_members:
+        return None, audience_members
+    return None, []
 
 
 @receiver(post_save, sender=MaintenanceIssue)
@@ -144,11 +199,13 @@ def notify_meisters_on_issue(sender, instance, created, **kwargs):
             else:
                 meisters = []
 
-            if not meisters:
-                return
-
-            # Send email notification immediately (Issue #463)
-            _send_maintenance_issue_email(instance, meisters)
+            meister_members = [meister.member for meister in meisters if meister.member]
+            meister_emails = [
+                member.email for member in meister_members if member.email
+            ]
+            if meister_emails:
+                # Send email notification immediately (Issue #463)
+                _send_maintenance_issue_email(instance, meister_emails)
 
             # Also create in-app notifications
             message = f"Maintenance issue reported for {instance.glider or instance.towplane}: {instance.description[:100]}"
@@ -157,8 +214,27 @@ def notify_meisters_on_issue(sender, instance, created, **kwargs):
             except Exception:
                 url = None
 
-            for meister in meisters:
-                _create_notification_if_not_exists(meister.member, message, url=url)
+            for member in meister_members:
+                _create_notification_if_not_exists(member, message, url=url)
+
+            # Issue #1155: towplane issues also notify the towpilot audience
+            # immediately (mailing list of tow pilots when one exists,
+            # otherwise each active towpilot individually).
+            if instance.towplane and not instance.glider:
+                list_email, audience_members = _resolve_towpilot_audience()
+                if list_email:
+                    _send_maintenance_issue_email(instance, [list_email])
+                elif audience_members:
+                    for member in audience_members:
+                        if member.email:
+                            _send_maintenance_issue_email(instance, [member.email])
+                else:
+                    logger.warning(
+                        "No towpilot audience available for towplane issue on %s",
+                        instance.towplane,
+                    )
+                for member in audience_members:
+                    _create_notification_if_not_exists(member, message, url=url)
             return
 
         # On update: notify when issue is resolved (resolved field flips to True)
