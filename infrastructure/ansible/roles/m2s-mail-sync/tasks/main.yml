@@ -17,18 +17,32 @@
       - (item.prefix | default('')) == (item.prefix | default('') | lower)
       - (item.prefix | default('')) is match('^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$')
       - _tenant_domains | reject('match', '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$') | list | length == 0
-      - _api_url is match('^https://[^\\s]+$') or _api_url is match('^http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?(?:/|$)')
-    fail_msg: "Each mail tenant requires DNS-safe domains and an HTTPS API URL (local HTTP is allowed only for development)."
+    fail_msg: "Each mail tenant requires DNS-safe domains."
   vars:
     _explicit_domains: "{{ [item.domains] if (item.domains is defined and item.domains is string) else (item.domains | default([])) }}"
     _tenant_domains: >-
       {{ _explicit_domains if
          ((item.use_explicit_domains_only | default(false) | bool) and (_explicit_domains | length > 0))
          else ([(item.prefix | default('')) ~ '.' ~ (mail_domain | default(m2s_domain | default(''), true))] + _explicit_domains) }}
+  loop: "{{ club_domains | default([]) }}"
+  loop_control:
+    label: "{{ item.prefix | default('missing-prefix') }}"
+  tags: [always]
+
+# The API URL is only called when mail sync is enabled. Send-only hosts
+# (mail enabled, inbound disabled) derive an external HTTP URL from
+# m2s_site_url, so their unused value must not fail deployment.
+- name: Validate mail-sync API URL when sync is enabled
+  ansible.builtin.assert:
+    that:
+      - _api_url is match('^https://[^\\s]+$') or _api_url is match('^http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?(?:/|$)')
+    fail_msg: "Each mail tenant requires an HTTPS API URL (local HTTP is allowed only for development) when mail sync is enabled."
+  vars:
     _api_url: "{{ item.api_url | default(m2s_site_url | default('https://' ~ (m2s_domain | default(''))) ~ '/api/email-lists/') }}"
   loop: "{{ club_domains | default([]) }}"
   loop_control:
     label: "{{ item.prefix | default('missing-prefix') }}"
+  when: m2s_mail_sync_enabled | bool
   tags: [always]
 
 - name: Reset mail-sync tenant domains for uniqueness validation
