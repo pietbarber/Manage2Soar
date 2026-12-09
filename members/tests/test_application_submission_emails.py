@@ -118,6 +118,42 @@ class ApplicationSubmissionEmailTests(TestCase):
         SITE_URL="https://testclub.com",
         EMAIL_DEV_MODE=False,
     )
+    def test_html_email_shows_mobile_first_formatted_phone(self):
+        """Issue #1174: email shows the applicant's mobile, formatted."""
+        application = MembershipApplication.objects.create(
+            first_name="Maya",
+            last_name="Mobile",
+            email="maya@example.com",
+            phone="5551234567",
+            mobile_phone="5559876543",
+            address_line1="123 Main St",
+            city="Anytown",
+            state="CA",
+            zip_code="12345",
+            emergency_contact_name="Jane Mobile",
+            emergency_contact_relationship="Spouse",
+            emergency_contact_phone="555-5678",
+            soaring_goals="I want to learn glider flying",
+            agrees_to_terms=True,
+            agrees_to_safety_rules=True,
+            agrees_to_financial_obligations=True,
+        )
+
+        notify_membership_managers_of_new_application(application)
+
+        email = mail.outbox[0]
+        html_content = email.alternatives[0][0]
+
+        self.assertIn("+1 555-987-6543", html_content)
+        self.assertNotIn("5551234567", html_content)
+        self.assertIn("+1 555-987-6543", email.body)
+        self.assertNotIn("5551234567", email.body)
+
+    @override_settings(
+        DEFAULT_FROM_EMAIL="noreply@testclub.com",
+        SITE_URL="https://testclub.com",
+        EMAIL_DEV_MODE=False,
+    )
     def test_html_email_with_middle_initial(self):
         """Test HTML email rendering with middle initial."""
         application = MembershipApplication.objects.create(

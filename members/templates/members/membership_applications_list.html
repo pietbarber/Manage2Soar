@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% load static %}
+{% load member_extras %}
 
 {% block title %}Membership Applications{% endblock %}
 
@@ -114,9 +115,9 @@
                                                 <i class="fas fa-envelope"></i>
                                                 <a href="mailto:{{ app.email }}">{{ app.email }}</a>
                                             </div>
-                                            {% if app.phone %}
+                                            {% if app.mobile_phone or app.phone %}
                                                 <div class="mt-1">
-                                                    <i class="fas fa-phone"></i> {{ app.phone }}
+                                                    <i class="fas fa-phone"></i> {{ app|preferred_phone|format_us_phone }}
                                                 </div>
                                             {% endif %}
                                         </td>

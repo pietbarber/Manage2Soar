@@ -71,16 +71,29 @@ def _decoded_photo_bytes(vcard):
 def test_vcard_lists_mobile_phone_before_home_phone():
     vcard = generate_vcard(_member_double())
 
-    assert vcard.index("TEL;TYPE=cell,voice:") < vcard.index("TEL;TYPE=home,voice:")
-    assert "TEL;TYPE=cell,voice:555-0101" in vcard
+    assert vcard.index("TEL;TYPE=pref,cell,voice:") < vcard.index(
+        "TEL;TYPE=home,voice:"
+    )
+    assert "TEL;TYPE=pref,cell,voice:555-0101" in vcard
     assert "TEL;TYPE=home,voice:555-0100" in vcard
+
+
+def test_vcard_mobile_marked_as_preferred():
+    # Issue #1174: mobile is the club's preferred contact number.
+    vcard = generate_vcard(_member_double())
+
+    assert "TEL;TYPE=pref,cell,voice:555-0101" in vcard
+    # The home line must not claim preference.
+    assert "TEL;TYPE=home,voice:555-0100" in vcard
+    assert "pref" not in vcard.split("TEL;TYPE=home,voice:")[1].split("\r\n")[0]
 
 
 def test_vcard_home_phone_only_when_mobile_absent():
     vcard = generate_vcard(_member_double(mobile_phone=""))
 
     assert "TEL;TYPE=home,voice:555-0100" in vcard
-    assert "TEL;TYPE=cell,voice:" not in vcard
+    assert "TEL;TYPE=pref,cell,voice:" not in vcard
+    assert "pref" not in vcard
 
 
 def test_vcard_includes_club_identity_fields():
@@ -322,6 +335,6 @@ def test_member_vcard_download_includes_club_fields():
     assert b"CATEGORIES:SSC" in content
     assert b"NOTE:VCard Active at Skyline Soaring Club" in content
     assert b"URL:https://club.example/members/" in content
-    assert content.index(b"TEL;TYPE=cell,voice:") < content.index(
+    assert content.index(b"TEL;TYPE=pref,cell,voice:") < content.index(
         b"TEL;TYPE=home,voice:"
     )

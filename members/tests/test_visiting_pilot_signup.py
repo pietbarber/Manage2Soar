@@ -119,3 +119,11 @@ class VisitingPilotSignupUsernameTests(TestCase):
         bob = Member.objects.get(email="bob@example.com")
         self.assertIsNone(alice.SSA_member_number)
         self.assertIsNone(bob.SSA_member_number)
+
+    def test_success_page_shows_formatted_phone(self):
+        """Issue #1174: the success page formats the pilot's phone number."""
+        response = self._post_signup(phone="5551234567")
+
+        content = response.content.decode()
+        self.assertContains(response, "+1 555-123-4567")
+        self.assertNotIn("5551234567", content)

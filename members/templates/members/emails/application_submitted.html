@@ -1,3 +1,4 @@
+{% load member_extras %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -64,7 +65,7 @@
                                             </tr>
                                             <tr>
                                                 <td style="padding: 6px 0; color: #718096; font-size: 14px; font-weight: 600;">Phone:</td>
-                                                <td style="padding: 6px 0; color: #2d3748; font-size: 14px;">{{ application.phone|default:"Not provided" }}</td>
+                                                <td style="padding: 6px 0; color: #2d3748; font-size: 14px;">{{ application|preferred_phone|format_us_phone|default:"Not provided" }}</td>
                                             </tr>
                                             <tr>
                                                 <td style="padding: 6px 0; color: #718096; font-size: 14px; font-weight: 600;">Location:</td>

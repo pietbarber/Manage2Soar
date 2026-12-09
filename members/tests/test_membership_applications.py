@@ -966,6 +966,34 @@ class MembershipApplicationViewTests(TestCase):
         self.assertContains(response, "Membership Applications")
         self.assertNotContains(response, 'title="Review"')
 
+    def test_applications_list_shows_mobile_first_formatted_phone(self):
+        """Issue #1174: list shows the applicant's mobile, mobile-first, formatted."""
+        self._create_manager()
+        MembershipApplication.objects.create(
+            first_name="Mobile",
+            last_name="Pref",
+            email="mobilepref@example.com",
+            phone="5551234567",
+            mobile_phone="5559876543",
+            address_line1="123 Main St",
+            city="Anytown",
+            state="CA",
+            zip_code="12345",
+            emergency_contact_name="Contact Person",
+            emergency_contact_relationship="Friend",
+            emergency_contact_phone="555-987-6543",
+            soaring_goals="Test",
+            agrees_to_terms=True,
+            agrees_to_safety_rules=True,
+            agrees_to_financial_obligations=True,
+        )
+        response = self.client.get(
+            reverse("members:membership_applications_list"), follow=True
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "+1 555-987-6543")
+        self.assertNotContains(response, "5551234567")
+
     def test_director_can_view_application_detail(self):
         """Directors can view membership application details in read-only mode."""
         self._create_director()
@@ -982,6 +1010,39 @@ class MembershipApplicationViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Application Review")
         self.assertContains(response, "Read-Only Director View")
+
+    def test_application_detail_shows_mobile_first_formatted_phone(self):
+        """Issue #1174: detail shows the applicant's mobile, formatted, in tel:."""
+        self._create_manager()
+        application = MembershipApplication.objects.create(
+            first_name="Mobile",
+            last_name="Detail",
+            email="mobiledetail@example.com",
+            phone="5551234567",
+            mobile_phone="5559876543",
+            address_line1="123 Main St",
+            city="Anytown",
+            state="CA",
+            zip_code="12345",
+            emergency_contact_name="Contact Person",
+            emergency_contact_relationship="Friend",
+            emergency_contact_phone="555-987-6543",
+            soaring_goals="Test",
+            agrees_to_terms=True,
+            agrees_to_safety_rules=True,
+            agrees_to_financial_obligations=True,
+        )
+        response = self.client.get(
+            reverse(
+                "members:membership_application_detail",
+                args=[application.application_id],
+            ),
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "+1 555-987-6543")
+        self.assertContains(response, 'href="tel:5559876543"')
+        self.assertNotContains(response, ">5551234567<")
 
     def test_director_can_view_waitlist(self):
         """Directors can view waitlist status in read-only mode."""

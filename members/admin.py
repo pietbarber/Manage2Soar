@@ -614,6 +614,16 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
     resource_classes = [MemberResource]
     actions = ["export_members_csv", "mark_inactive"]
 
+    # Issue #1174: make the mobile-first contact precedence explicit.
+    labels = {
+        "mobile_phone": "Mobile Phone (preferred)",
+        "phone": "Phone (fallback)",
+    }
+    help_texts = {
+        "mobile_phone": "Preferred number for contact when provided.",
+        "phone": "Fallback when no mobile number is on file.",
+    }
+
     @admin.action(description="Export selected members to CSV")
     def export_members_csv(self, request, queryset):
         fields = list(MEMBER_CSV_FIELDS)
@@ -1113,6 +1123,16 @@ class MembershipApplicationAdmin(AdminHelperMixin, VersionAdmin, admin.ModelAdmi
         "state",
         "application_id",
     ]
+
+    # Issue #1174: make the mobile-first contact precedence explicit.
+    labels = {
+        "mobile_phone": "Mobile Phone (preferred)",
+        "phone": "Phone (fallback)",
+    }
+    help_texts = {
+        "mobile_phone": "Preferred number for contact when provided.",
+        "phone": "Fallback when no mobile number is on file.",
+    }
 
     readonly_fields = [
         "application_id",

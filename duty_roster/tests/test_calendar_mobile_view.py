@@ -203,6 +203,49 @@ def test_agenda_hides_duty_phone_when_per_field_preference_is_hidden(client):
 
 
 @pytest.mark.django_db
+def test_agenda_shows_mobile_phone_preferred_and_formatted(client):
+    """Issue #1174: agenda duty cards show the mobile number, formatted."""
+    MembershipStatus.objects.update_or_create(
+        name="Full Member",
+        defaults={"is_active": True},
+    )
+
+    viewer = Member.objects.create_user(
+        username="agenda_mobile_viewer",
+        email="agenda_mobile_viewer@example.com",
+        password="testpass",
+        membership_status="Full Member",
+    )
+    instructor = Member.objects.create_user(
+        username="agenda_mobile_instructor",
+        email="agenda_mobile_instructor@example.com",
+        password="testpass",
+        first_name="Mobile",
+        last_name="Instructor",
+        phone="5551234567",
+        mobile_phone="5559876543",
+        membership_status="Full Member",
+    )
+    day = date.today() + timedelta(days=7)
+    DutyAssignment.objects.create(date=day, instructor=instructor)
+
+    client.force_login(viewer)
+    response = client.get(
+        reverse(
+            "duty_roster:duty_calendar_month",
+            kwargs={"year": day.year, "month": day.month},
+        )
+        + "?view=agenda"
+    )
+
+    assert response.status_code == 200
+    content = response.content.decode("utf-8")
+    # Mobile is shown, formatted; the landline is not shown at all.
+    assert "+1 555-987-6543" in content
+    assert "5551234567" not in content
+
+
+@pytest.mark.django_db
 def test_agenda_quick_actions_show_reservation_disabled_reason_when_feature_off(client):
     day = date.today() + timedelta(days=8)
 

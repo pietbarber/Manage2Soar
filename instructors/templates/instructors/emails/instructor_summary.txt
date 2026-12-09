@@ -1,4 +1,4 @@
-Instruction Day Summary
+{% load member_extras %}Instruction Day Summary
 {{ club_name }}
 {{ instruction_date|date:"l, F j, Y" }}
 
@@ -18,7 +18,7 @@ STUDENTS SIGNED UP
   - Checkride Progress: {{ student_info.progress.checkride_progress|floatformat:0 }}%
 {% endif %}{% if student_info.total_flights %}  - Total Flights: {{ student_info.total_flights }}
 {% endif %}{% if student_info.student.email %}  - Email: {{ student_info.student.email }}
-{% endif %}{% if student_info.student.phone %}  - Phone: {{ student_info.student.phone }}
+{% endif %}{% if student_info.student.mobile_phone or student_info.student.phone %}  - Phone: {{ student_info.student|preferred_phone|format_us_phone }}
 {% endif %}
 {% endfor %}{% else %}
 No students have signed up for instruction yet. Students may still sign up before the day of operations.

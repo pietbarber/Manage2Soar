@@ -1,4 +1,4 @@
-📝 NEW MEMBERSHIP APPLICATION
+{% load member_extras %}📝 NEW MEMBERSHIP APPLICATION
 
 {{ club_name }}
 
@@ -9,7 +9,7 @@ APPLICANT DETAILS
 
 Name:           {{ application.first_name }} {{ application.last_name }}
 Email:          {{ application.email }}
-Phone:          {{ application.phone|default:"Not provided" }}
+Phone:          {{ application|preferred_phone|format_us_phone|default:"Not provided" }}
 Location:       {{ application.city }}, {{ application.state }}
 Application ID: {{ application.application_id }}
 Submitted:      {{ submitted_at }}

@@ -1,3 +1,4 @@
+{% load member_extras %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -110,10 +111,10 @@
                                                             </td>
                                                         </tr>
                                                         {% endif %}
-                                                        {% if student_info.student.phone %}
+                                                        {% if student_info.student.mobile_phone or student_info.student.phone %}
                                                         <tr>
                                                             <td style="padding: 2px 0; color: #718096; font-size: 13px;">Phone:</td>
-                                                            <td style="padding: 2px 0; color: #2d3748; font-size: 13px;">{{ student_info.student.phone }}</td>
+                                                            <td style="padding: 2px 0; color: #2d3748; font-size: 13px;">{{ student_info.student|preferred_phone|format_us_phone }}</td>
                                                         </tr>
                                                         {% endif %}
                                                     </table>

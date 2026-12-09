@@ -444,6 +444,41 @@ class TestEmailContent:
         assert student_member.email in email.body
         assert student_member.phone in email.body
 
+    def test_email_shows_mobile_first_formatted_phone(
+        self, site_config, duty_assignment
+    ):
+        """Issue #1174: email shows the mobile, mobile-first and formatted."""
+        student = Member.objects.create(
+            username="student_mobile",
+            first_name="Maya",
+            last_name="Mobile",
+            email="student_mobile@example.com",
+            phone="5551234567",
+            mobile_phone="5559876543",
+            membership_status="Full Member",
+        )
+        slot = InstructionSlot.objects.create(
+            assignment=duty_assignment,
+            student=student,
+        )
+
+        send_student_signup_notification(slot)
+
+        assert len(mail.outbox) >= 1
+        email = mail.outbox[0]
+
+        html_content = None
+        for alternative in email.alternatives:
+            if alternative[1] == "text/html":
+                html_content = alternative[0]
+                break
+
+        assert html_content is not None
+        assert "+1 555-987-6543" in html_content
+        assert "5551234567" not in html_content
+        assert "+1 555-987-6543" in email.body
+        assert "5551234567" not in email.body
+
     def test_email_contains_instruction_date(
         self, site_config, duty_assignment, student_member
     ):
