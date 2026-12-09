@@ -657,6 +657,26 @@ class Command(BaseCommand):
 
         clear_operational_season_cache()
         with transaction.atomic():
+            # Both schedulers pool every active member, but _persist() only
+            # writes back IDs inside the synthetic namespace, so assignments
+            # to foreign members would silently vanish and later chunks would
+            # lose that workload history. Reject such databases up front,
+            # before touching configuration or generating data.
+            foreign_active = (
+                Member.objects.filter(is_active=True)
+                .exclude(username__startswith=f"{options['username_prefix']}-")
+                .count()
+            )
+            if foreign_active:
+                raise CommandError(
+                    f"{foreign_active} active member(s) exist outside the "
+                    f"'{options['username_prefix']}-' synthetic namespace. "
+                    "Evaluation schedules every active member, but only "
+                    "synthetic assignments are persisted, so foreign members' "
+                    "workload history would be lost between chunks. "
+                    "Deactivate them or run against a database without "
+                    "active members."
+                )
             config = self._configure_scheduler(options["scheduler"])
             use_ortools = config.use_ortools_scheduler
             call_command(

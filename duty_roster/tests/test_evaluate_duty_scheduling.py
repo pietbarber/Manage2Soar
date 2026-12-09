@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 
 from duty_roster.management.commands.evaluate_duty_scheduling import (
     _season_preference_metrics,
@@ -19,6 +20,7 @@ from duty_roster.management.commands.generate_duty_dataset import (
 )
 from duty_roster.models import DutyAssignment
 from members.models import Member
+from siteconfig.models import SiteConfiguration
 
 
 def test_season_preference_metrics_measure_mix_and_pairing():
@@ -123,6 +125,85 @@ def test_pipeline_reports_all_chunks_and_discards_data_by_default(monkeypatch):
     assert first_day["slots"]["towpilot"] is None
     assert DutyAssignment.objects.count() == 0
     assert not Member.objects.filter(username__startswith="dutydemo-").exists()
+
+
+@pytest.mark.django_db
+def test_pipeline_rejects_active_members_outside_synthetic_prefix():
+    # The schedulers pool every active member, but _persist() discards IDs
+    # outside the synthetic namespace, so those assignments would vanish and
+    # later chunks would lose the workload history. The command must reject
+    # such databases before configuring or generating data.
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        club_abbreviation="TST",
+        domain_name="example.com",
+    )
+    # Member.save() syncs is_active with membership status, so an explicitly
+    # active member needs an active status or it is flipped back to inactive.
+    Member.objects.create(
+        username="real-pilot",
+        first_name="Real",
+        last_name="Pilot",
+        email="real-pilot@example.invalid",
+        membership_status="Full Member",
+        is_active=True,
+    )
+
+    with pytest.raises(
+        CommandError, match="outside the 'dutydemo-' synthetic namespace"
+    ):
+        call_command(
+            "evaluate_duty_scheduling",
+            "--year",
+            "2027",
+            "--size",
+            "small",
+            "--json",
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+
+    # Rejected before any data was generated or configuration changed.
+    assert not Member.objects.filter(username__startswith="dutydemo-").exists()
+    config.refresh_from_db()
+    assert config.operations_start_period == "First weekend of May"
+    assert config.operations_end_period == "Last weekend of October"
+
+
+@pytest.mark.django_db
+def test_pipeline_allows_inactive_members_outside_synthetic_prefix(monkeypatch):
+    # Only active members enter the schedulers' pool, so an inactive foreign
+    # member must not trip the rejection. Active membership plus explicit
+    # deactivation: Member.save() keeps is_active False.
+    Member.objects.create(
+        username="former-pilot",
+        first_name="Former",
+        last_name="Pilot",
+        email="former-pilot@example.invalid",
+        membership_status="Full Member",
+        is_active=False,
+    )
+
+    def fake_generate_roster(*args, **kwargs):
+        return [{"date": kwargs["start_date"], "slots": {}, "diagnostics": {}}]
+
+    monkeypatch.setattr(
+        "duty_roster.management.commands.evaluate_duty_scheduling.generate_roster",
+        fake_generate_roster,
+    )
+    stdout = StringIO()
+    call_command(
+        "evaluate_duty_scheduling",
+        "--year",
+        "2027",
+        "--size",
+        "small",
+        "--json",
+        stdout=stdout,
+        stderr=StringIO(),
+    )
+    report = json.loads(stdout.getvalue())
+    assert len(report["chunks"]) == 5
 
 
 @pytest.mark.django_db
