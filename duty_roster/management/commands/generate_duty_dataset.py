@@ -41,11 +41,41 @@ DEFAULT_START_DATE = date(2027, 3, 1)
 DEFAULT_END_DATE = date(2027, 12, 15)
 DEFAULT_SEED = 20270301
 
-# Operational season strings matching the default date range above. The roster
-# generators drop weekend dates outside the configured season, so these must
-# line up or the dataset will be silently unschedulable.
-SEASON_START_PERIOD = "First weekend of March"
-SEASON_END_PERIOD = "2nd weekend of December"
+# Month names for deriving operational-season period strings from the
+# requested date range. Written out to stay locale-independent.
+MONTH_NAMES = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def season_periods_for_range(start_date, end_date):
+    """Operational-season period strings covering the requested range.
+
+    The roster generators drop weekend dates outside the configured season,
+    so a generated dataset would be silently unschedulable unless the season
+    covers the range. Within one calendar year the range is covered by
+    deriving first/last-weekend periods; a range spanning multiple years
+    cannot be expressed (season bounds are evaluated per year), so both
+    periods are cleared, which makes every date operational.
+    """
+    if start_date.year == end_date.year:
+        return (
+            f"First weekend of {MONTH_NAMES[start_date.month - 1]}",
+            f"Last weekend of {MONTH_NAMES[end_date.month - 1]}",
+        )
+    return "", ""
+
 
 # Pilot-role buckets. ``no_pilot_role`` is the remainder after the three
 # requested buckets are carved out (20 + 20 + 8 = 48%).
@@ -750,10 +780,11 @@ class Command(BaseCommand):
     # -- site configuration ----------------------------------------------
 
     def _restrict_season(self, start_date, end_date):
+        from duty_roster.roster_generator import clear_operational_season_cache
         from siteconfig.models import SiteConfiguration
 
         if not self._restrict:
-            return False
+            return None
 
         config = SiteConfiguration.objects.filter(pk=1).first()
         if config is None:
@@ -765,18 +796,28 @@ class Command(BaseCommand):
                     "Roster generation will use whatever season is configured."
                 )
             )
-            return False
+            return None
 
+        start_period, end_period = season_periods_for_range(start_date, end_date)
         changed = False
-        if config.operations_start_period != SEASON_START_PERIOD:
-            config.operations_start_period = SEASON_START_PERIOD
+        if config.operations_start_period != start_period:
+            config.operations_start_period = start_period
             changed = True
-        if config.operations_end_period != SEASON_END_PERIOD:
-            config.operations_end_period = SEASON_END_PERIOD
+        if config.operations_end_period != end_period:
+            config.operations_end_period = end_period
             changed = True
         if changed:
             config.save()
-        return changed
+            # Season bounds are cached per year; drop stale entries so
+            # in-process callers (call_command) see the new season.
+            clear_operational_season_cache()
+            if start_period or end_period:
+                return f"Operational season set to '{start_period}' .. '{end_period}'"
+            return (
+                "Operational season cleared: the requested range spans "
+                "multiple calendar years, so every date is operational"
+            )
+        return None
 
     # -- entry point ------------------------------------------------------
 
@@ -858,7 +899,7 @@ class Command(BaseCommand):
         if options["flush"]:
             self._flush(prefix)
         self._persist(members, prefs, edges, blackout_rows)
-        summary["season_changed"] = self._restrict_season(start_date, end_date)
+        summary["season_message"] = self._restrict_season(start_date, end_date)
         self._report(summary)
 
     def _persist(self, members, prefs, edges, blackout_rows):
@@ -947,10 +988,7 @@ class Command(BaseCommand):
         self.stdout.write(
             f"    {'MemberBlackout rows':<22} {summary['blackout_rows']:>3}"
         )
-        if summary.get("season_changed"):
+        if summary.get("season_message"):
             self.stdout.write("")
-            self.stdout.write(
-                f"  Operational season set to '{SEASON_START_PERIOD}' .. "
-                f"'{SEASON_END_PERIOD}'"
-            )
+            self.stdout.write(f"  {summary['season_message']}")
         self.stdout.write("")
