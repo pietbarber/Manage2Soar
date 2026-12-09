@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% load static %}
 {% load widget_tweaks %}
+{% load member_extras %}
 
 {% block title %}Application Review - {{ application.first_name }} {{ application.last_name }}{% endblock %}
 
@@ -64,11 +65,11 @@
                             <a href="mailto:{{ application.email }}">{{ application.email }}</a>
                         </div>
                     </div>
-                    {% if application.phone %}
+                    {% if application.mobile_phone or application.phone %}
                     <div class="info-row">
                         <div class="info-label">Phone:</div>
                         <div class="info-value">
-                            <a href="tel:{{ application.phone }}">{{ application.phone }}</a>
+                            <a href="tel:{{ application|preferred_phone }}">{{ application|preferred_phone|format_us_phone }}</a>
                         </div>
                     </div>
                     {% endif %}
@@ -267,8 +268,8 @@
                         <a href="mailto:{{ application.email }}" class="btn btn-outline-primary">
                             <i class="fas fa-envelope"></i> Send Email
                         </a>
-                        {% if application.phone %}
-                        <a href="tel:{{ application.phone }}" class="btn btn-outline-primary">
+                        {% if application.mobile_phone or application.phone %}
+                        <a href="tel:{{ application|preferred_phone }}" class="btn btn-outline-primary">
                             <i class="fas fa-phone"></i> Call Applicant
                         </a>
                         {% endif %}

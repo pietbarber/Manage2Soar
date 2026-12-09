@@ -45,10 +45,46 @@ def full_display_name(member):
 @register.filter
 def format_us_phone(value):
     """Format a 10-digit US phone number into +1-AAA-BBB-CCCC"""
-    digits = re.sub(r"\D", "", str(value))
+    digits = phone_digits(value)
     if len(digits) == 10:
         return f"+1 {digits[0:3]}-{digits[3:6]}-{digits[6:]}"
     return value  # Fallback: return original
+
+
+@register.filter
+def phone_digits(value):
+    """Strip everything but digits from a phone value, for comparisons."""
+    return re.sub(r"\D", "", str(value or ""))
+
+
+@register.filter
+def phones_equivalent(phone_a, phone_b):
+    """True when two phone values are the same number (directory dedup).
+
+    Compares digit-only forms, but only for values that contain no letters:
+    vanity formats such as ``800-FLOWERS`` and ``800-GOFEDEX`` share the
+    digit prefix ``800`` yet are distinct numbers, so a value containing any
+    letter is never treated as equivalent to another number.
+    """
+    if not phone_a or not phone_b:
+        return False
+    str_a = str(phone_a)
+    str_b = str(phone_b)
+    if any(char.isalpha() for char in str_a) or any(char.isalpha() for char in str_b):
+        return False
+    digits_a = phone_digits(str_a)
+    return bool(digits_a) and digits_a == phone_digits(str_b)
+
+
+@register.filter
+def preferred_phone(obj):
+    """Return the phone number to display when only one may be shown.
+
+    Mobile is the club's preferred contact number (issue #1174); fall back
+    to the home/landline number. Works on any object exposing the same
+    attribute names (Member, MembershipApplication, ...).
+    """
+    return getattr(obj, "mobile_phone", None) or getattr(obj, "phone", None) or ""
 
 
 @register.filter

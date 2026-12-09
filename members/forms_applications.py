@@ -274,7 +274,7 @@ class MembershipApplicationForm(forms.ModelForm):
             "last_name": "Last Name",
             "name_suffix": "Suffix",
             "email": "Email Address",
-            "phone": "Primary Phone",
+            "phone": "Phone",
             "mobile_phone": "Mobile Phone",
             "address_line1": "Street Address",
             "address_line2": "Address Line 2",
@@ -309,6 +309,12 @@ class MembershipApplicationForm(forms.ModelForm):
             "agrees_to_safety_rules": "I agree to follow all club safety procedures",
             "agrees_to_financial_obligations": "I agree to meet all financial obligations as a club member",
             "additional_comments": "Additional Comments",
+        }
+
+        # Issue #1174: explain the contact-number precedence to applicants.
+        help_texts = {
+            "mobile_phone": "Preferred number for contact when provided.",
+            "phone": "Fallback number used when no mobile phone is provided.",
         }
 
     def __init__(self, *args, **kwargs):

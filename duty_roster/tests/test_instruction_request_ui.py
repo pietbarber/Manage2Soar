@@ -41,6 +41,47 @@ def _make_assignment(primary, surge=None, date_offset=30):
 
 
 @pytest.mark.django_db
+def test_assigned_instructor_sees_mobile_first_formatted_phone(
+    client, django_user_model
+):
+    """Issue #1174: assigned instructors see the student's mobile, formatted."""
+    _ensure_full_member_status()
+    primary = _make_member(django_user_model, "phone_inst", instructor=True)
+    student = _make_member(
+        django_user_model,
+        "phone_student",
+        phone="5551234567",
+        mobile_phone="5559876543",
+    )
+    # One slot per student per assignment, so use two duty days: one slot
+    # awaiting a response (pending section) and one accepted.
+    pending_assignment = _make_assignment(primary, date_offset=41)
+    accepted_assignment = _make_assignment(primary, date_offset=42)
+
+    InstructionSlot.objects.create(
+        assignment=pending_assignment,
+        student=student,
+        instructor=primary,
+    )
+    InstructionSlot.objects.create(
+        assignment=accepted_assignment,
+        student=student,
+        instructor=primary,
+        status="confirmed",
+        instructor_response="accepted",
+    )
+
+    client.force_login(primary)
+    response = client.get(reverse("duty_roster:instructor_requests") + "?days=all")
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    # Both the pending and accepted sections show formatted mobile, not landline.
+    assert content.count("+1 555-987-6543") == 2
+    assert "5551234567" not in content
+
+
+@pytest.mark.django_db
 def test_instructor_requests_shows_profile_link_long_note_and_revert_action(
     client, django_user_model
 ):

@@ -204,8 +204,9 @@
 
                     <div class="form-row">
                         <div class="form-group">
-                            <label for="{{ form.phone.id_for_label }}" class="form-label required-field">Primary Phone</label>
+                            <label for="{{ form.phone.id_for_label }}" class="form-label required-field">Phone</label>
                             {{ form.phone|add_class:"form-control" }}
+                            <small class="form-text text-muted">Fallback number used when no mobile phone is provided.</small>
                             {% if form.phone.errors %}
                                 <div class="invalid-feedback d-block">{{ form.phone.errors.0 }}</div>
                             {% endif %}
@@ -213,6 +214,7 @@
                         <div class="form-group">
                             <label for="{{ form.mobile_phone.id_for_label }}" class="form-label">Mobile Phone</label>
                             {{ form.mobile_phone|add_class:"form-control" }}
+                            <small class="form-text text-muted">Preferred number for contact when provided.</small>
                             {% if form.mobile_phone.errors %}
                                 <div class="invalid-feedback d-block">{{ form.mobile_phone.errors.0 }}</div>
                             {% endif %}

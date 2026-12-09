@@ -257,6 +257,68 @@ def test_directory_omits_hidden_email_from_content_and_data_attribute():
 
 
 @pytest.mark.django_db
+def test_directory_dedupes_equivalent_phone_formats():
+    """Issue #1174: phone/mobile with the same digits render as a single row."""
+    MembershipStatus.objects.create(name="Privacy Active", is_active=True, sort_order=1)
+    clear_active_membership_statuses_cache()
+    viewer = Member.objects.create_user(
+        username="dedup_viewer", membership_status="Privacy Active"
+    )
+    Member.objects.create_user(
+        username="dedup_subject",
+        email="dedup@example.com",
+        phone="5551234567",
+        mobile_phone="555-123-4567",
+        membership_status="Privacy Active",
+    )
+    client = Client()
+    client.force_login(viewer)
+
+    response = client.get(reverse("members:member_list"))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    # One row, one formatted number — the equivalent-format mobile must not
+    # render as a second row.
+    assert content.count("+1 555-123-4567") == 1
+    assert content.count("tel:") >= 1
+    assert "tel:555-123-4567" not in content
+
+
+@pytest.mark.django_db
+def test_directory_keeps_distinct_vanity_phone_numbers():
+    """Issue #1174 review: vanity numbers sharing digit prefixes are distinct.
+
+    ``800-FLOWERS`` and ``800-GOFEDEX`` both reduce to ``800`` under
+    digit-only comparison; they must render as two rows, not one.
+    """
+    MembershipStatus.objects.create(name="Privacy Active", is_active=True, sort_order=1)
+    clear_active_membership_statuses_cache()
+    viewer = Member.objects.create_user(
+        username="vanity_viewer", membership_status="Privacy Active"
+    )
+    Member.objects.create_user(
+        username="vanity_subject",
+        email="vanity@example.com",
+        phone="800-FLOWERS",
+        mobile_phone="800-GOFEDEX",
+        membership_status="Privacy Active",
+    )
+    client = Client()
+    client.force_login(viewer)
+
+    response = client.get(reverse("members:member_list"))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    # Both distinct vanity numbers render as separate rows (link + display).
+    assert content.count("tel:800-FLOWERS") == 1
+    assert content.count("tel:800-GOFEDEX") == 1
+    assert ">800-FLOWERS</a>" in content
+    assert ">800-GOFEDEX</a>" in content
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "viewer_privilege",
     [

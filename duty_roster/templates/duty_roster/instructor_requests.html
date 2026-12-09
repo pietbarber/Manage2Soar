@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% load static %}
 {% load siteconfig_tags %}
+{% load member_extras %}
 
 {% block title %}Instructor - Student Requests{% endblock %}
 
@@ -87,8 +88,8 @@
                             </span>
                           {% endif %}
                           {% if slot.is_assigned_to_request_user %}
-                          {% if slot.student.phone %}
-                            <br><small class="text-muted"><i class="fas fa-phone me-1"></i>{{ slot.student.phone }}</small>
+                          {% if slot.student.mobile_phone or slot.student.phone %}
+                            <br><small class="text-muted"><i class="fas fa-phone me-1"></i>{{ slot.student|preferred_phone|format_us_phone }}</small>
                           {% endif %}
                           {% if slot.student.email %}
                             <br><small class="text-muted"><i class="fas fa-envelope me-1"></i>{{ slot.student.email }}</small>
@@ -211,8 +212,8 @@
                         </span>
                       {% endif %}
                       {% if slot.is_assigned_to_request_user %}
-                      {% if slot.student.phone %}
-                        <br><small class="text-muted"><i class="fas fa-phone me-1"></i>{{ slot.student.phone }}</small>
+                      {% if slot.student.mobile_phone or slot.student.phone %}
+                        <br><small class="text-muted"><i class="fas fa-phone me-1"></i>{{ slot.student|preferred_phone|format_us_phone }}</small>
                       {% endif %}
                       {% endif %}
                     </div>

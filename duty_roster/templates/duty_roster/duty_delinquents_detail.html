@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% load static %}
 {% load humanize %}
+{% load member_extras %}
 
 {% block title %}Duty Delinquents Detail Report{% endblock %}
 
@@ -78,8 +79,8 @@
                                     </h4>
                                     <div class="member-contact">
                                         <i class="fas fa-envelope"></i> {{ delinquent.member.email }}
-                                        {% if delinquent.member.phone %}
-                                            | <i class="fas fa-phone"></i> {{ delinquent.member.phone }}
+                                        {% if delinquent.member.mobile_phone or delinquent.member.phone %}
+                                            | <i class="fas fa-phone"></i> {{ delinquent.member|preferred_phone|format_us_phone }}
                                         {% endif %}
                                     </div>
                                 </div>

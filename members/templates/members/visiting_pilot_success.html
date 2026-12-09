@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load member_extras %}
 
 {% block title %}{% if returning %}Welcome Back{% else %}Registration Complete{% endif %} - {{ config.club_name }}{% endblock %}
 
@@ -62,7 +63,7 @@
                             <strong>Your Details:</strong><br>
                             {{ member.first_name }} {{ member.last_name }}<br>
                             {{ member.email }}<br>
-                            {% if member.phone %}{{ member.phone }}<br>{% endif %}
+                            {% if member.mobile_phone or member.phone %}{{ member|preferred_phone|format_us_phone }}<br>{% endif %}
                             {% if member.SSA_member_number %}SSA #{{ member.SSA_member_number }}<br>{% endif %}
                             {% if member.glider_rating %}{{ member.glider_rating }}<br>{% endif %}
                             {% if member.home_club %}{{ member.home_club }}{% if glider %}<br>{% endif %}{% endif %}

@@ -146,7 +146,7 @@ def generate_vcard(
             )
         if visibility["phone"] and member.mobile_phone:
             vcard_lines.append(
-                f"TEL;TYPE=cell,voice:{_escape_vcard_text(member.mobile_phone)}"
+                f"TEL;TYPE=pref,cell,voice:{_escape_vcard_text(member.mobile_phone)}"
             )
         if visibility["phone"] and member.phone:
             vcard_lines.append(

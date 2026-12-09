@@ -1,4 +1,4 @@
-New Instruction Request
+{% load member_extras %}New Instruction Request
 {{ club_name }}
 
 Hello {{ instructor.first_name }},
@@ -9,7 +9,7 @@ STUDENT DETAILS
 ---------------
 Name: {{ student.full_display_name }}
 {% if student.email %}Email: {{ student.email }}
-{% endif %}{% if student.phone %}Phone: {{ student.phone }}
+{% endif %}{% if student.mobile_phone or student.phone %}Phone: {{ student|preferred_phone|format_us_phone }}
 {% endif %}
 {% if instruction_types_display or student_notes %}
 REQUEST DETAILS
