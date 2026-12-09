@@ -624,6 +624,11 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         "phone": "Fallback when no mobile number is on file.",
     }
 
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        kwargs.setdefault("labels", self.labels)
+        kwargs.setdefault("help_texts", self.help_texts)
+        return super().get_form(request, obj, change=change, **kwargs)
+
     @admin.action(description="Export selected members to CSV")
     def export_members_csv(self, request, queryset):
         fields = list(MEMBER_CSV_FIELDS)
