@@ -629,10 +629,20 @@ class Command(BaseCommand):
 
     @staticmethod
     def _month_days(by_month, month):
-        """All in-range days for a month, grouped by their Saturday anchor."""
+        """All in-range days for a month, grouped by their Saturday anchor.
+
+        A month may hold only the Sunday side of a weekend when the range
+        starts mid-weekend (e.g. 2026-03-01, a Sunday whose Saturday falls
+        in February), so anchors are derived from Sundays too. Anchors
+        outside the requested range are harmless: _build_blackouts drops
+        days outside the range.
+        """
         entries = by_month.get(month, [])
-        weekends = sorted({day for day in entries if day.weekday() == 5})
-        return entries, weekends
+        weekends = {day for day in entries if day.weekday() == 5}
+        weekends.update(
+            day - timedelta(days=1) for day in entries if day.weekday() == 6
+        )
+        return entries, sorted(weekends)
 
     def _roll_light_blackouts(self, groups, months, rng):
         """~1-2 blocked dates per month, sometimes long weekend runs."""
