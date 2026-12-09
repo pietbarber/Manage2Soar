@@ -67,26 +67,15 @@
       - postfix-pcre
       - libsasl2-modules
       - sasl2-bin
+      - acl
     state: present
   environment:
     DEBIAN_FRONTEND: noninteractive
 
-- name: Create dedicated mailing-list filter account
-  ansible.builtin.user:
-    name: "{{ postfix_filter_user }}"
+- name: Create dedicated mailing-list filter group
+  ansible.builtin.group:
+    name: "{{ postfix_filter_group }}"
     system: true
-    create_home: false
-    shell: /usr/sbin/nologin
-    group: postfix
-    groups: postfix
-    append: true
-
-- name: Detect the existing legacy sender whitelist without modifying it
-  ansible.builtin.stat:
-    path: "{{ postfix_config_dir }}/sender_whitelist.db"
-    get_checksum: false
-    get_mime: false
-  register: postfix_legacy_whitelist
 
 - name: Create shared routing map publication lock
   ansible.builtin.file:
@@ -101,10 +90,69 @@
 - name: Restore routing map lock on boot
   ansible.builtin.copy:
     dest: /etc/tmpfiles.d/m2s-mail-map.conf
-    content: "f /run/lock/m2s-mail-map.lock 0660 root postfix -\n"
+    content: |
+      f /run/lock/m2s-mail-map.lock 0660 root postfix -
+      a+ /run/lock/m2s-mail-map.lock - - - - g:{{ postfix_filter_group }}:r--
     owner: root
     group: root
     mode: "0644"
+
+- name: Apply routing map lock ACL immediately
+  ansible.builtin.command:
+    cmd: systemd-tmpfiles --create /etc/tmpfiles.d/m2s-mail-map.conf
+  changed_when: false
+
+- name: Detect existing virtual map before changing filter account group
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/virtual"
+    get_checksum: false
+    get_mime: false
+  register: postfix_virtual_map
+
+- name: Grant filter read access to existing virtual map before account update
+  ansible.builtin.command:
+    argv:
+      - setfacl
+      - -m
+      - "g:{{ postfix_filter_group }}:r"
+      - "{{ postfix_config_dir }}/virtual"
+  when: postfix_virtual_map.stat.exists
+  changed_when: false
+
+- name: Check whether the mailing-list filter account already exists
+  ansible.builtin.command:
+    argv:
+      - getent
+      - passwd
+      - "{{ postfix_filter_user }}"
+  register: postfix_filter_user_lookup
+  check_mode: false
+  changed_when: false
+  failed_when: postfix_filter_user_lookup.rc not in [0, 2]
+
+- name: Create dedicated mailing-list filter account
+  ansible.builtin.user:
+    name: "{{ postfix_filter_user }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    group: >-
+      {{ omit if
+         ((postfix_filter_group_defer_migration | bool) and (postfix_filter_user_lookup.rc == 0))
+         else postfix_filter_group }}
+    groups: >-
+      {{ omit if
+         ((postfix_filter_group_defer_migration | bool) and (postfix_filter_user_lookup.rc == 0))
+         else '' }}
+    append: false
+  notify: Restart Postfix
+
+- name: Detect the existing legacy sender whitelist without modifying it
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/sender_whitelist.db"
+    get_checksum: false
+    get_mime: false
+  register: postfix_legacy_whitelist
 
 - name: Create Postfix main.cf
   ansible.builtin.template:
@@ -160,6 +208,16 @@
     mode: "0640"
     force: false # Don't overwrite if exists
   notify: Postmap virtual aliases
+
+- name: Grant filter read access to newly created virtual map
+  ansible.builtin.command:
+    argv:
+      - setfacl
+      - -m
+      - "g:{{ postfix_filter_group }}:r"
+      - "{{ postfix_config_dir }}/virtual"
+  when: not postfix_virtual_map.stat.exists
+  changed_when: false
 
 - name: Create per-tenant sender whitelist directory
   ansible.builtin.file:

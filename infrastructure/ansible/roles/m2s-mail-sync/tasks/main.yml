@@ -17,18 +17,32 @@
       - (item.prefix | default('')) == (item.prefix | default('') | lower)
       - (item.prefix | default('')) is match('^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$')
       - _tenant_domains | reject('match', '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$') | list | length == 0
-      - _api_url is match('^https://[^\\s]+$') or _api_url is match('^http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?(?:/|$)')
-    fail_msg: "Each mail tenant requires DNS-safe domains and an HTTPS API URL (local HTTP is allowed only for development)."
+    fail_msg: "Each mail tenant requires DNS-safe domains."
   vars:
     _explicit_domains: "{{ [item.domains] if (item.domains is defined and item.domains is string) else (item.domains | default([])) }}"
     _tenant_domains: >-
       {{ _explicit_domains if
          ((item.use_explicit_domains_only | default(false) | bool) and (_explicit_domains | length > 0))
          else ([(item.prefix | default('')) ~ '.' ~ (mail_domain | default(m2s_domain | default(''), true))] + _explicit_domains) }}
+  loop: "{{ club_domains | default([]) }}"
+  loop_control:
+    label: "{{ item.prefix | default('missing-prefix') }}"
+  tags: [always]
+
+# The API URL is only called when mail sync is enabled. Send-only hosts
+# (mail enabled, inbound disabled) derive an external HTTP URL from
+# m2s_site_url, so their unused value must not fail deployment.
+- name: Validate mail-sync API URL when sync is enabled
+  ansible.builtin.assert:
+    that:
+      - _api_url is match('^https://[^\\s]+$') or _api_url is match('^http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?(?:/|$)')
+    fail_msg: "Each mail tenant requires an HTTPS API URL (local HTTP is allowed only for development) when mail sync is enabled."
+  vars:
     _api_url: "{{ item.api_url | default(m2s_site_url | default('https://' ~ (m2s_domain | default(''))) ~ '/api/email-lists/') }}"
   loop: "{{ club_domains | default([]) }}"
   loop_control:
     label: "{{ item.prefix | default('missing-prefix') }}"
+  when: m2s_mail_sync_enabled | bool
   tags: [always]
 
 - name: Reset mail-sync tenant domains for uniqueness validation
@@ -65,7 +79,7 @@
 - name: Resolve locally served mail domains
   ansible.builtin.set_fact:
     m2s_mail_sync_local_domains: "{{ [mail_hostname | default(m2s_domain | default(''), true), 'localhost', 'localhost.' ~ (mail_domain | default(m2s_domain | default('')))] | reject('equalto', '') | list }}"
-  when: admin_email is defined or (mail_server_receive_enabled | default(true) | bool)
+  when: admin_email is defined or (m2s_mail_sync_receive_enabled | bool)
   tags: [always]
 
 - name: Add tenant mail domains to the local-domain safety set
@@ -96,7 +110,7 @@
       served by this Postfix instance.
   vars:
     admin_email_domain: "{{ (admin_email | default('')).rsplit('@', 1)[-1] | lower | regex_replace('\\.$', '') }}"
-  when: mail_server_receive_enabled | default(true) | bool
+  when: m2s_mail_sync_receive_enabled | bool
   tags: [always]
 
 - name: Install Python dependencies for sync script
@@ -105,9 +119,40 @@
       - python3
       - python3-requests
       - python3-yaml
+      - acl
     state: present
     update_cache: true
     cache_valid_time: 3600
+
+- name: Ensure filter ACL group exists for sync-only deployments
+  ansible.builtin.group:
+    name: "{{ postfix_filter_group }}"
+    system: true
+
+- name: Create shared routing map publication lock for sync-only deployments
+  ansible.builtin.file:
+    path: /run/lock/m2s-mail-map.lock
+    state: touch
+    owner: root
+    group: postfix
+    mode: "0660"
+    modification_time: preserve
+    access_time: preserve
+
+- name: Restore routing map lock ACL on boot for sync-only deployments
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/m2s-mail-map.conf
+    content: |
+      f /run/lock/m2s-mail-map.lock 0660 root postfix -
+      a+ /run/lock/m2s-mail-map.lock - - - - g:{{ postfix_filter_group }}:r--
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply routing map lock ACL for sync-only deployments
+  ansible.builtin.command:
+    cmd: systemd-tmpfiles --create /etc/tmpfiles.d/m2s-mail-map.conf
+  changed_when: false
 
 - name: Create sync script directory
   ansible.builtin.file:
@@ -117,32 +162,278 @@
     group: root
     mode: "0755"
 
-- name: Load compatible Postfix rules before cron can publish converted maps
-  ansible.builtin.meta: flush_handlers
-  when: postfix_legacy_whitelist is defined
-
-- name: Install sync script
+- name: Install migration-aware alias sync launcher
   ansible.builtin.template:
-    src: sync-aliases.py.j2
-    dest: "{{ m2s_sync_dir }}/sync-aliases.py"
+    src: sync-aliases-launcher.sh.j2
+    dest: "{{ m2s_sync_dir }}/sync-aliases-launcher.sh"
     owner: root
     group: root
     mode: "0755"
 
-- name: Install sync configuration
-  ansible.builtin.template:
-    src: sync-config.yml.j2
-    dest: "{{ m2s_sync_dir }}/config.yml"
-    owner: root
-    group: root
-    mode: "0600"  # Contains API key
-
-- name: Create cron job for alias sync
+- name: Schedule alias sync through its migration-aware launcher
   ansible.builtin.cron:
     name: "Sync M2S email aliases"
     minute: "*"
-    job: "/usr/bin/flock -n /run/lock/m2s-mail-sync.lock {{ m2s_sync_dir }}/sync-aliases.py >> /var/log/m2s-sync.log 2>&1"
+    job: "{{ m2s_sync_dir }}/sync-aliases-launcher.sh"
     user: root
+
+- name: Migrate the alias publisher and filter account safely
+  when: not ansible_check_mode
+  block:
+    - name: Generate alias publisher migration lease token
+      ansible.builtin.command:
+        cmd: /bin/cat /proc/sys/kernel/random/uuid
+      register: m2s_mail_sync_migration_token
+      check_mode: false
+      changed_when: false
+
+    - name: Acquire alias publisher migration lease
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            lease="$3"
+            now=$(date +%s)
+            if [ -e "$gate" ]; then
+                current=$(cat "$gate" 2>/dev/null || true)
+                mtime=$(stat -c %Y "$gate" 2>/dev/null || echo 0)
+                age=$((now - mtime))
+                if [ "$current" = "$token" ]; then
+                    touch "$gate"
+                    exit 0
+                fi
+                if [ "$age" -le "$lease" ]; then
+                    exit 75
+                fi
+            fi
+            temporary="${gate}.tmp.$$"
+            printf '%s\n' "$token" > "$temporary"
+            chmod 0644 "$temporary"
+            mv -f "$temporary" "$gate"
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+          - "{{ m2s_sync_migration_lease_seconds }}"
+      register: m2s_mail_sync_migration_lease
+      changed_when: true
+      failed_when: m2s_mail_sync_migration_lease.rc != 0
+
+    - name: Drain any cron alias publisher before replacing the sync script
+      ansible.builtin.command:
+        cmd: /usr/bin/flock --wait 300 /run/lock/m2s-mail-sync.lock true
+      changed_when: false
+
+    - name: Wait for manual alias sync publishers to finish before replacement
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -f
+          - '(^|[[:space:]])([^[:space:]]*/)?sync-aliases\.py([[:space:]]|$)'
+      register: m2s_manual_sync_processes
+      changed_when: false
+      failed_when: m2s_manual_sync_processes.rc not in [0, 1]
+      until: m2s_manual_sync_processes.rc == 1
+      retries: 300
+      delay: 1
+
+    - name: Stage the updated sync publisher
+      ansible.builtin.template:
+        src: sync-aliases.py.j2
+        dest: "{{ m2s_sync_dir }}/sync-aliases.py.next"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Detect virtual map before sync-only migration
+      ansible.builtin.stat:
+        path: "{{ postfix_config_dir | default('/etc/postfix') }}/virtual"
+        get_checksum: false
+        get_mime: false
+      register: postfix_virtual_map_for_migration
+
+    - name: Grant filter read access to an existing virtual map before migration
+      ansible.builtin.command:
+        argv:
+          - setfacl
+          - -m
+          - "g:{{ postfix_filter_group }}:r"
+          - "{{ postfix_config_dir | default('/etc/postfix') }}/virtual"
+      when: postfix_virtual_map_for_migration.stat.exists
+      changed_when: false
+
+    - name: Refresh alias publisher migration lease before Postfix compatibility reload
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            [ "$(cat "$gate" 2>/dev/null)" = "$token" ] || exit 76
+            touch "$gate"
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+      changed_when: true
+
+    - name: Load compatible Postfix rules before activating the new publisher
+      ansible.builtin.meta: flush_handlers
+      when: postfix_legacy_whitelist is defined
+
+    - name: Activate the publisher after compatible Postfix rules load
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -f
+          - "{{ m2s_sync_dir }}/sync-aliases.py.next"
+          - "{{ m2s_sync_dir }}/sync-aliases.py"
+      changed_when: true
+
+    - name: Refresh alias publisher migration lease after activation
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            [ "$(cat "$gate" 2>/dev/null)" = "$token" ] || exit 76
+            touch "$gate"
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+      changed_when: true
+
+    - name: Wait for any legacy publisher that raced with activation
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -f
+          - '(^|[[:space:]])([^[:space:]]*/)?sync-aliases\.py([[:space:]]|$)'
+      register: m2s_legacy_sync_processes
+      changed_when: false
+      failed_when: m2s_legacy_sync_processes.rc not in [0, 1]
+      until: m2s_legacy_sync_processes.rc == 1
+      retries: 300
+      delay: 1
+
+    - name: Restore filter access to the virtual map after draining legacy publishers
+      ansible.builtin.command:
+        argv:
+          - setfacl
+          - -m
+          - "g:{{ postfix_filter_group }}:r"
+          - "{{ postfix_config_dir | default('/etc/postfix') }}/virtual"
+      when: postfix_virtual_map_for_migration.stat.exists
+      changed_when: false
+
+    - name: Install sync configuration
+      ansible.builtin.template:
+        src: sync-config.yml.j2
+        dest: "{{ m2s_sync_dir }}/config.yml"
+        owner: root
+        group: root
+        mode: "0600"  # Contains API key
+
+    - name: Refresh alias publisher migration lease before changing the filter account
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            [ "$(cat "$gate" 2>/dev/null)" = "$token" ] || exit 76
+            touch "$gate"
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+      changed_when: true
+
+    - name: Migrate filter account to its dedicated primary group
+      ansible.builtin.user:
+        name: "{{ postfix_filter_user }}"
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+        group: "{{ postfix_filter_group }}"
+        groups: ""
+        append: false
+      notify: Restart Postfix
+
+    - name: Refresh alias publisher migration lease before restarting Postfix
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            [ "$(cat "$gate" 2>/dev/null)" = "$token" ] || exit 76
+            touch "$gate"
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+      changed_when: true
+
+    - name: Load compatible Postfix rules after filter access is ready
+      ansible.builtin.meta: flush_handlers
+
+    - name: Resume alias publishing after filter-account migration
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            if [ "$(cat "$gate" 2>/dev/null)" = "$token" ]; then
+                rm -f "$gate"
+            fi
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout }}"
+      changed_when: false
+
+  rescue:
+    - name: Resume alias publishing after failed migration attempt
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/flock
+          - /run/lock/m2s-mail-sync-migration-state.lock
+          - /bin/sh
+          - -c
+          - |
+            gate="$1"
+            token="$2"
+            if [ "$(cat "$gate" 2>/dev/null)" = "$token" ]; then
+                rm -f "$gate"
+            fi
+          - sh
+          - /run/lock/m2s-mail-sync.migrating
+          - "{{ m2s_mail_sync_migration_token.stdout | default('') }}"
+      changed_when: false
+      failed_when: false
+      when: m2s_mail_sync_migration_token is defined
+
+    - name: Stop after resuming scheduled alias sync
+      ansible.builtin.fail:
+        msg: "Alias publisher migration failed; scheduled sync remains installed and was resumed."
 
 - name: Create log rotation for sync logs
   ansible.builtin.copy:
@@ -160,14 +451,15 @@
 
 - name: Run initial sync
   ansible.builtin.command:
-    cmd: "/usr/bin/flock --wait 300 /run/lock/m2s-mail-sync.lock {{ m2s_sync_dir }}/sync-aliases.py"
+    cmd: "{{ m2s_sync_dir }}/sync-aliases.py"
   register: m2s_initial_sync
   changed_when: false
   failed_when: false
+  when: m2s_mail_sync_enabled | bool
 
 - name: Defer initial sync after a transient failure
   ansible.builtin.debug:
     msg: >-
       Initial mail sync was deferred (exit code {{ m2s_initial_sync.rc }}).
       Existing maps were preserved; the cron job will retry on its next run.
-  when: m2s_initial_sync.rc != 0
+  when: ((m2s_initial_sync | default({})).rc | default(0)) != 0

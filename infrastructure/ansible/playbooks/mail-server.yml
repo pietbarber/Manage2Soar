@@ -59,6 +59,8 @@
 
     - role: postfix
       tags: [postfix, mail]
+      vars:
+        postfix_filter_group_defer_migration: true
 
     - role: opendkim
       tags: [opendkim, dkim, mail, postfix]

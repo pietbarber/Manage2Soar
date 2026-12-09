@@ -1,0 +1,23 @@
+#!/bin/sh
+
+gate_file=/run/lock/m2s-mail-sync.migrating
+state_lock_file=/run/lock/m2s-mail-sync-migration-state.lock
+lease_seconds={{ m2s_sync_migration_lease_seconds }}
+
+exec 9>"$state_lock_file"
+/usr/bin/flock -x 9
+if [ -e "$gate_file" ]; then
+    now=$(date +%s)
+    gate_mtime=$(stat -c %Y "$gate_file" 2>/dev/null) || exit 0
+    age=$((now - gate_mtime))
+    if [ "$age" -le "$lease_seconds" ]; then
+        exit 0
+    fi
+    rm -f "$gate_file"
+fi
+
+exec 8>/run/lock/m2s-mail-sync.lock
+/usr/bin/flock -n 8 || exit 0
+/usr/bin/flock -u 9
+exec >> /var/log/m2s-sync.log 2>&1
+exec "{{ m2s_sync_dir }}/sync-aliases.py"

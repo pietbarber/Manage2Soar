@@ -95,6 +95,7 @@
       tags: [mail, postfix]
       vars:
         postfix_rspamd_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
+        postfix_filter_group_defer_migration: true
         smtp_auth_users:
           - username: "{{ m2s_email_username | default('m2s-app') }}"
             password: "{{ vault_email_host_password }}"
@@ -111,9 +112,11 @@
     - role: m2s-mail-sync
       tags: [mail, sync, postfix]
       vars:
+        m2s_mail_sync_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
+        m2s_mail_sync_receive_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
         dev_mode_enabled: "{{ email_dev_mode | default(false) }}"
         dev_mode_redirect_to: "{{ email_dev_mode_redirect_to | default('') }}"
-      when: (mail_server_enabled | default(false) | bool) and (mail_server_receive_enabled | default(false) | bool)
+      when: mail_server_enabled | default(false) | bool
 
   post_tasks:
     - name: Display DKIM DNS records (if mail enabled)
