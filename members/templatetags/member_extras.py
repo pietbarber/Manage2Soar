@@ -58,6 +58,25 @@ def phone_digits(value):
 
 
 @register.filter
+def phones_equivalent(phone_a, phone_b):
+    """True when two phone values are the same number (directory dedup).
+
+    Compares digit-only forms, but only for values that contain no letters:
+    vanity formats such as ``800-FLOWERS`` and ``800-GOFEDEX`` share the
+    digit prefix ``800`` yet are distinct numbers, so a value containing any
+    letter is never treated as equivalent to another number.
+    """
+    if not phone_a or not phone_b:
+        return False
+    str_a = str(phone_a)
+    str_b = str(phone_b)
+    if any(char.isalpha() for char in str_a) or any(char.isalpha() for char in str_b):
+        return False
+    digits_a = phone_digits(str_a)
+    return bool(digits_a) and digits_a == phone_digits(str_b)
+
+
+@register.filter
 def preferred_phone(obj):
     """Return the phone number to display when only one may be shown.
 

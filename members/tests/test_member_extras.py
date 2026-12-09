@@ -177,6 +177,29 @@ class TestPhoneDigits:
         assert member_extras.phone_digits(None) == ""
 
 
+class TestPhonesEquivalent:
+    def test_same_digits_different_punctuation_are_equivalent(self):
+        assert member_extras.phones_equivalent("5551234567", "555-123-4567")
+
+    def test_distinct_digits_are_not_equivalent(self):
+        assert not member_extras.phones_equivalent("5551234567", "5559876543")
+
+    def test_vanity_numbers_are_never_equivalent(self):
+        """Issue #1174 review: 800-FLOWERS and 800-GOFEDEX share digits "800"."""
+        assert not member_extras.phones_equivalent("800-FLOWERS", "800-GOFEDEX")
+
+    def test_vanity_number_not_equivalent_even_when_digits_match(self):
+        """A lettered value must never dedup, even if its digits are equal."""
+        assert not member_extras.phones_equivalent("5551234567", "555CALLME")
+
+    def test_missing_values_are_not_equivalent(self):
+        assert not member_extras.phones_equivalent("", "5551234567")
+        assert not member_extras.phones_equivalent(None, None)
+
+    def test_values_without_digits_are_not_equivalent(self):
+        assert not member_extras.phones_equivalent("---", "-+-")
+
+
 @pytest.mark.django_db
 def test_duty_badge_legend_uses_configured_secretary_and_treasurer_titles():
     cache.delete("site_configuration")
