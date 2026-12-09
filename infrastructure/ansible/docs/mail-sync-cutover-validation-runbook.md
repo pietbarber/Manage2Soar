@@ -76,10 +76,19 @@ and exit if a publisher is already running.
       the sender receives no bounce.
 - [ ] Send a fresh mail to a newly added alias; confirm the alias appears in
       the map after the next scheduled sync and delivery works.
-- [ ] Queue a message for an alias while the sync lock is held
-      (`flock /run/lock/m2s-mail-sync.lock sleep 60` in another shell), then
-      release and run `sudo postqueue -f`; confirm the queued alias mail
-      flushes under the new identity/ACL.
+- [ ] Validate deferred-message retry — the #1189 regression path. Note that
+      holding the sync lock (`flock /run/lock/m2s-mail-sync.lock sleep 60`)
+      only pauses the publisher; the pipe filter takes a shared lock on
+      `/run/lock/m2s-mail-map.lock` and keeps delivering, so that does not
+      defer anything. Instead, on staging, temporarily reproduce the filter
+      failure: `sudo usermod -g postfix m2s-mail-filter`, then send mail to a
+      test alias and confirm the message is actually deferred — it appears in
+      `sudo postqueue -p` and the mail log shows the pipe transport refusing
+      to start (`bad command startup -- throttling`). Re-run the mail
+      playbook (the migration block restores the dedicated primary group),
+      then confirm the deferred message is redelivered by the automatic
+      queue retry — or force it with `sudo postqueue -f` — with no recurring
+      throttling warnings.
 - [ ] Send mail to a removed/inactive alias; confirm it bounces (or rejects)
       per policy, not silently delivered.
 - [ ] Tail `/var/log/m2s-sync.log` and the Postfix mail log during all of the
