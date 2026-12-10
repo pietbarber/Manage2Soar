@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.test import override_settings
 
 from duty_roster.management.commands.evaluate_duty_scheduling import (
     _season_preference_metrics,
@@ -232,3 +233,172 @@ def test_pipeline_keeps_data_when_requested(monkeypatch):
     assert report["keep_data"] is True
     assert DutyAssignment.objects.count() == 5
     assert Member.objects.filter(username__startswith="dutydemo-").count() == 40
+
+
+class _FakeAvatarStorage:
+    """Stand-in for default_storage that records deletions instead of doing I/O."""
+
+    def __init__(self):
+        self.deleted = []
+
+    def exists(self, name):
+        return False
+
+    def delete(self, name):
+        self.deleted.append(name)
+
+
+def _install_avatar_fakes(monkeypatch, storage, generated):
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    monkeypatch.setattr(
+        "members.models.generate_identicon",
+        lambda username, path: generated.append((username, path)),
+    )
+
+
+@pytest.mark.django_db
+@override_settings(TESTING=False)
+def test_pipeline_deletes_generated_avatars_when_discarding_data(monkeypatch):
+    # Member.save() writes identicon PNGs through default_storage outside
+    # test mode; the rollback discards the synthetic rows but not the files,
+    # so the command must delete the avatars this run created.
+    storage = _FakeAvatarStorage()
+    generated = []
+    _install_avatar_fakes(monkeypatch, storage, generated)
+
+    def fake_generate_roster(*args, **kwargs):
+        return [{"date": kwargs["start_date"], "slots": {}, "diagnostics": {}}]
+
+    monkeypatch.setattr(
+        "duty_roster.management.commands.evaluate_duty_scheduling.generate_roster",
+        fake_generate_roster,
+    )
+    call_command(
+        "evaluate_duty_scheduling",
+        "--year",
+        "2027",
+        "--size",
+        "small",
+        "--json",
+        stdout=StringIO(),
+        stderr=StringIO(),
+    )
+
+    assert generated, "dataset members should have triggered avatar creation"
+    assert all(
+        path.startswith("generated_avatars/by-member-id/profile_")
+        for _, path in generated
+    )
+    assert set(storage.deleted) == {path for _, path in generated}
+    assert not Member.objects.filter(username__startswith="dutydemo-").exists()
+
+
+@pytest.mark.django_db
+@override_settings(TESTING=False)
+def test_pipeline_deletes_generated_avatars_when_scheduling_fails(monkeypatch):
+    # The failure path must clean up avatar files while the synthetic rows
+    # are still readable, before the rollback hides their paths.
+    storage = _FakeAvatarStorage()
+    generated = []
+    _install_avatar_fakes(monkeypatch, storage, generated)
+
+    def failing_generate_roster(*args, **kwargs):
+        raise RuntimeError("solver exploded")
+
+    monkeypatch.setattr(
+        "duty_roster.management.commands.evaluate_duty_scheduling.generate_roster",
+        failing_generate_roster,
+    )
+    with pytest.raises(RuntimeError, match="solver exploded"):
+        call_command(
+            "evaluate_duty_scheduling",
+            "--year",
+            "2027",
+            "--size",
+            "small",
+            "--json",
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+
+    assert generated
+    assert set(storage.deleted) == {path for _, path in generated}
+    assert not Member.objects.filter(username__startswith="dutydemo-").exists()
+
+
+@pytest.mark.django_db
+@override_settings(TESTING=False)
+def test_pipeline_keeps_generated_avatars_when_data_is_kept(monkeypatch):
+    storage = _FakeAvatarStorage()
+    generated = []
+    _install_avatar_fakes(monkeypatch, storage, generated)
+
+    def fake_generate_roster(*args, **kwargs):
+        return [{"date": kwargs["start_date"], "slots": {}, "diagnostics": {}}]
+
+    monkeypatch.setattr(
+        "duty_roster.management.commands.evaluate_duty_scheduling.generate_roster",
+        fake_generate_roster,
+    )
+    call_command(
+        "evaluate_duty_scheduling",
+        "--year",
+        "2027",
+        "--size",
+        "small",
+        "--keep-data",
+        "--json",
+        stdout=StringIO(),
+        stderr=StringIO(),
+    )
+
+    assert generated
+    kept = set(
+        Member.objects.filter(username__startswith="dutydemo-").values_list(
+            "profile_photo", flat=True
+        )
+    )
+    assert kept and kept <= {path for _, path in generated}
+    assert storage.deleted == []
+
+
+@pytest.mark.django_db
+@override_settings(TESTING=False)
+def test_rejection_preserves_avatars_of_preexisting_prefix_members(monkeypatch):
+    # A rejected run must not delete avatar files of prefix members that
+    # existed before the run, because their rows survive the rollback.
+    storage = _FakeAvatarStorage()
+    generated = []
+    _install_avatar_fakes(monkeypatch, storage, generated)
+    Member.objects.create(
+        username="dutydemo-old",
+        email="dutydemo-old@example.com",
+        membership_status="Full Member",
+        profile_photo="generated_avatars/by-member-id/profile_999.png",
+    )
+    Member.objects.create(
+        username="real-pilot",
+        email="real-pilot@example.com",
+        membership_status="Full Member",
+    )
+    # Setup above already generated real-pilot's avatar; only count what the
+    # rejected run itself does.
+    setup_generated = len(generated)
+
+    with pytest.raises(
+        CommandError, match="outside the 'dutydemo-' synthetic namespace"
+    ):
+        call_command(
+            "evaluate_duty_scheduling",
+            "--year",
+            "2027",
+            "--size",
+            "small",
+            "--json",
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+
+    assert generated[setup_generated:] == []
+    assert storage.deleted == []
+    assert Member.objects.filter(username="dutydemo-old").exists()

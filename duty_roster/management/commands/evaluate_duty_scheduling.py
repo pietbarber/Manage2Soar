@@ -650,141 +650,234 @@ class Command(BaseCommand):
             )
             assignment.sync_role_rows_from_legacy_fields()
 
+    def _new_avatar_files(self, username_prefix, pre_existing):
+        """Avatar file paths written for members created during this run.
+
+        Members that already carried the prefix before dataset generation
+        (``pre_existing``) keep their avatar files even if the transaction
+        rolls back, because their rows survive the rollback.
+        """
+        rows = (
+            Member.objects.filter(username__startswith=f"{username_prefix}-")
+            .exclude(profile_photo="")
+            .exclude(profile_photo__isnull=True)
+            .values_list("pk", "profile_photo")
+        )
+        return {profile_photo for pk, profile_photo in rows if pk not in pre_existing}
+
+    def _delete_avatar_files(self, avatar_files):
+        from django.core.files.storage import default_storage
+
+        for path in sorted(avatar_files):
+            try:
+                default_storage.delete(path)
+            except Exception:
+                self.stderr.write(f"Warning: failed to delete avatar {path}")
+
     def handle(self, *args, **options):
         roles = self._parse_roles(options["roles"])
         start_date, end_date = season_window(options["year"])
         chunks = build_chunks(start_date, end_date, options["chunk_months"])
 
         clear_operational_season_cache()
-        with transaction.atomic():
-            # Both schedulers pool every active member, but _persist() only
-            # writes back IDs inside the synthetic namespace, so assignments
-            # to foreign members would silently vanish and later chunks would
-            # lose that workload history. Reject such databases up front,
-            # before touching configuration or generating data.
-            foreign_active = (
-                Member.objects.filter(is_active=True)
-                .exclude(username__startswith=f"{options['username_prefix']}-")
-                .count()
+        avatar_files: set[str] = set()
+        try:
+            report, avatar_files = self._evaluate(
+                options, roles, start_date, end_date, chunks
             )
-            if foreign_active:
-                raise CommandError(
-                    f"{foreign_active} active member(s) exist outside the "
-                    f"'{options['username_prefix']}-' synthetic namespace. "
-                    "Evaluation schedules every active member, but only "
-                    "synthetic assignments are persisted, so foreign members' "
-                    "workload history would be lost between chunks. "
-                    "Deactivate them or run against a database without "
-                    "active members."
-                )
-            config = self._configure_scheduler(options["scheduler"])
-            use_ortools = config.use_ortools_scheduler
-            call_command(
-                "generate_duty_dataset",
-                size=options["size"],
-                members=options["members"],
-                seed=options["seed"],
-                start_date=start_date,
-                end_date=end_date,
-                username_prefix=options["username_prefix"],
-                flush=True,
-                no_restrict_season=True,
-                stdout=self.stderr if options["json"] else self.stdout,
-            )
-            blackouts = {
-                (item["member_id"], item["date"])
-                for item in MemberBlackout.objects.filter(
-                    date__gte=start_date, date__lte=end_date
-                ).values("member_id", "date")
-            }
-            avoidances = {
-                (item["member_id"], item["avoid_with_id"])
-                for item in DutyAvoidance.objects.values("member_id", "avoid_with_id")
-            }
-            preferences = {
-                pref.member_id: pref for pref in DutyPreference.objects.all()
-            }
-            members_by_id = {
-                member.id: member
-                for member in Member.objects.filter(
-                    username__startswith=f"{options['username_prefix']}-"
-                )
-            }
-            pairings = set(
-                DutyPairing.objects.filter(
-                    member_id__in=members_by_id, pair_with_id__in=members_by_id
-                ).values_list("member_id", "pair_with_id")
-            )
-
-            chunk_reports = []
-            season_schedule = []
-            for chunk_start, chunk_end in chunks:
-                started = time.perf_counter()
-                schedule = generate_roster(
-                    start_date=chunk_start, end_date=chunk_end, roles=roles
-                )
-                season_schedule.extend(schedule)
-                elapsed_ms = (time.perf_counter() - started) * 1000
-                self._persist(
-                    schedule, roles, options["username_prefix"], options["year"]
-                )
-                chunk_reports.append(
-                    {
-                        "label": (
-                            f"{chunk_start.isoformat()}..{chunk_end.isoformat()}"
-                        ),
-                        "start": chunk_start.isoformat(),
-                        "end": chunk_end.isoformat(),
-                        "solve_time_ms": round(elapsed_ms, 2),
-                        "schedule": serialize_schedule(schedule, roles),
-                        "metrics": calculate_metrics(
-                            schedule,
-                            roles,
-                            blackouts,
-                            avoidances,
-                            preferences=preferences,
-                            members=members_by_id,
-                        ),
-                    }
-                )
-
-            dataset_members = Member.objects.filter(
-                username__startswith=f"{options['username_prefix']}-"
-            ).count()
-            report = {
-                "year": options["year"],
-                "window": {
-                    "start": start_date.isoformat(),
-                    "end": end_date.isoformat(),
-                },
-                "chunk_months": options["chunk_months"],
-                "scheduler_flag": "ortools" if use_ortools else "legacy",
-                "dataset": {
-                    "size_label": (
-                        options["size"] if not options["members"] else "custom"
-                    ),
-                    "members": dataset_members,
-                    "seed": options["seed"],
-                    "username_prefix": options["username_prefix"],
-                },
-                "keep_data": options["keep_data"],
-                "summary": summarize(
-                    chunk_reports, season_schedule, roles, preferences, members_by_id
-                ),
-                "chunks": chunk_reports,
-            }
-            report["summary"].update(
-                _season_preference_metrics(
-                    season_schedule, roles, preferences, members_by_id, pairings
-                )
-            )
-            if options["output"]:
-                Path(options["output"]).write_text(json.dumps(report, indent=2) + "\n")
+        finally:
+            # Member.save() writes identicon avatars through default_storage
+            # outside test mode. The rollback in _evaluate() discards the
+            # synthetic member rows but not the files, so delete the avatars
+            # this run created. Failures are cleaned up inside _evaluate(),
+            # while its rows are still readable, leaving this set empty there.
             if not options["keep_data"]:
-                transaction.set_rollback(True)
+                self._delete_avatar_files(avatar_files)
 
         clear_operational_season_cache()
         self._write_report(report, options["json"])
+
+    def _evaluate(self, options, roles, start_date, end_date, chunks):
+        """Generate the dataset, schedule every chunk, and build the report.
+
+        Runs inside a single transaction and returns ``(report, avatar_files)``
+        where ``avatar_files`` lists the avatar files created for synthetic
+        members when the data will be discarded; the caller deletes them after
+        the rollback. Failures are cleaned up here, while the synthetic rows
+        still exist, and then re-raised.
+        """
+        avatar_files: set[str] = set()
+        with transaction.atomic():
+            # Members that already carry the synthetic prefix before dataset
+            # generation. Their rows survive a rollback, so their avatar files
+            # must survive it too.
+            pre_existing = set(
+                Member.objects.filter(
+                    username__startswith=f"{options['username_prefix']}-"
+                ).values_list("pk", flat=True)
+            )
+            try:
+                # Both schedulers pool every active member, but _persist()
+                # only writes back IDs inside the synthetic namespace, so
+                # assignments to foreign members would silently vanish and
+                # later chunks would lose that workload history. Reject such
+                # databases up front, before touching configuration or
+                # generating data.
+                foreign_active = (
+                    Member.objects.filter(is_active=True)
+                    .exclude(username__startswith=f"{options['username_prefix']}-")
+                    .count()
+                )
+                if foreign_active:
+                    raise CommandError(
+                        f"{foreign_active} active member(s) exist outside the "
+                        f"'{options['username_prefix']}-' synthetic namespace. "
+                        "Evaluation schedules every active member, but only "
+                        "synthetic assignments are persisted, so foreign "
+                        "members' workload history would be lost between "
+                        "chunks. Deactivate them or run against a database "
+                        "without active members."
+                    )
+                config = self._configure_scheduler(options["scheduler"])
+                use_ortools = config.use_ortools_scheduler
+                call_command(
+                    "generate_duty_dataset",
+                    size=options["size"],
+                    members=options["members"],
+                    seed=options["seed"],
+                    start_date=start_date,
+                    end_date=end_date,
+                    username_prefix=options["username_prefix"],
+                    flush=True,
+                    no_restrict_season=True,
+                    stdout=self.stderr if options["json"] else self.stdout,
+                )
+                blackouts = {
+                    (item["member_id"], item["date"])
+                    for item in MemberBlackout.objects.filter(
+                        date__gte=start_date, date__lte=end_date
+                    ).values("member_id", "date")
+                }
+                avoidances = {
+                    (item["member_id"], item["avoid_with_id"])
+                    for item in DutyAvoidance.objects.values(
+                        "member_id", "avoid_with_id"
+                    )
+                }
+                preferences = {
+                    pref.member_id: pref for pref in DutyPreference.objects.all()
+                }
+                members_by_id = {
+                    member.id: member
+                    for member in Member.objects.filter(
+                        username__startswith=f"{options['username_prefix']}-"
+                    )
+                }
+                pairings = set(
+                    DutyPairing.objects.filter(
+                        member_id__in=members_by_id,
+                        pair_with_id__in=members_by_id,
+                    ).values_list("member_id", "pair_with_id")
+                )
+
+                chunk_reports = []
+                season_schedule = []
+                for chunk_start, chunk_end in chunks:
+                    started = time.perf_counter()
+                    schedule = generate_roster(
+                        start_date=chunk_start, end_date=chunk_end, roles=roles
+                    )
+                    season_schedule.extend(schedule)
+                    elapsed_ms = (time.perf_counter() - started) * 1000
+                    self._persist(
+                        schedule,
+                        roles,
+                        options["username_prefix"],
+                        options["year"],
+                    )
+                    chunk_reports.append(
+                        {
+                            "label": (
+                                f"{chunk_start.isoformat()}.."
+                                f"{chunk_end.isoformat()}"
+                            ),
+                            "start": chunk_start.isoformat(),
+                            "end": chunk_end.isoformat(),
+                            "solve_time_ms": round(elapsed_ms, 2),
+                            "schedule": serialize_schedule(schedule, roles),
+                            "metrics": calculate_metrics(
+                                schedule,
+                                roles,
+                                blackouts,
+                                avoidances,
+                                preferences=preferences,
+                                members=members_by_id,
+                            ),
+                        }
+                    )
+
+                dataset_members = Member.objects.filter(
+                    username__startswith=f"{options['username_prefix']}-"
+                ).count()
+                report = {
+                    "year": options["year"],
+                    "window": {
+                        "start": start_date.isoformat(),
+                        "end": end_date.isoformat(),
+                    },
+                    "chunk_months": options["chunk_months"],
+                    "scheduler_flag": "ortools" if use_ortools else "legacy",
+                    "dataset": {
+                        "size_label": (
+                            options["size"] if not options["members"] else "custom"
+                        ),
+                        "members": dataset_members,
+                        "seed": options["seed"],
+                        "username_prefix": options["username_prefix"],
+                    },
+                    "keep_data": options["keep_data"],
+                    "summary": summarize(
+                        chunk_reports,
+                        season_schedule,
+                        roles,
+                        preferences,
+                        members_by_id,
+                    ),
+                    "chunks": chunk_reports,
+                }
+                report["summary"].update(
+                    _season_preference_metrics(
+                        season_schedule, roles, preferences, members_by_id, pairings
+                    )
+                )
+                if options["output"]:
+                    Path(options["output"]).write_text(
+                        json.dumps(report, indent=2) + "\n"
+                    )
+                if not options["keep_data"]:
+                    avatar_files = self._new_avatar_files(
+                        options["username_prefix"], pre_existing
+                    )
+                    transaction.set_rollback(True)
+                return report, avatar_files
+            except BaseException:
+                # This handler runs before the transaction rolls back, so
+                # the synthetic rows created by this run are still readable;
+                # collect and delete their avatar files before the rollback
+                # discards the rows and hides the paths.
+                if not options["keep_data"]:
+                    try:
+                        self._delete_avatar_files(
+                            self._new_avatar_files(
+                                options["username_prefix"], pre_existing
+                            )
+                        )
+                    except Exception:
+                        self.stderr.write(
+                            "Warning: failed to clean up avatar files after "
+                            "a failed evaluation run."
+                        )
+                raise
 
     def _write_report(self, report, json_mode):
         if json_mode:
