@@ -16,6 +16,7 @@ from duty_roster.models import DutyPreference, DutyRoleDefinition, MemberBlackou
 from duty_roster.ortools_scheduler import generate_roster_ortools
 from duty_roster.roster_generator import (
     calculate_role_scarcity,
+    clear_operational_season_cache,
     diagnose_empty_slot,
     generate_roster,
     generate_roster_legacy,
@@ -462,3 +463,74 @@ class TestFractionalRangeCapParity:
 
         assert legacy_count > 2
         assert ortools_count > 2
+
+
+@pytest.mark.django_db
+class TestLegacyWeekendDoubleOptOut:
+    """The legacy scheduler must honour the weekend-double opt-out.
+
+    When OR-Tools finds a roster infeasible, generate_roster() falls back to
+    the legacy scheduler. That fallback used to ignore DutyPreference
+    .allow_weekend_double entirely, silently booking opted-out members onto
+    both Saturday and Sunday of the same weekend.
+    """
+
+    def _create_dual_member(self, username, allow_weekend_double):
+        member = Member.objects.create(
+            username=username,
+            email=f"{username}@test.com",
+            first_name="Dual",
+            last_name="Qualified",
+            instructor=True,
+            towpilot=True,
+            is_active=True,
+            membership_status="Full Member",
+        )
+        DutyPreference.objects.create(
+            member=member,
+            instructor_percent=100,
+            towpilot_percent=100,
+            max_assignments_per_month=9,
+            allow_weekend_double=allow_weekend_double,
+        )
+        return member
+
+    def _generate_weekend_roster(self):
+        # 2026-03-07 is a Saturday, 2026-03-08 the following Sunday. Clear
+        # the season cache so leftover config from other tests cannot filter
+        # these dates out; with no SiteConfiguration all dates are in season.
+        clear_operational_season_cache()
+        return generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 3, 7),
+            end_date=date(2026, 3, 8),
+        )
+
+    def _assigned_days(self, roster, member):
+        return {
+            entry["date"]
+            for entry in roster
+            if member.id in entry.get("slots", {}).values()
+        }
+
+    def test_opted_out_members_get_at_most_one_weekend_assignment(self):
+        # Two dual-qualified members covering two roles, both opted out of
+        # weekend doubles. Without the fix the legacy consecutive-role rule
+        # rotates them through both roles and books each onto both days.
+        first = self._create_dual_member("weekend_optout_1", False)
+        second = self._create_dual_member("weekend_optout_2", False)
+        roster = self._generate_weekend_roster()
+        for member in (first, second):
+            assigned_days = self._assigned_days(roster, member)
+            assert len(assigned_days) <= 1, (
+                f"{member.username} opted out of weekend doubles but was "
+                f"assigned to {sorted(assigned_days)}"
+            )
+
+    def test_opted_in_members_may_work_both_weekend_days(self):
+        first = self._create_dual_member("weekend_double_1", True)
+        second = self._create_dual_member("weekend_double_2", True)
+        roster = self._generate_weekend_roster()
+        both_days = {date(2026, 3, 7), date(2026, 3, 8)}
+        for member in (first, second):
+            assert self._assigned_days(roster, member) == both_days

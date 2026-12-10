@@ -202,6 +202,16 @@ def get_weekend_dates_in_range(start_date: date, end_date: date) -> list[date]:
     return weekend_dates
 
 
+def _saturday_anchor(day: date) -> date:
+    """Return the Saturday anchoring a Saturday or Sunday duty day.
+
+    Mirrors ``ortools_scheduler._weekend_key`` so both schedulers group
+    weekend days identically. Duplicated here because ortools_scheduler
+    imports this module and importing back would be circular.
+    """
+    return day - timedelta(days=(day.weekday() - 5) % 7)
+
+
 def get_previous_scheduled_assignment(anchor_date: date):
     """Return most recent scheduled DutyAssignment before anchor_date."""
     return (
@@ -713,6 +723,11 @@ def _generate_roster_legacy(
         for b in MemberBlackout.objects.filter(date__gte=start_date, date__lte=end_date)
     }
     assignments = defaultdict(int)
+    # Mirrors the OR-Tools weekend-double constraint: a member without an
+    # allow_weekend_double opt-in gets at most one assignment per weekend.
+    # The legacy scheduler used to ignore this and silently book opted-out
+    # members onto both Saturday and Sunday.
+    member_weekend_anchor: dict[int, date] = {}
     default_no_preference_cap = calculate_assignment_cap(8, month_span)
 
     def last_key(m):
@@ -722,6 +737,18 @@ def _generate_roster_legacy(
 
     def eligible(role, m, day, assigned):
         p = prefs.get(m.id)
+        # Weekend-double opt-out: a member already assigned this weekend is
+        # ineligible for further days of the same weekend unless they opted
+        # in via DutyPreference.allow_weekend_double (no preference means no
+        # opt-in, matching ortools_scheduler._member_allows_weekend_double).
+        if member_weekend_anchor.get(m.id) == _saturday_anchor(day) and not (
+            p and p.allow_weekend_double
+        ):
+            logger.debug(
+                f"{m.full_display_name}: Already assigned this weekend and "
+                "has not opted in to weekend doubles."
+            )
+            return False
         if not p:
             # Member has no preference set - treat as eligible with defaults
             logger.debug(
@@ -901,6 +928,7 @@ def _generate_roster_legacy(
             if sel:
                 assigned_today.add(sel)
                 assignments[sel.id] += 1
+                member_weekend_anchor[sel.id] = _saturday_anchor(day)
                 slots[role] = sel.id
                 diagnostics[role] = None  # No diagnostic needed for filled slots
             else:
