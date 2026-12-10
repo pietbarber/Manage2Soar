@@ -12,7 +12,13 @@ from datetime import date, timedelta
 import pytest
 
 import duty_roster.roster_generator as roster_generator_module
-from duty_roster.models import DutyPreference, DutyRoleDefinition, MemberBlackout
+from duty_roster.models import (
+    DutyAssignment,
+    DutyAssignmentRole,
+    DutyPreference,
+    DutyRoleDefinition,
+    MemberBlackout,
+)
 from duty_roster.ortools_scheduler import generate_roster_ortools
 from duty_roster.roster_generator import (
     calculate_role_scarcity,
@@ -534,3 +540,99 @@ class TestLegacyWeekendDoubleOptOut:
         both_days = {date(2026, 3, 7), date(2026, 3, 8)}
         for member in (first, second):
             assert self._assigned_days(roster, member) == both_days
+
+
+@pytest.mark.django_db
+class TestLegacyWeekendAnchorSeed:
+    """The legacy scheduler must honour persisted assignments at range edges.
+
+    The weekend-double tracker used to start empty, so when ranges are
+    scheduled back-to-back a member who served on the Saturday before a
+    range starts could be re-booked on the Sunday inside that range —
+    including by swapping roles. The tracker is now seeded from persisted
+    assignments in the opening weekend, reading both the legacy assignment
+    fields and the normalized role rows.
+    """
+
+    def _create_dual_member(self, username, allow_weekend_double=False):
+        member = Member.objects.create(
+            username=username,
+            email=f"{username}@test.com",
+            first_name="Dual",
+            last_name="Qualified",
+            instructor=True,
+            towpilot=True,
+            is_active=True,
+            membership_status="Full Member",
+        )
+        DutyPreference.objects.create(
+            member=member,
+            instructor_percent=100,
+            towpilot_percent=100,
+            max_assignments_per_month=9,
+            allow_weekend_double=allow_weekend_double,
+        )
+        return member
+
+    def test_persisted_opening_weekend_blocks_opted_out_members(self):
+        # Saturday 2026-02-28 precedes the range but shares its weekend
+        # anchor with Sunday 2026-03-01. The first member is persisted via
+        # the legacy instructor field, the second via a normalized role row.
+        first = self._create_dual_member("seed_optout_1")
+        second = self._create_dual_member("seed_optout_2")
+        persisted = DutyAssignment.objects.create(
+            date=date(2026, 2, 28),
+            instructor=first,
+            is_scheduled=True,
+        )
+        DutyAssignmentRole.objects.create(
+            assignment=persisted, role_key="towpilot", member=second
+        )
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 3, 1),
+            end_date=date(2026, 3, 8),
+        )
+
+        sunday_slots = next(
+            entry["slots"] for entry in roster if entry["date"] == date(2026, 3, 1)
+        )
+        for member in (first, second):
+            assert member.id not in sunday_slots.values(), (
+                f"{member.username} served on Saturday 2026-02-28 but was "
+                "re-booked on Sunday 2026-03-01 of the same weekend"
+            )
+
+        # The seed must not block the later weekends of the range.
+        for member in (first, second):
+            assigned_later = any(
+                entry["date"] > date(2026, 3, 1)
+                and member.id in entry["slots"].values()
+                for entry in roster
+            )
+            assert (
+                assigned_later
+            ), f"{member.username} was never scheduled after the seed weekend"
+
+    def test_persisted_opening_weekend_allows_opted_in_member(self):
+        member = self._create_dual_member("seed_optin_1", allow_weekend_double=True)
+        DutyAssignment.objects.create(
+            date=date(2026, 2, 28),
+            instructor=member,
+            is_scheduled=True,
+        )
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 3, 1),
+            end_date=date(2026, 3, 1),
+        )
+
+        sunday = next(entry for entry in roster if entry["date"] == date(2026, 3, 1))
+        assert member.id in sunday["slots"].values(), (
+            "an opted-in member should still be bookable on the Sunday "
+            "after serving the anchored Saturday"
+        )

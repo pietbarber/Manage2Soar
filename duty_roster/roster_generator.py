@@ -10,6 +10,7 @@ from django.core.cache import cache
 
 from duty_roster.models import (
     DutyAssignment,
+    DutyAssignmentRole,
     DutyAvoidance,
     DutyPairing,
     DutyPreference,
@@ -728,6 +729,30 @@ def _generate_roster_legacy(
     # The legacy scheduler used to ignore this and silently book opted-out
     # members onto both Saturday and Sunday.
     member_weekend_anchor: dict[int, date] = {}
+    if weekend_dates:
+        # Seed the tracker from assignments persisted in the opening
+        # weekend, so a member who served on the Saturday before this
+        # range starts is not re-booked on the Sunday inside it when
+        # ranges are scheduled back-to-back. Read both the legacy
+        # assignment fields and the normalized role rows, mirroring
+        # ortools_scheduler's prior_weekends seeding.
+        opening_anchor = _saturday_anchor(weekend_dates[0])
+        prior_rows = list(
+            DutyAssignment.objects.filter(
+                date__gte=opening_anchor,
+                date__lte=opening_anchor + timedelta(days=1),
+                is_scheduled=True,
+            )
+        )
+        for assignment in prior_rows:
+            for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values():
+                member_id = getattr(assignment, f"{field_name}_id")
+                if member_id:
+                    member_weekend_anchor[member_id] = opening_anchor
+        for member_id in DutyAssignmentRole.objects.filter(
+            assignment__in=prior_rows, member__isnull=False
+        ).values_list("member_id", flat=True):
+            member_weekend_anchor[member_id] = opening_anchor
     default_no_preference_cap = calculate_assignment_cap(8, month_span)
 
     def last_key(m):
