@@ -975,7 +975,7 @@ class DutyRosterScheduler:
 
         # member_worked_weekend[member_id][weekend_saturday] = BoolVar that is 1
         # iff the member has any assignment during that weekend.
-        member_worked_weekend: dict[int, dict[date, object]] = {}
+        member_worked_weekend: dict[int, dict[date, cp_model.IntVar]] = {}
         for member in self.data.members:
             worked = {}
             for weekend in weekends:
