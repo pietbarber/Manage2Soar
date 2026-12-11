@@ -82,7 +82,7 @@ class QuestionAdmin(AdminHelperMixin, admin.ModelAdmin):
         from django.utils import timezone
 
         obj.updated_by = request.user
-        obj.last_updated = timezone.now().date()
+        obj.last_updated = timezone.now()
         super().save_model(request, obj, form, change)
 
     @admin.display(description="Question")

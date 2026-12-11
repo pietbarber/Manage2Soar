@@ -5,8 +5,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
-from django.http import HttpResponseForbidden, HttpResponseNotAllowed
+from django.db import IntegrityError, transaction
+from django.http import Http404, HttpResponseForbidden, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -164,22 +164,162 @@ def can_access_written_test(template, user):
     )
 
 
+# Fields safe to expose to the student taking the test. The full snapshot
+# (with correct answers and explanations) must never reach the quiz payload.
+STUDENT_VISIBLE_QUESTION_FIELDS = (
+    "qnum",
+    "question_text",
+    "option_a",
+    "option_b",
+    "option_c",
+    "option_d",
+)
+
+
+def restrict_question_fields(questions):
+    """Project question dicts down to student-visible fields only."""
+    return [
+        {k: q[k] for k in STUDENT_VISIBLE_QUESTION_FIELDS if k in q} for q in questions
+    ]
+
+
+def build_question_snapshot(template):
+    """Capture an immutable copy of a test's questions.
+
+    Taken when the student starts the attempt so that later edits to the
+    question bank cannot change what the student saw — or how the test is
+    graded.  ``pass_percentage`` is stored as a float because the JSON
+    encoder serializes Decimals as strings.
+    """
+    template_questions = (
+        WrittenTestTemplateQuestion.objects.filter(template=template)
+        .select_related("question", "question__category")
+        .order_by("order", "question__qnum")
+    )
+    questions = []
+    for tq in template_questions:
+        q = tq.question
+        questions.append(
+            {
+                "qnum": q.qnum,
+                "order": tq.order,
+                "category_code": q.category.code,
+                "category_description": q.category.description,
+                "question_text": q.question_text,
+                "option_a": q.option_a,
+                "option_b": q.option_b,
+                "option_c": q.option_c,
+                "option_d": q.option_d,
+                "correct_answer": q.correct_answer,
+                "explanation": q.explanation,
+                "media_path": q.media.name if q.media else None,
+            }
+        )
+    return {
+        "created_at": timezone.now().isoformat(),
+        "template_name": template.name,
+        "pass_percentage": float(template.pass_percentage),
+        "questions": questions,
+    }
+
+
 @method_decorator(active_member_required, name="dispatch")
-class WrittenTestStartView(TemplateView):
+class WrittenTestStartView(View):
+    """Start or resume a written test.
+
+    GET renders the page and never mutates state.  Two modes:
+
+    - ``start``: no in-progress attempt exists yet — the page offers a
+      "Start Test" button whose POST creates the attempt together with its
+      question snapshot.
+    - ``quiz``: an in-progress attempt exists (from a previous tab or an
+      interrupted session) — the page renders the quiz directly from that
+      attempt's snapshot, so a refresh never re-randomizes or re-captures
+      the test.
+    """
+
     template_name = "written_test/start.html"
 
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        tmpl = get_object_or_404(WrittenTestTemplate, pk=kwargs["pk"])
-        if not can_access_written_test(tmpl, self.request.user):
+    def _load_template(self, request, pk):
+        tmpl = get_object_or_404(WrittenTestTemplate, pk=pk)
+        if not can_access_written_test(tmpl, request.user):
             raise PermissionDenied("You are not allowed to take this test.")
-        qs = tmpl.questions.all().values(
-            # from knowledgetest.views import get_presets
+        return tmpl
+
+    def _render_start_mode(self, request, tmpl):
+        # Landing page before the attempt exists: only restricted fields are
+        # passed, so correct answers and explanations never reach the client.
+        questions = list(tmpl.questions.all().values(*STUDENT_VISIBLE_QUESTION_FIELDS))
+        return render(
+            request,
+            self.template_name,
+            {
+                "template": tmpl,
+                "mode": "start",
+                "questions": questions,
+                "start_url": reverse("knowledgetest:quiz-start", args=[tmpl.pk]),
+                "submit_url": reverse("knowledgetest:quiz-submit", args=[tmpl.pk]),
+            },
         )
-        ctx["template"] = tmpl
-        ctx["questions"] = list(qs)  # <-- a Python list of dicts
-        ctx["submit_url"] = reverse("knowledgetest:quiz-submit", args=[tmpl.pk])
-        return ctx
+
+    def _render_quiz_mode(
+        self, request, tmpl, attempt, answers=None, form=None, start_url=None
+    ):
+        snapshot = attempt.question_snapshot or {}
+        quiz_questions = restrict_question_fields(snapshot.get("questions", []))
+        ctx = {
+            "template": tmpl,
+            "attempt": attempt,
+            "mode": "quiz",
+            "questions": quiz_questions,
+            "start_url": start_url
+            or reverse("knowledgetest:quiz-start", args=[tmpl.pk]),
+            "submit_url": reverse("knowledgetest:quiz-submit", args=[tmpl.pk]),
+            "form": form,
+        }
+        if answers is not None:
+            ctx["answers"] = answers
+        return render(request, self.template_name, ctx)
+
+    def get(self, request, pk):
+        tmpl = self._load_template(request, pk)
+        attempt = WrittenTestAttempt.objects.filter(
+            template=tmpl,
+            student=request.user,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+        ).first()
+        if attempt is not None:
+            return self._render_quiz_mode(request, tmpl, attempt)
+        return self._render_start_mode(request, tmpl)
+
+    def post(self, request, pk):
+        tmpl = self._load_template(request, pk)
+        existing = WrittenTestAttempt.objects.filter(
+            template=tmpl,
+            student=request.user,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+        ).first()
+        if existing is not None:
+            # Idempotent: reuse the in-progress attempt (refresh or a second
+            # tab already started the test).
+            return redirect("knowledgetest:quiz-start", tmpl.pk)
+        try:
+            with transaction.atomic():
+                WrittenTestAttempt.objects.create(
+                    template=tmpl,
+                    student=request.user,
+                    question_snapshot=build_question_snapshot(tmpl),
+                )
+        except IntegrityError:
+            # A concurrent start won the partial-unique-constraint race;
+            # reuse that attempt rather than creating a second one.
+            if not WrittenTestAttempt.objects.filter(
+                template=tmpl,
+                student=request.user,
+                status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+            ).exists():
+                raise
+        return redirect("knowledgetest:quiz-start", tmpl.pk)
 
 
 # ################################################################
@@ -384,136 +524,228 @@ class CreateWrittenTestView(FormView):
 # ################################################################
 @method_decorator(active_member_required, name="dispatch")
 class WrittenTestSubmitView(View):
+    """Finalize a written test attempt.
+
+    Submissions are bound to a specific in-progress attempt (``attempt_pk``).
+    The attempt is locked and re-validated (ownership, template association,
+    in-progress status) inside a transaction, and grading uses the attempt's
+    question snapshot — never live question-bank content.  Finalization
+    (answers + score/status + assignment completion + instruction report)
+    commits together; notifications are best-effort afterwards.
+    """
+
     template_name = "written_test/start.html"
+
+    def _resolve_attempt(self, request, tmpl):
+        """Load the attempt this submission belongs to, or None."""
+        raw_pk = request.POST.get("attempt_pk")
+        if not raw_pk:
+            return None
+        try:
+            attempt_pk = int(raw_pk)
+        except (TypeError, ValueError):
+            return None
+        attempt = WrittenTestAttempt.objects.filter(pk=attempt_pk).first()
+        if attempt is None:
+            return None
+        if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
+            # Reject without revealing whether the id exists.
+            raise PermissionDenied(
+                "This submission does not match your in-progress test."
+            )
+        return attempt
+
+    def _render_invalid(self, request, tmpl, attempt, form):
+        """Re-render the quiz from the attempt's own snapshot, preserving
+        any answers the client already entered."""
+        entered = {}
+        try:
+            raw = json.loads(request.POST.get("answers") or "")
+            if isinstance(raw, dict):
+                entered = {str(k): str(v) for k, v in raw.items()}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            entered = {}
+        return WrittenTestStartView()._render_quiz_mode(
+            request, tmpl, attempt, answers=entered, form=form
+        )
 
     def post(self, request, pk):
         tmpl = get_object_or_404(WrittenTestTemplate, pk=pk)
         if not can_access_written_test(tmpl, request.user):
             return HttpResponseForbidden("You are not allowed to take this test.")
+
         form = TestSubmissionForm(request.POST)
-        if not form.is_valid():
-            form.add_error(None, "Invalid answer payload")
-            return render(
+
+        attempt = self._resolve_attempt(request, tmpl)
+        if attempt is None:
+            # Stale page or a quiz opened before the attempt-binding change
+            # deployed: never grade silently against live content.
+            messages.warning(
                 request,
-                self.template_name,
-                {
-                    "template": tmpl,
-                    "questions_json": json.dumps(
-                        list(
-                            tmpl.questions.all().values(
-                                "qnum",
-                                "question_text",
-                                "option_a",
-                                "option_b",
-                                "option_c",
-                                "option_d",
-                            )
-                        )
-                    ),
-                    "submit_url": reverse("knowledgetest:quiz-submit", args=[tmpl.pk]),
-                    "form": form,
-                },
+                "Your test session is no longer active. Please start the test again.",
             )
-        answers = form.cleaned_data["answers"]
-        attempt = WrittenTestAttempt.objects.create(template=tmpl, student=request.user)
-        correct = 0
-        total = tmpl.questions.count()
-        for qnum, sel in answers.items():
-            q = Question.objects.get(pk=qnum)
-            is_corr = sel == q.correct_answer
-            WrittenTestAnswer.objects.create(
-                attempt=attempt, question=q, selected_answer=sel, is_correct=is_corr
-            )
-            if is_corr:
-                correct += 1
-        score = (correct / total) * 100 if total else 0
-        attempt.score_percentage = score
-        attempt.passed = score >= float(tmpl.pass_percentage)
+            return redirect("knowledgetest:quiz-start", tmpl.pk)
 
-        attempt.save()
-        # Build a URL to the attempt result so we can reuse it for notifications
-        try:
-            notif_url = reverse("knowledgetest:quiz-result", args=[attempt.pk])
-        except Exception:
-            notif_url = None
-        # Build a breakdown of how many questions per category were on this test
-        breakdown_txt = generate_test_subject_breakdown(attempt)
+        with transaction.atomic():
+            # Lock the attempt so concurrent submissions cannot double-finalize.
+            attempt = WrittenTestAttempt.objects.select_for_update().get(pk=attempt.pk)
+            if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
+                raise PermissionDenied(
+                    "This submission does not match your in-progress test."
+                )
+            if attempt.status != WrittenTestAttempt.STATUS_IN_PROGRESS:
+                messages.error(request, "This test has already been submitted.")
+                return redirect("knowledgetest:quiz-result", attempt.pk)
 
-        # 1) Mark any assignment complete
-        asn = None
-        try:
-            asn = WrittenTestAssignment.objects.get(
+            if not form.is_valid():
+                form.add_error(None, "Invalid answer payload")
+                return self._render_invalid(request, tmpl, attempt, form)
+            answers = form.cleaned_data["answers"]
+
+            snapshot = attempt.question_snapshot or {}
+            snapshot_questions = {q["qnum"]: q for q in snapshot.get("questions", [])}
+            if not snapshot_questions:
+                messages.warning(
+                    request,
+                    "This test session has no recorded questions. "
+                    "Please start the test again.",
+                )
+                return redirect("knowledgetest:quiz-start", tmpl.pk)
+
+            # Validate against the snapshot: every question must belong to
+            # this test and every choice must be a populated option.
+            validated = {}
+            for qnum, sel in answers.items():
+                snap_q = snapshot_questions.get(qnum)
+                if snap_q is None:
+                    form.add_error(None, f"Question {qnum} is not part of this test.")
+                    continue
+                if not snap_q.get(f"option_{sel.lower()}"):
+                    form.add_error(
+                        None,
+                        f"Question {qnum}: choice {sel} is not a valid option.",
+                    )
+                    continue
+                validated[qnum] = sel
+            if form.errors:
+                return self._render_invalid(request, tmpl, attempt, form)
+
+            # Grade against the snapshot, not the live question bank.
+            correct = 0
+            total = len(snapshot_questions)
+            for qnum, sel in validated.items():
+                is_corr = sel == snapshot_questions[qnum]["correct_answer"]
+                if is_corr:
+                    correct += 1
+                question = Question.objects.filter(pk=qnum).first()
+                if question is not None:
+                    WrittenTestAnswer.objects.create(
+                        attempt=attempt,
+                        question=question,
+                        selected_answer=sel,
+                        is_correct=is_corr,
+                    )
+                else:
+                    # Question was deleted from the bank between start and
+                    # submit; the snapshot still grades it, but the answer
+                    # row cannot reference a deleted question (PROTECT FK).
+                    logger.warning(
+                        "Question %s was removed from the question bank during "
+                        "attempt %s; answer row not recorded (snapshot still graded).",
+                        qnum,
+                        attempt.pk,
+                    )
+            score = (correct / total) * 100 if total else 0
+            pass_percentage = snapshot.get("pass_percentage")
+            if pass_percentage is None:
+                pass_percentage = float(tmpl.pass_percentage)
+            attempt.score_percentage = score
+            attempt.passed = score >= float(pass_percentage)
+            attempt.status = WrittenTestAttempt.STATUS_COMPLETED
+            attempt.save(update_fields=["score_percentage", "passed", "status"])
+
+            # 1) Mark any assignment complete (transactional with finalization)
+            asn = WrittenTestAssignment.objects.filter(
                 template=tmpl, student=request.user, completed=False
-            )
-            asn.attempt = attempt
-            asn.completed = True
-            asn.save(update_fields=["attempt", "completed"])
-            # Notify the assigning instructor (if any) and the test creator/proctor
-            try:
-                if Notification is not None:
-                    student_name = getattr(
-                        request.user, "full_display_name", str(request.user)
-                    )
-                    score_pct = (
-                        f"{attempt.score_percentage:.0f}%"
-                        if attempt.score_percentage is not None
-                        else "N/A"
-                    )
-                    status = "Passed" if attempt.passed else "Failed"
-                    notif_msg = f"{student_name} has completed the written test '{tmpl.name}': {score_pct} ({status})."
-                    # notif_url computed above
+            ).first()
+            if asn is not None:
+                asn.attempt = attempt
+                asn.completed = True
+                asn.save(update_fields=["attempt", "completed"])
 
-                    if asn.instructor:
-                        # Don't crash if creating notification fails
-                        try:
-                            Notification.objects.create(
-                                user=asn.instructor, message=notif_msg, url=notif_url
-                            )
-                        except Exception as e:
-                            logging.warning(
-                                f"Failed to notify instructor about test completion: {e}"
-                            )
+            # 2) Log into InstructionReport, using the creator of the test
+            proctor = tmpl.created_by
+            if proctor and asn is not None:
+                breakdown_txt = generate_test_subject_breakdown(attempt)
+                try:
+                    notif_url = reverse("knowledgetest:quiz-result", args=[attempt.pk])
+                except Exception:
+                    notif_url = None
+                link_html = (
+                    format_html(' <a href="{}">View written test result</a>', notif_url)
+                    if notif_url
+                    else ""
+                )
+                InstructionReport.objects.create(
+                    student=request.user,
+                    instructor=proctor,
+                    report_date=timezone.now().date(),
+                    report_text=(
+                        f'Written test "{tmpl.name}" completed: '
+                        f"{attempt.score_percentage:.0f}% "
+                        f'({"Passed" if attempt.passed else "Failed"}). '
+                        f"Subject breakdown: {breakdown_txt}." + link_html
+                    ),
+                )
 
-                    # Also notify the proctor/creator if different
-                    if tmpl.created_by and tmpl.created_by != asn.instructor:
-                        try:
-                            Notification.objects.create(
-                                user=tmpl.created_by, message=notif_msg, url=notif_url
-                            )
-                        except Exception as e:
-                            logging.warning(
-                                f"Failed to notify test creator about completion: {e}"
-                            )
-            except Exception as e:
-                # Log notification errors but don't break test submission
-                logging.error(f"Failed to send test completion notifications: {e}")
-        except WrittenTestAssignment.DoesNotExist:
-            pass
+        # Best-effort notifications, outside the invariant transaction.
+        if Notification is not None and asn is not None:
+            self._notify_completion(request, tmpl, attempt, asn)
 
-        # 2) Log into InstructionReport, using the instructor who created the test
-        proctor = tmpl.created_by
-        if proctor and asn is not None:
-            # build a subject‐count breakdown
-            breakdown_txt = generate_test_subject_breakdown(attempt)
-
-            # Include a persistent link to the attempt result in the report_text
-            link_html = (
-                format_html(' <a href="{}">View written test result</a>', notif_url)
-                if notif_url
-                else ""
-            )
-            InstructionReport.objects.create(
-                student=request.user,
-                instructor=proctor,
-                report_date=timezone.now().date(),
-                report_text=(
-                    f'Written test "{tmpl.name}" completed: '
-                    f"{attempt.score_percentage:.0f}% "
-                    f'({"Passed" if attempt.passed else "Failed"}). '
-                    f"Subject breakdown: {breakdown_txt}." + link_html
-                ),
-            )
         return redirect("knowledgetest:quiz-result", attempt.pk)
+
+    def _notify_completion(self, request, tmpl, attempt, asn):
+        """Notify the assigning instructor and the test creator (best-effort)."""
+        try:
+            student_name = getattr(request.user, "full_display_name", str(request.user))
+            score_pct = (
+                f"{attempt.score_percentage:.0f}%"
+                if attempt.score_percentage is not None
+                else "N/A"
+            )
+            status = "Passed" if attempt.passed else "Failed"
+            notif_msg = (
+                f"{student_name} has completed the written test "
+                f"'{tmpl.name}': {score_pct} ({status})."
+            )
+            try:
+                notif_url = reverse("knowledgetest:quiz-result", args=[attempt.pk])
+            except Exception:
+                notif_url = None
+
+            if asn.instructor:
+                try:
+                    Notification.objects.create(
+                        user=asn.instructor, message=notif_msg, url=notif_url
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to notify instructor about test completion: {e}"
+                    )
+
+            # Also notify the proctor/creator if different
+            if tmpl.created_by and tmpl.created_by != asn.instructor:
+                try:
+                    Notification.objects.create(
+                        user=tmpl.created_by, message=notif_msg, url=notif_url
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to notify test creator about completion: {e}"
+                    )
+        except Exception as e:
+            # Log notification errors but don't break test submission
+            logger.error(f"Failed to send test completion notifications: {e}")
 
 
 @method_decorator(active_member_required, name="dispatch")
@@ -524,6 +756,9 @@ class WrittenTestResultView(DetailView):
 
     def dispatch(self, request, *args, **kwargs):
         attempt = get_object_or_404(WrittenTestAttempt, pk=kwargs["pk"])
+        # In-progress attempts have no results: never render partial state.
+        if attempt.status != WrittenTestAttempt.STATUS_COMPLETED:
+            raise Http404("This test attempt is still in progress.")
         allowed = (
             request.user == attempt.student
             or request.user == attempt.instructor
@@ -533,6 +768,30 @@ class WrittenTestResultView(DetailView):
         if not allowed:
             return HttpResponseForbidden("You are not allowed to view this result.")
         return super().dispatch(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        attempt = self.object
+        # Map answers by question id so the snapshot branch of the template
+        # can iterate every snapshot question (including unanswered ones).
+        # Question qnum is the PK, so answer rows join by qnum.
+        answers_by_qnum = {ans.question_id: ans for ans in attempt.answers.all()}
+        context["answers_by_qnum"] = answers_by_qnum
+        snapshot = attempt.question_snapshot or None
+        context["snapshot"] = snapshot
+        context["uses_snapshot"] = snapshot is not None
+        if snapshot:
+            # Question qnum is the PK, so answer rows join by qnum. Combine
+            # every snapshot question with its answer (None = not answered)
+            # so the template can render unanswered questions too.
+            context["snapshot_rows"] = [
+                {"question": q, "answer": answers_by_qnum.get(q["qnum"])}
+                for q in snapshot.get("questions", [])
+            ]
+            context["snapshot_pass_percentage"] = snapshot.get(
+                "pass_percentage", float(attempt.template.pass_percentage)
+            )
+        return context
 
 
 @method_decorator(active_member_required, name="dispatch")
@@ -603,7 +862,10 @@ class MemberWrittenTestHistoryView(ListView):
 
     def get_queryset(self):
         return (
-            WrittenTestAttempt.objects.filter(student=self.request.user)
+            WrittenTestAttempt.objects.filter(
+                student=self.request.user,
+                status=WrittenTestAttempt.STATUS_COMPLETED,
+            )
             .select_related("template", "instructor")
             .prefetch_related("answers__question")
             .order_by("-date_taken")
@@ -649,7 +911,10 @@ class InstructorRecentTestsView(ListView):
         cutoff_date = self._get_cutoff_date()
 
         return (
-            WrittenTestAttempt.objects.filter(date_taken__gte=cutoff_date)
+            WrittenTestAttempt.objects.filter(
+                date_taken__gte=cutoff_date,
+                status=WrittenTestAttempt.STATUS_COMPLETED,
+            )
             .select_related("student", "template", "instructor")
             .order_by("-date_taken")
         )
@@ -726,6 +991,18 @@ class WrittenTestAssignmentDeleteView(View):
                 "Contact staff if you need it removed.",
             )
             return redirect(reverse("knowledgetest:quiz-pending"))
+        # Never silently orphan a live (in-progress) attempt.
+        if WrittenTestAttempt.objects.filter(
+            template=asn.template,
+            student=asn.student,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+        ).exists():
+            messages.error(
+                request,
+                "The student has an in-progress attempt at this test. It must "
+                "be completed or removed before the assignment can be deleted.",
+            )
+            return redirect(reverse("knowledgetest:quiz-pending"))
         return render(
             request,
             self.template_name,
@@ -743,6 +1020,18 @@ class WrittenTestAssignmentDeleteView(View):
             messages.error(
                 request,
                 "This test has already been attempted and cannot be deleted.",
+            )
+            return redirect(reverse("knowledgetest:quiz-pending"))
+        # Never silently orphan a live (in-progress) attempt (mirrors GET).
+        if WrittenTestAttempt.objects.filter(
+            template=asn.template,
+            student=asn.student,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+        ).exists():
+            messages.error(
+                request,
+                "The student has an in-progress attempt at this test. It must "
+                "be completed or removed before the assignment can be deleted.",
             )
             return redirect(reverse("knowledgetest:quiz-pending"))
         with transaction.atomic():

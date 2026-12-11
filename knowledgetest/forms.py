@@ -8,6 +8,10 @@ from members.models import Member
 
 class TestSubmissionForm(forms.Form):
     answers = forms.CharField(widget=forms.HiddenInput)
+    # Optional so that a quiz page opened before the attempt-binding change
+    # deploys (or a stale/mismatched id) reaches the view-level "please start
+    # the test again" path instead of failing form validation.
+    attempt_pk = forms.IntegerField(required=False)
 
     def clean_answers(self):
         data = self.cleaned_data["answers"]

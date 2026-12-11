@@ -10,9 +10,21 @@
     {% else %}
       <span class="badge bg-danger">Failed</span>
     {% endif %}
-  <small class="text-muted ms-2">(Required: {{ attempt.template.pass_percentage|floatformat:0 }}% to pass)</small>
+    {% if uses_snapshot %}
+      <small class="text-muted ms-2">(Required: {{ snapshot_pass_percentage|floatformat:0 }}% to pass)</small>
+    {% else %}
+      <small class="text-muted ms-2">(Required: {{ attempt.template.pass_percentage|floatformat:0 }}% to pass)</small>
+    {% endif %}
   </p>
   <hr/>
+
+  {% if not uses_snapshot %}
+    <div class="alert alert-warning">
+      This result was recorded before question snapshots were introduced. The
+      questions shown below are the <strong>current</strong> question-bank
+      versions and may have changed since this attempt was graded.
+    </div>
+  {% endif %}
 
   {% comment %}Delete button for authorised instructors / staff{% endcomment %}
   {% if request.user == attempt.student or request.user == attempt.instructor or request.user == attempt.template.created_by or role_access.written_test_delete %}
@@ -23,91 +35,23 @@
   {% endif %}
 
   <div class="list-group">
-    {% for ans in attempt.answers.all %}
-      {% with q=ans.question %}
-      {# Highlight card if the student's answer was incorrect #}
-      <div class="list-group-item {% if not ans.is_correct %}border-danger bg-light{% endif %}">
-        <div class="d-flex justify-content-between">
-          <div>
-            <strong>Q{{ q.qnum }}.</strong>
-            <div class="question-text mt-1">{{ q.question_text|safe }}</div>
-          </div>
-          <div class="text-end">
-            {% if ans.is_correct %}
-              <span class="badge bg-success">Correct</span>
-            {% else %}
-              <span class="badge bg-danger">Incorrect</span>
-            {% endif %}
-          </div>
-        </div>
-
-        <ul class="list-group list-group-flush mt-2">
-          {% if q.option_a %}
-            <li class="{% if 'A' == q.correct_answer %}list-group-item list-group-item-success{% elif 'A' == ans.selected_answer %}list-group-item list-group-item-danger{% else %}list-group-item{% endif %}">
-              <strong>A.</strong>
-              <span class="ms-2">{{ q.option_a|safe }}</span>
-              {% if 'A' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">✓</span>
-              {% endif %}
-              {% if 'A' == ans.selected_answer and 'A' != q.correct_answer %}
-                <span class="ms-2 badge bg-danger">Your answer</span>
-              {% elif 'A' == ans.selected_answer and 'A' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">Your answer</span>
-              {% endif %}
-            </li>
-          {% endif %}
-          {% if q.option_b %}
-            <li class="{% if 'B' == q.correct_answer %}list-group-item list-group-item-success{% elif 'B' == ans.selected_answer %}list-group-item list-group-item-danger{% else %}list-group-item{% endif %}">
-              <strong>B.</strong>
-              <span class="ms-2">{{ q.option_b|safe }}</span>
-              {% if 'B' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">✓</span>
-              {% endif %}
-              {% if 'B' == ans.selected_answer and 'B' != q.correct_answer %}
-                <span class="ms-2 badge bg-danger">Your answer</span>
-              {% elif 'B' == ans.selected_answer and 'B' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">Your answer</span>
-              {% endif %}
-            </li>
-          {% endif %}
-          {% if q.option_c %}
-            <li class="{% if 'C' == q.correct_answer %}list-group-item list-group-item-success{% elif 'C' == ans.selected_answer %}list-group-item list-group-item-danger{% else %}list-group-item{% endif %}">
-              <strong>C.</strong>
-              <span class="ms-2">{{ q.option_c|safe }}</span>
-              {% if 'C' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">✓</span>
-              {% endif %}
-              {% if 'C' == ans.selected_answer and 'C' != q.correct_answer %}
-                <span class="ms-2 badge bg-danger">Your answer</span>
-              {% elif 'C' == ans.selected_answer and 'C' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">Your answer</span>
-              {% endif %}
-            </li>
-          {% endif %}
-          {% if q.option_d %}
-            <li class="{% if 'D' == q.correct_answer %}list-group-item list-group-item-success{% elif 'D' == ans.selected_answer %}list-group-item list-group-item-danger{% else %}list-group-item{% endif %}">
-              <strong>D.</strong>
-              <span class="ms-2">{{ q.option_d|safe }}</span>
-              {% if 'D' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">✓</span>
-              {% endif %}
-              {% if 'D' == ans.selected_answer and 'D' != q.correct_answer %}
-                <span class="ms-2 badge bg-danger">Your answer</span>
-              {% elif 'D' == ans.selected_answer and 'D' == q.correct_answer %}
-                <span class="ms-2 badge bg-success">Your answer</span>
-              {% endif %}
-            </li>
-          {% endif %}
-        </ul>
-
-        {% if q.explanation %}
-          <div class="explanation mt-2 text-muted">
-            {{ q.explanation|safe }}
-          </div>
-        {% endif %}
-      </div>
-      {% endwith %}
-    {% endfor %}
+    {% if uses_snapshot %}
+      {% comment %}Render the attempt's own snapshot — every question in the
+      test, including any the student left unanswered.{% endcomment %}
+      {% for row in snapshot_rows %}
+        {% with sq=row.question ans=row.answer %}
+          {% include "written_test/includes/result_question.html" %}
+        {% endwith %}
+      {% endfor %}
+    {% else %}
+      {% comment %}Legacy attempt without a snapshot: live question content
+      with the banner above.{% endcomment %}
+      {% for ans in attempt.answers.all %}
+        {% with sq=ans.question %}
+          {% include "written_test/includes/result_question.html" %}
+        {% endwith %}
+      {% endfor %}
+    {% endif %}
   </div>
 </div>
 {% endblock %}

@@ -76,7 +76,7 @@ class TestQuestionUpdateNotifications(TestCase):
             correct_answer="A",
             explanation="This is a test explanation.",
             updated_by=self.instructor1,
-            last_updated=timezone.now().date(),
+            last_updated=timezone.now(),
         )
 
     def test_instructors_notified_on_question_update(self):

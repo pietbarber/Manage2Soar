@@ -22,6 +22,20 @@ User = get_user_model()
 
 class QuizFlowTests(TestCase):
 
+    def begin_attempt(self, student):
+        """Start a test the way the UI does: POST quiz-start, then return the
+        created in-progress attempt (with its snapshot)."""
+        start_url = reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        resp = self.client.post(start_url)
+        self.assertEqual(
+            resp.status_code, 302, "Expected start to redirect to the quiz"
+        )
+        return WrittenTestAttempt.objects.get(
+            template=self.tmpl,
+            student=student,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+        )
+
     def test_student_submission_records_attempt_and_scores(self):
         """
         Simulate a student submitting answers to a written test and verify:
@@ -43,9 +57,13 @@ class QuizFlowTests(TestCase):
             assignment, "Assignment does not exist or is already completed"
         )
 
-        # POST answers (1 correct, 1 incorrect)
+        # Start the attempt, then POST answers (1 correct, 1 incorrect)
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         resp = self.client.post(submit_url, payload)
         self.assertEqual(
             resp.status_code, 302, f"Expected redirect, got {resp.status_code}"
@@ -137,9 +155,13 @@ class QuizFlowTests(TestCase):
         self.assertIn("option_a", questions[0])
 
     def test_submit_creates_attempt_and_answers(self):
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
         # 1 correct (A), 1 wrong (C)
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         resp = self.client.post(submit_url, payload)
         # should redirect to result page
         self.assertEqual(resp.status_code, 302)
@@ -175,9 +197,13 @@ class QuizFlowTests(TestCase):
         asn.instructor = instructor
         asn.save(update_fields=["instructor"])
 
-        # Submit answers
+        # Start, then submit answers
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         resp = self.client.post(submit_url, payload)
         self.assertEqual(resp.status_code, 302)
 
@@ -207,8 +233,12 @@ class QuizFlowTests(TestCase):
         asn.instructor = instructor
         asn.save(update_fields=["instructor"])
 
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         response = self.client.post(submit_url, payload)
 
         self.assertEqual(response.status_code, 302)
@@ -220,12 +250,20 @@ class QuizFlowTests(TestCase):
         self.assertFalse(completion_qs.filter(user=self.student).exists())
 
     def test_invalid_payload_returns_error(self):
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
         # malformed JSON
-        resp = self.client.post(submit_url, {"answers": "{bad json"})
-        # should render the start template with form errors
+        resp = self.client.post(
+            submit_url,
+            {"answers": "{bad json", "attempt_pk": attempt.pk},
+        )
+        # should re-render the quiz from the attempt snapshot with form errors
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Invalid answer payload")
+        # The attempt is still in progress — nothing was finalized.
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_IN_PROGRESS)
+        self.assertIsNone(attempt.score_percentage)
 
     def test_completion_creates_instruction_report_with_persistent_link(self):
         """Test that completing a written test creates an InstructionReport with a link to the result."""
@@ -237,9 +275,13 @@ class QuizFlowTests(TestCase):
         self.tmpl.created_by = instructor
         self.tmpl.save()
 
-        # Submit answers
+        # Start, then submit answers
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         resp = self.client.post(submit_url, payload)
         self.assertEqual(resp.status_code, 302)
 
@@ -318,8 +360,12 @@ class QuizFlowTests(TestCase):
         self.client.logout()
         self.client.login(username="staff-submit", password="pass")
 
+        attempt = self.begin_attempt(staff_user)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         response = self.client.post(submit_url, payload)
 
         self.assertEqual(response.status_code, 302)
@@ -339,9 +385,13 @@ class QuizFlowTests(TestCase):
 
         self.client.logout()
         self.client.login(username="instructor-admin-submit", password="pass")
+        attempt = self.begin_attempt(admin)
         response = self.client.post(
             reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk]),
-            {"answers": json.dumps({"1": "A", "2": "C"})},
+            {
+                "answers": json.dumps({"1": "A", "2": "C"}),
+                "attempt_pk": attempt.pk,
+            },
         )
 
         self.assertEqual(response.status_code, 302)
@@ -354,8 +404,12 @@ class QuizFlowTests(TestCase):
             template=self.tmpl, student=self.student
         ).delete()
 
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         response = self.client.post(submit_url, payload)
 
         self.assertEqual(response.status_code, 302)
@@ -376,8 +430,12 @@ class QuizFlowTests(TestCase):
         self.tmpl.created_by = self.student
         self.tmpl.save(update_fields=["created_by"])
 
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         response = self.client.post(submit_url, payload)
 
         self.assertEqual(response.status_code, 302)
@@ -397,8 +455,12 @@ class QuizFlowTests(TestCase):
         ).delete()
         Notification.objects.all().delete()
 
+        attempt = self.begin_attempt(self.student)
         submit_url = reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk])
-        payload = {"answers": json.dumps({"1": "A", "2": "C"})}
+        payload = {
+            "answers": json.dumps({"1": "A", "2": "C"}),
+            "attempt_pk": attempt.pk,
+        }
         response = self.client.post(submit_url, payload)
 
         self.assertEqual(response.status_code, 302)
@@ -454,13 +516,14 @@ class WrittenTestDeleteTests(TestCase):
         )
         self.tmpl.questions.add(self.q1, through_defaults={"order": 1})
 
-        # Create attempt
+        # Create attempt (a finalized historical attempt)
         self.attempt = WrittenTestAttempt.objects.create(
             template=self.tmpl,
             student=self.student,
             instructor=self.instructor,
             score_percentage=85.0,
             passed=True,
+            status=WrittenTestAttempt.STATUS_COMPLETED,
         )
 
         # Create answer
