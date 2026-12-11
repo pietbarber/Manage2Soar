@@ -753,21 +753,30 @@ def _generate_roster_legacy(
             # Resolve the effective members per (assignment, role), preferring
             # the normalized row exactly like DutyAssignment.get_member_for_role()
             # and ortools_scheduler's boundary seeding: a row's member wins over
-            # a stale legacy field, a row whose member was cleared suppresses it,
+            # a stale legacy field, a null row shadows only its matching legacy
+            # field, a row for a role without a legacy field still contributes,
             # and a row mirrored onto its legacy field counts once.
-            members_by_row: dict[int, set[int]] = defaultdict(set)
-            for assignment_id, member_id in DutyAssignmentRole.objects.filter(
-                assignment__in=boundary_rows, member__isnull=False
-            ).values_list("assignment_id", "member_id"):
-                members_by_row[assignment_id].add(member_id)
+            rows_by_assignment: dict[int, dict[str, int | None]] = defaultdict(dict)
+            for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
+                assignment__in=boundary_rows
+            ).values_list("assignment_id", "role_key", "member_id"):
+                rows_by_assignment[assignment_id][role_key] = member_id
             for assignment in boundary_rows:
-                member_ids = members_by_row.get(assignment.id)
-                if member_ids is None:
-                    member_ids = {
-                        getattr(assignment, f"{field_name}_id")
-                        for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
-                        if getattr(assignment, f"{field_name}_id")
-                    }
+                role_rows = rows_by_assignment.get(assignment.id, {})
+                member_ids = {
+                    member_id for member_id in role_rows.values() if member_id
+                }
+                shadowed_fields = {
+                    f"{field_name}_id"
+                    for role_key, field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.items()
+                    if role_key in role_rows
+                }
+                member_ids.update(
+                    member_id
+                    for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
+                    if f"{field_name}_id" not in shadowed_fields
+                    and (member_id := getattr(assignment, f"{field_name}_id"))
+                )
                 for member_id in member_ids:
                     member_weekend_anchor.setdefault(member_id, set()).add(anchor)
 

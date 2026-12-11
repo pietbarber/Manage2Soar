@@ -1516,9 +1516,7 @@ def extract_scheduling_data(
                 continue
             anchor = _weekend_key(assignment.date)
             row_members = members_by_row.get(assignment.id, {})
-            member_ids = {
-                member_id for member_id in row_members.values() if member_id
-            }
+            member_ids = {member_id for member_id in row_members.values() if member_id}
             shadowed_fields = {
                 f"{field_name}_id"
                 for role_key, field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.items()

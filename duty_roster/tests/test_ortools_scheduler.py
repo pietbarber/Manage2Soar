@@ -256,6 +256,58 @@ class ORToolsSchedulerBasicTests(TestCase):
         self.assertNotIn((self.do1.id, date(2026, 3, 7)), data.prior_weekends)
         self.assertIn((self.towpilot1.id, date(2026, 2, 21)), data.prior_weekends)
 
+    def test_extract_scheduling_data_closing_window_covers_max_spacing_lag(self):
+        """The closing boundary window reaches the maximum spacing lag.
+
+        A trailing window of only 7 days past the range end misses weekends
+        the spacing objective still charges for: the penalty reaches 3 weeks,
+        so a published Sunday 2026-04-19 (anchored on Saturday 2026-04-18,
+        the lag-3 successor of March's last weekend) must be loaded.
+        """
+        clear_operational_season_cache()
+        DutyAssignment.objects.create(
+            date=date(2026, 4, 19), instructor=self.instructor1, is_scheduled=True
+        )
+        data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)
+        self.assertIn((self.instructor1.id, date(2026, 4, 18)), data.prior_weekends)
+
+    def test_extract_scheduling_data_boundary_merges_rows_and_legacy_per_role(self):
+        """A row for one role must not discard legacy members of other roles.
+
+        On a boundary assignment, a normalized row for one role coexisting
+        with a legacy field for another role must seed both members: the row
+        wins only for its own role, and a null row shadows only its matching
+        legacy field.
+        """
+        boundary = DutyAssignment.objects.create(
+            date=date(2026, 2, 28), instructor=self.instructor1, is_scheduled=True
+        )
+        # Drop the instructor row the post_save signal mirrored so the legacy
+        # field is the only record for that role, then add a row for an
+        # unrelated role on the same assignment.
+        DutyAssignmentRole.objects.filter(
+            assignment=boundary, role_key="instructor"
+        ).delete()
+        DutyAssignmentRole.objects.create(
+            assignment=boundary, role_key="towpilot", member=self.towpilot1
+        )
+        # A null row shadows only its matching legacy field: the cleared
+        # duty_officer row must not touch the legacy instructor field beside it.
+        mixed = DutyAssignment.objects.create(
+            date=date(2026, 2, 14), duty_officer=self.do1, is_scheduled=True
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=mixed, role_key="duty_officer"
+        ).update(member=None)
+        DutyAssignment.objects.filter(pk=mixed.pk).update(instructor=self.multi)
+
+        data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)
+
+        self.assertIn((self.instructor1.id, date(2026, 2, 28)), data.prior_weekends)
+        self.assertIn((self.towpilot1.id, date(2026, 2, 28)), data.prior_weekends)
+        self.assertIn((self.multi.id, date(2026, 2, 14)), data.prior_weekends)
+        self.assertNotIn((self.do1.id, date(2026, 2, 14)), data.prior_weekends)
+
     def test_scheduler_initialization(self):
         """Test that DutyRosterScheduler initializes without errors."""
         data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)

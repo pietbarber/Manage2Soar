@@ -703,7 +703,10 @@ class TestLegacyWeekendAnchorSeed:
     def test_closing_seed_cleared_row_shadows_legacy_field(self):
         # DutyAssignment.date is unique, so this needs its own assignment: a row
         # whose member was cleared must still suppress the legacy field rather
-        # than resurrect the member the row replaced.
+        # than resurrect the member the row replaced. Suppression means the
+        # member is no longer committed to the boundary weekend, so they stay
+        # bookable; a single-day range keeps that deterministic (over a full
+        # month the per-month cap could exhaust the slots before Feb 28).
         shadowed = self._create_dual_member("seed_legacy_shadow")
 
         cleared = DutyAssignment.objects.create(
@@ -718,17 +721,54 @@ class TestLegacyWeekendAnchorSeed:
         clear_operational_season_cache()
         roster = generate_roster_legacy(
             roles=["instructor", "towpilot"],
-            start_date=date(2026, 2, 1),
+            start_date=date(2026, 2, 28),
             end_date=date(2026, 2, 28),
         )
 
         feb28_slots = next(
             entry["slots"] for entry in roster if entry["date"] == date(2026, 2, 28)
         )
-        assert shadowed.id not in feb28_slots.values(), (
-            "a cleared row must shadow its legacy field, not resurrect the "
-            "member it replaced for Saturday 2026-02-28"
+        assert shadowed.id in feb28_slots.values(), (
+            "a cleared row shadows its legacy field: the member the row "
+            "replaced is no longer committed to the 2026-02-28 weekend and "
+            "must stay bookable"
         )
+
+    def test_closing_seed_unrelated_row_keeps_legacy_member(self):
+        # A normalized row for one role must not discard a legacy-only member
+        # of another role on the same boundary assignment; ortools_scheduler
+        # merges per role for exactly this reason.
+        legacy_only = self._create_dual_member("seed_unrelated_legacy")
+        row_member = self._create_dual_member("seed_unrelated_row")
+        closing = DutyAssignment.objects.create(
+            date=date(2026, 3, 1),
+            is_scheduled=True,
+        )
+        # Set the legacy field via queryset.update so no row is mirrored: the
+        # legacy field is the only record for the instructor role, while a row
+        # exists for an unrelated role.
+        DutyAssignment.objects.filter(pk=closing.pk).update(instructor=legacy_only)
+        DutyAssignmentRole.objects.create(
+            assignment=closing, role_key="towpilot", member=row_member
+        )
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 2, 28),
+            end_date=date(2026, 2, 28),
+        )
+
+        feb28_slots = next(
+            entry["slots"] for entry in roster if entry["date"] == date(2026, 2, 28)
+        )
+        assert legacy_only.id not in feb28_slots.values(), (
+            "a legacy-only member on a boundary assignment carrying an "
+            "unrelated role row must still block Saturday 2026-02-28"
+        )
+        assert (
+            row_member.id not in feb28_slots.values()
+        ), "the normalized row member must block Saturday 2026-02-28"
 
     def test_regeneration_ignores_assignments_inside_the_range(self):
         # Regenerating a published weekend must not reject the members that
