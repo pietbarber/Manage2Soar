@@ -291,6 +291,18 @@ def my_swap_requests(request):
         status="open"
     )[:10]
 
+    # Compute current blackout conflicts on offers so warnings reflect
+    # blackout records as of page load, not the persisted stale field.
+    blackout_dates = set(
+        MemberBlackout.objects.filter(member=member).values_list("date", flat=True)
+    )
+    for req in open_requests:
+        for offer in req.offers.all():
+            offer.has_blackout_conflict = (
+                offer.offer_type == "swap"
+                and offer.proposed_swap_date in blackout_dates
+            )
+
     context = {
         "open_requests": open_requests,
         "resolved_requests": resolved_requests,
@@ -626,7 +638,9 @@ def _build_volunteer_opportunities(member, today):
 @active_member_required
 def swap_request_detail(request, request_id):
     """View details of a specific swap request."""
-    swap_request = get_object_or_404(DutySwapRequest, pk=request_id)
+    swap_request = get_object_or_404(
+        DutySwapRequest.objects.prefetch_related("offers__offered_by"), pk=request_id
+    )
     member = request.user
 
     # Check if user can view this request
@@ -650,12 +664,23 @@ def swap_request_detail(request, request_id):
         messages.error(request, "You don't have permission to view this request.")
         return redirect("duty_roster:duty_calendar")
 
-    # Check for blackout conflicts on any swap offers
-    for offer in swap_request.offers.filter(offer_type="swap"):
-        if offer.proposed_swap_date:
-            offer.has_blackout_conflict = MemberBlackout.objects.filter(
-                member=swap_request.requester, date=offer.proposed_swap_date
-            ).exists()
+    # Compute current blackout conflicts (requester's blackouts) on the offer
+    # instances the template renders. The persisted is_blackout_conflict field
+    # reflects the state when the offer was saved and can be stale.
+    candidate_dates = [
+        offer.proposed_swap_date
+        for offer in swap_request.offers.all()
+        if offer.offer_type == "swap" and offer.proposed_swap_date
+    ]
+    blackout_dates = set(
+        MemberBlackout.objects.filter(
+            member=swap_request.requester, date__in=candidate_dates
+        ).values_list("date", flat=True)
+    )
+    for offer in swap_request.offers.all():
+        offer.has_blackout_conflict = (
+            offer.offer_type == "swap" and offer.proposed_swap_date in blackout_dates
+        )
 
     context = {
         "swap_request": swap_request,

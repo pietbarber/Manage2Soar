@@ -65,8 +65,9 @@
                                             {% endif %}
                                             <strong>{{ offer.offered_by.first_name }}</strong>
                                             {% if offer.offer_type == "swap" %}
-                                            wants to swap (their {{ offer.proposed_swap_date|date:"M j" }})
-                                                {% if offer.is_blackout_conflict %}
+                                            takes your {{ req.original_date|date:"M j" }} duty;
+                                            you would take their {{ offer.proposed_swap_date|date:"M j" }} duty
+                                                {% if offer.has_blackout_conflict %}
                                                 <span class="text-warning" title="This date is in your blackout period">
                                                     <i class="fas fa-exclamation-triangle"></i> Blackout conflict
                                                 </span>

@@ -27,6 +27,7 @@ from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
+from django.template.defaultfilters import date as django_date_filter
 from django.test import override_settings
 from django.urls import reverse
 
@@ -3165,3 +3166,221 @@ class TestReminderRecipientFiltering:
 
         assert bob.id in recipient_ids
         assert alice.id in recipient_ids
+
+
+# =============================================================================
+# Blackout Warning Visibility Tests (issue 1201)
+# =============================================================================
+
+# Distinctive phrase from the requester-only blackout advisory rendered in
+# request_detail.html ("You marked ... as unavailable.").
+BLACKOUT_WARNING_MARKER = "as unavailable"
+
+
+def _expected_warning_date(offer):
+    """Format the proposed swap date the same way the template does."""
+    return django_date_filter(offer.proposed_swap_date, "l, M j, Y")
+
+
+@pytest.mark.django_db
+class TestBlackoutWarningVisibility:
+    """Blackout warnings are requester-only and reflect current blackout records."""
+
+    def _detail_url(self, swap_request):
+        return reverse("duty_roster:swap_request_detail", args=[swap_request.id])
+
+    def test_requester_sees_warning_offerer_does_not(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """Requester sees the blackout warning; the offerer never does."""
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        offer = DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+        # Sanity check: the offer was saved while the blackout existed.
+        offer.refresh_from_db()
+        assert offer.is_blackout_conflict is True
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER in content
+        assert _expected_warning_date(offer) in content
+
+        client.force_login(bob)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+        assert "your blackout period" not in content
+
+    def test_third_party_viewer_does_not_see_warning(
+        self,
+        client,
+        alice,
+        bob,
+        charlie,
+        swap_request,
+        bob_duty_assignment,
+        site_config,
+    ):
+        """An authorized non-requester viewer gets no blackout warning."""
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+
+        client.force_login(charlie)
+        resp = client.get(self._detail_url(swap_request))
+        assert resp.status_code == 200
+        content = resp.content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+        assert "your blackout period" not in content
+
+    def test_removing_blackout_clears_warning_without_resave(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """Removing the requester's blackout clears the warning on reload."""
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        offer = DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+        assert offer.is_blackout_conflict is True
+
+        MemberBlackout.objects.filter(
+            member=alice, date=bob_duty_assignment.date
+        ).delete()
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+
+        # The persisted field is unchanged, proving the page uses current data.
+        offer.refresh_from_db()
+        assert offer.is_blackout_conflict is True
+
+    def test_adding_blackout_shows_warning_without_resave(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """Adding the requester's blackout after the offer shows the warning."""
+        offer = DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+        assert offer.is_blackout_conflict is False
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER in content
+
+        # The offer was never resaved.
+        offer.refresh_from_db()
+        assert offer.is_blackout_conflict is False
+
+    def test_offerer_blackout_does_not_warn_requester(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """A blackout on the offerer's own date does not trigger the warning."""
+        MemberBlackout.objects.create(member=bob, date=bob_duty_assignment.date)
+        DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+
+    def test_requester_can_accept_despite_warning(
+        self,
+        client,
+        alice,
+        bob,
+        alice_duty_assignment,
+        bob_duty_assignment,
+        swap_request,
+        site_config,
+    ):
+        """The advisory does not block acceptance; assignments swap correctly."""
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        offer = DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER in content
+
+        accept_url = reverse("duty_roster:accept_swap_offer", args=[offer.id])
+        resp = client.post(accept_url)
+        assert resp.status_code in (200, 302)
+
+        offer.refresh_from_db()
+        swap_request.refresh_from_db()
+        assert offer.status == "accepted"
+        assert swap_request.status == "fulfilled"
+
+        alice_duty_assignment.refresh_from_db()
+        bob_duty_assignment.refresh_from_db()
+        assert alice_duty_assignment.tow_pilot == bob
+        assert bob_duty_assignment.tow_pilot == alice
+
+    def test_cover_offer_shows_no_warning(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """Cover-only offers never display a replacement-date warning."""
+        MemberBlackout.objects.create(member=alice, date=bob_duty_assignment.date)
+        DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="cover",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+
+        client.force_login(alice)
+        content = client.get(self._detail_url(swap_request)).content.decode()
+        assert BLACKOUT_WARNING_MARKER not in content
+
+    def test_description_is_viewer_neutral(
+        self, client, alice, bob, swap_request, bob_duty_assignment, site_config
+    ):
+        """Swap descriptions name both members and both dates for all viewers."""
+        DutySwapOffer.objects.create(
+            swap_request=swap_request,
+            offered_by=bob,
+            offer_type="swap",
+            proposed_swap_date=bob_duty_assignment.date,
+            status="pending",
+        )
+
+        for viewer in (alice, bob):
+            client.force_login(viewer)
+            content = client.get(self._detail_url(swap_request)).content.decode()
+            assert "Alice" in content
+            assert "Bob" in content
+            assert _expected_warning_date(swap_request.offers.first()) in content
+            assert "if you take" not in content
