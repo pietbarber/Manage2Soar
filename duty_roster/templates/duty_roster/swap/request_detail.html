@@ -147,20 +147,25 @@
                                         <p class="mb-2">
                                             {% if offer.offer_type == "swap" %}
                                             <i class="fas fa-exchange-alt me-1 text-primary"></i>
-                                            <strong>Swap:</strong> Will take {{ swap_request.original_date|date:"M j" }}
-                                            if you take <strong>{{ offer.proposed_swap_date|date:"l, M j, Y" }}</strong>
-                                            {% if offer.is_blackout_conflict %}
-                                            <br>
-                                            <span class="text-warning">
-                                                <i class="fas fa-exclamation-triangle me-1"></i>
-                                                <strong>Warning:</strong> This date is in your blackout period!
-                                            </span>
-                                            {% endif %}
+                                            <strong>Swap:</strong>
+                                            {{ offer.offered_by.first_name }} takes
+                                            {{ swap_request.requester.first_name }}'s {{ swap_request.original_date|date:"M j" }} duty,
+                                            and {{ swap_request.requester.first_name }} takes
+                                            {{ offer.offered_by.first_name }}'s
+                                            <strong>{{ offer.proposed_swap_date|date:"l, M j, Y" }}</strong> duty.
                                             {% else %}
                                             <i class="fas fa-hand-holding-heart me-1 text-success"></i>
                                             <strong>Cover:</strong> Will take {{ swap_request.original_date|date:"M j" }} - no swap needed
                                             {% endif %}
                                         </p>
+
+                                        {% if is_requester and offer.has_blackout_conflict %}
+                                        <div class="alert alert-warning mt-2 mb-0" role="alert">
+                                            <i class="fas fa-exclamation-triangle me-1"></i>
+                                            You marked <strong>{{ offer.proposed_swap_date|date:"l, M j, Y" }}</strong> as unavailable.
+                                            Accepting this swap assigns you {{ swap_request.get_role_title }} duty that day.
+                                        </div>
+                                        {% endif %}
 
                                         {% if offer.notes %}
                                         <p class="text-muted mb-0">
@@ -220,10 +225,11 @@
                 <strong>Resolved!</strong>
                 {{ swap_request.accepted_offer.offered_by.first_name }} is
                 {% if swap_request.accepted_offer.offer_type == "swap" %}
-                swapping with you - they take {{ swap_request.original_date|date:"M j" }},
-                you take {{ swap_request.accepted_offer.proposed_swap_date|date:"M j" }}.
+                swapping with {{ swap_request.requester.first_name }} -
+                {{ swap_request.accepted_offer.offered_by.first_name }} takes {{ swap_request.original_date|date:"M j" }},
+                {{ swap_request.requester.first_name }} takes {{ swap_request.accepted_offer.proposed_swap_date|date:"M j" }}.
                 {% else %}
-                covering your duty on {{ swap_request.original_date|date:"M j" }}.
+                covering {{ swap_request.requester.first_name }}'s duty on {{ swap_request.original_date|date:"M j" }}.
                 {% endif %}
             </div>
             {% endif %}
