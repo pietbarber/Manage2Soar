@@ -636,3 +636,57 @@ class TestLegacyWeekendAnchorSeed:
             "an opted-in member should still be bookable on the Sunday "
             "after serving the anchored Saturday"
         )
+
+    def test_published_closing_weekend_blocks_opted_out_member(self):
+        # Sunday 2026-03-01 follows the February range being generated but
+        # shares its weekend anchor with Saturday 2026-02-28. The closing
+        # boundary seed must reject the published member for February 28.
+        member = self._create_dual_member("closing_optout_1")
+        DutyAssignment.objects.create(
+            date=date(2026, 3, 1),
+            instructor=member,
+            is_scheduled=True,
+        )
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 2, 1),
+            end_date=date(2026, 2, 28),
+        )
+
+        feb28_slots = next(
+            entry["slots"] for entry in roster if entry["date"] == date(2026, 2, 28)
+        )
+        assert member.id not in feb28_slots.values(), (
+            "an opted-out member published on Sunday 2026-03-01 must not also "
+            "be booked on Saturday 2026-02-28 of the same weekend anchor"
+        )
+
+    def test_regeneration_ignores_assignments_inside_the_range(self):
+        # Regenerating a published weekend must not reject the members that
+        # the publish is about to replace: assignments inside the requested
+        # range are excluded from the seed, so the opening weekend stays
+        # bookable for them.
+        member = self._create_dual_member("regen_optout_1")
+        DutyAssignment.objects.create(
+            date=date(2026, 3, 7),
+            instructor=member,
+            is_scheduled=True,
+        )
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 3, 7),
+            end_date=date(2026, 3, 8),
+        )
+
+        assigned_days = {
+            entry["date"] for entry in roster if member.id in entry["slots"].values()
+        }
+        assert assigned_days == {date(2026, 3, 7)}, (
+            "the member of an assignment being replaced should still be "
+            "bookable on the regenerated Saturday; only the weekend-double "
+            "rule may block the Sunday of the same anchor"
+        )

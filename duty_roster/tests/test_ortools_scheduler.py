@@ -16,6 +16,7 @@ from django.test import TestCase
 
 from duty_roster.models import (
     DutyAssignment,
+    DutyAssignmentRole,
     DutyAvoidance,
     DutyPairing,
     DutyPreference,
@@ -25,6 +26,7 @@ from duty_roster.models import (
 from duty_roster.ortools_scheduler import (
     MAX_ASSIGNMENT_CONCENTRATION_WEIGHT,
     ROLE_SPLIT_BALANCE_WEIGHT,
+    WEEKEND_SPACING_CONSISTENCY_WEIGHT,
     WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS,
     DutyRosterScheduler,
     SchedulingData,
@@ -169,6 +171,57 @@ class ORToolsSchedulerBasicTests(TestCase):
         self.assertEqual(data.prior_role_counts[self.instructor1.id, "instructor"], 1)
         self.assertEqual(data.prior_role_counts[self.towpilot1.id, "towpilot"], 1)
         self.assertEqual(data.prior_assignment_counts[self.instructor1.id], 1)
+
+    def test_extract_scheduling_data_merges_normalized_rows_and_legacy_fields(self):
+        """Normalized rows and legacy fields are merged per (assignment, role).
+
+        The normalized row wins exactly like DutyAssignment.get_member_for_role(),
+        rows mirrored onto legacy fields are not counted twice, and a row whose
+        member was cleared suppresses the stale legacy fallback.
+        """
+        normalized_only = DutyAssignment.objects.create(
+            date=date(2026, 2, 7), is_scheduled=True
+        )
+        DutyAssignmentRole.objects.create(
+            assignment=normalized_only, role_key="instructor", member=self.instructor1
+        )
+        # Mirrored representation: the legacy field plus the row its post_save
+        # signal syncs from it — this assignment counts once per role.
+        DutyAssignment.objects.create(
+            date=date(2026, 2, 14), instructor=self.multi, is_scheduled=True
+        )
+        # Cleared row: the normalized member=None shadows the legacy field.
+        cleared = DutyAssignment.objects.create(
+            date=date(2026, 2, 21), duty_officer=self.do1, is_scheduled=True
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=cleared, role_key="duty_officer"
+        ).update(member=None)
+
+        data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)
+
+        self.assertEqual(data.prior_assignment_counts[self.instructor1.id], 1)
+        self.assertEqual(data.prior_role_counts[self.instructor1.id, "instructor"], 1)
+        self.assertEqual(data.prior_assignment_counts[self.multi.id], 1)
+        self.assertEqual(data.prior_role_counts[self.multi.id, "instructor"], 1)
+        self.assertEqual(data.prior_assignment_counts.get(self.do1.id, 0), 0)
+        self.assertEqual(
+            data.prior_role_counts.get((self.do1.id, "duty_officer"), 0), 0
+        )
+
+    def test_extract_scheduling_data_seeds_closing_boundary_weekend(self):
+        """Published assignments after the range seed the closing boundary.
+
+        Generating February 2026 with March 1 already published must record the
+        February 28 weekend anchor in prior_weekends, so an opted-out member
+        behind the published March 1 is not offered February 28 as well.
+        """
+        clear_operational_season_cache()
+        DutyAssignment.objects.create(
+            date=date(2026, 3, 1), instructor=self.instructor1, is_scheduled=True
+        )
+        data = extract_scheduling_data(year=2026, month=2, roles=self.test_roles)
+        self.assertIn((self.instructor1.id, date(2026, 2, 28)), data.prior_weekends)
 
     def test_scheduler_initialization(self):
         """Test that DutyRosterScheduler initializes without errors."""
@@ -794,6 +847,50 @@ class ORToolsHardConstraintsTests(ORToolsSchedulerTestBase):
         pref.allow_weekend_double = True
         self.assertIn(
             DutyRosterScheduler(data).solve()["status"], ("OPTIMAL", "FEASIBLE")
+        )
+
+    def test_chunk_split_weekend_is_not_double_charged_in_spacing_objective(self):
+        """A weekend split across chunks is penalized once, not twice.
+
+        The member served Saturday October 31 in an earlier chunk (recorded in
+        prior_weekends) and now works November 1 and November 7. The October 31
+        anchor is the lag-1 predecessor of November 7's weekend, so the
+        carryover penalty applies; the in-chunk repeat pair covering the same
+        two weekends must be skipped or the spacing burden doubles.
+        """
+        nov1, nov7 = date(2026, 11, 1), date(2026, 11, 7)
+        data = SchedulingData(
+            members=[self.member1],
+            duty_days=[nov1, nov7],
+            roles=["instructor"],
+            preferences={
+                self.member1.id: DutyPreference.objects.get(member=self.member1)
+            },
+            blackouts=set(),
+            avoidances=set(),
+            pairings=set(),
+            role_scarcity={"instructor": {"scarcity_score": 1.0}},
+            earliest_duty_day=nov1,
+            prior_weekends={(self.member1.id, date(2026, 10, 31))},
+        )
+        scheduler = DutyRosterScheduler(data)
+        scheduler._create_decision_variables()
+        scheduler.model.Add(scheduler.x[self.member1.id, "instructor", nov1] == 1)
+        scheduler.model.Add(scheduler.x[self.member1.id, "instructor", nov7] == 1)
+        terms = []
+        scheduler._add_weekend_spacing_soft_constraints(terms)
+        scheduler.model.Maximize(sum(terms))
+        status = scheduler.solver.Solve(scheduler.model)
+        self.assertIn(scheduler.solver.StatusName(status), ("OPTIMAL", "FEASIBLE"))
+
+        # Only the carryover charge for November 7 plus the consistency term
+        # on the same penalty-weighted burden may remain. Before the fix the
+        # in-chunk repeat pair added a second lag-1 penalty for the same
+        # October 31 / November 7 adjacency.
+        lag1 = WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS[1]
+        self.assertEqual(
+            scheduler.solver.ObjectiveValue(),
+            -(lag1 + WEEKEND_SPACING_CONSISTENCY_WEIGHT * lag1),
         )
 
     def test_preferred_day_is_respected_when_feasible(self):

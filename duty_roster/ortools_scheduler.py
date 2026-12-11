@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from django.db.models import Q
 from ortools.sat.python import cp_model
 
 from duty_roster.models import (
@@ -1026,6 +1027,14 @@ class DutyRosterScheduler:
                     if (member.id, earlier) in self.data.prior_weekends:
                         objective_terms.append(-penalty * assigned_weekend)
                         burden_terms.append((penalty, assigned_weekend))
+                    if (member.id, weekend) in self.data.prior_weekends:
+                        # This weekend is already recorded in prior_weekends
+                        # because the member served it in an earlier chunk, so
+                        # the carryover branch above charges assignments
+                        # landing next to it. Skip the in-chunk repeat pair as
+                        # well, or a weekend split across chunks is penalized
+                        # twice for the same adjacency.
+                        continue
                     later_weekend = weekend + timedelta(weeks=lag_weeks)
                     assigned_later = worked.get(later_weekend)
                     if assigned_later is None:
@@ -1403,17 +1412,36 @@ def extract_scheduling_data(
     prior_weekends: set[tuple[int, date]] = set()
     if duty_days:
         season_start = date(range_start.year, 1, 1)
-        prior_rows = DutyAssignment.objects.filter(
-            date__gte=season_start, date__lt=range_start, is_scheduled=True
+        prior_rows = list(
+            DutyAssignment.objects.filter(
+                date__gte=season_start, date__lt=range_start, is_scheduled=True
+            )
         )
         role_fields = {
             role: field_name
             for role in roles
             if (field_name := DUTY_ROLE_TO_ASSIGNMENT_FIELD.get(role))
         }
+        # Merge both assignment representations per (assignment, role),
+        # preferring the normalized row exactly like
+        # DutyAssignment.get_member_for_role(): a row's member wins even when
+        # the legacy field holds someone else, and a row with a cleared member
+        # suppresses the legacy fallback. Counting one member per pair also
+        # keeps rows mirrored onto legacy fields from being counted twice.
+        normalized_member_by_row = {}
+        for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
+            assignment__in=prior_rows
+        ).values_list("assignment_id", "role_key", "member_id"):
+            normalized_member_by_row[(assignment_id, role_key)] = member_id
         for assignment in prior_rows:
-            for role, field_name in role_fields.items():
-                member_id = getattr(assignment, field_name)
+            for role in roles:
+                row_key = (assignment.id, role)
+                if row_key in normalized_member_by_row:
+                    member_id = normalized_member_by_row[row_key]
+                elif role in role_fields:
+                    member_id = getattr(assignment, role_fields[role])
+                else:
+                    member_id = None
                 if member_id:
                     prior_assignment_counts[member_id] = (
                         prior_assignment_counts.get(member_id, 0) + 1
@@ -1421,28 +1449,24 @@ def extract_scheduling_data(
                     key = (member_id, role)
                     prior_role_counts[key] = prior_role_counts.get(key, 0) + 1
 
-        for role, member_id in DutyAssignmentRole.objects.filter(
-            assignment__in=prior_rows,
-            role_key__in=[role for role in roles if role not in role_fields],
-            member__isnull=False,
-        ).values_list("role_key", "member_id"):
-            prior_assignment_counts[member_id] = (
-                prior_assignment_counts.get(member_id, 0) + 1
-            )
-            key = (member_id, role)
-            prior_role_counts[key] = prior_role_counts.get(key, 0) + 1
-
         # Weekend rest applies across every role, including dynamic roles and
-        # assignments outside the current role subset and calendar year.
-        recent_rows = DutyAssignment.objects.filter(
-            date__gte=range_start - timedelta(days=22),
-            date__lt=range_start,
+        # assignments outside the current role subset and calendar year. Seed
+        # both range boundaries: an assignment published just after the range
+        # can share a weekend anchor with the range's last duty days (e.g. a
+        # Sunday published after a Saturday-ending range), and the trailing
+        # week covers every such collision.
+        boundary_rows = DutyAssignment.objects.filter(
+            Q(
+                date__gte=range_start - timedelta(days=22),
+                date__lt=range_start,
+            )
+            | Q(date__gt=range_end, date__lte=range_end + timedelta(days=7)),
             is_scheduled=True,
         )
         all_role_fields = [
             f"{name}_id" for name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
         ]
-        for assignment in recent_rows:
+        for assignment in boundary_rows:
             if assignment.date.weekday() not in (5, 6):
                 continue
             for field_name in all_role_fields:
@@ -1450,7 +1474,7 @@ def extract_scheduling_data(
                 if member_id:
                     prior_weekends.add((member_id, _weekend_key(assignment.date)))
         for assignment_date, member_id in DutyAssignmentRole.objects.filter(
-            assignment__in=recent_rows, member__isnull=False
+            assignment__in=boundary_rows, member__isnull=False
         ).values_list("assignment__date", "member_id"):
             if assignment_date.weekday() in (5, 6):
                 prior_weekends.add((member_id, _weekend_key(assignment_date)))
