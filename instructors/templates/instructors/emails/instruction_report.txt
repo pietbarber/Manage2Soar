@@ -1,3 +1,4 @@
+{% load plain_text %}{% autoescape off %}
 {% if is_update %}UPDATED {% endif %}Instruction Report
 {{ club_name }}
 {{ report_date|date:"l, F j, Y" }}
@@ -26,10 +27,11 @@ SCORE LEGEND:
 
 {% endif %}{% if report_text %}INSTRUCTOR NOTES
 ----------------
-{{ report_text|striptags }}
+{{ report_text|plain_text }}
 
 {% endif %}{% if logbook_url %}View your training record: {{ logbook_url }}
 
 {% endif %}---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

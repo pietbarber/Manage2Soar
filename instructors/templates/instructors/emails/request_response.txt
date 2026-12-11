@@ -1,3 +1,4 @@
+{% autoescape off %}
 Instruction Request {{ response_status }}
 {{ club_name }}
 
@@ -30,3 +31,4 @@ View the duty calendar: {{ calendar_url }}
 ---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

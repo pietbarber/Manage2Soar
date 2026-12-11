@@ -230,6 +230,26 @@ class TestInstructionReportEmail:
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
         EMAIL_DEV_MODE=False,
     )
+    def test_plain_text_email_decodes_rich_text_entities(
+        self, site_config, instruction_report
+    ):
+        instruction_report.report_text = (
+            "<p>AT&T and R&D. Wind &amp; lift&nbsp; didn&rsquo;t cooperate.</p>"
+        )
+        mail.outbox.clear()
+
+        send_instruction_report_email(instruction_report)
+
+        email = mail.outbox[0]
+        assert "AT&T and R&D." in email.body
+        assert "Wind & lift  didn’t cooperate." in email.body
+        assert "&amp;" not in email.body
+        assert "&nbsp;" not in email.body
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        EMAIL_DEV_MODE=False,
+    )
     def test_update_subject_prefix(self, site_config, instruction_report):
         """Test that update email has 'Updated:' prefix."""
         mail.outbox.clear()

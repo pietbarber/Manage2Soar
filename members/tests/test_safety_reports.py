@@ -308,6 +308,24 @@ class TestSafetyReportNotifications:
         # Should NOT contain the actual reporter's name
         assert "Test Member" not in email.body
 
+    def test_email_plain_text_decodes_rich_text_entities(
+        self, client, active_member, safety_officer
+    ):
+        client.login(username="testmember", password="testpass123")
+        response = client.post(
+            reverse("members:safety_report_submit"),
+            {
+                "observation": "<p>Wind &amp; lift&nbsp; didn&rsquo;t cooperate.</p>",
+                "is_anonymous": False,
+            },
+        )
+
+        assert response.status_code == 302
+        email = mail.outbox[0]
+        assert "Wind & lift  didn’t cooperate." in email.body
+        assert "&amp;" not in email.body
+        assert "&nbsp;" not in email.body
+
     def test_no_email_when_no_safety_officers(self, client, active_member):
         """Test that no email is sent when no safety officers are configured."""
         # No safety officers exist

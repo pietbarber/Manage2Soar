@@ -1,4 +1,5 @@
-{% load member_extras %}New Instruction Request
+{% load member_extras %}{% autoescape off %}
+New Instruction Request
 {{ club_name }}
 
 Hello {{ instructor.first_name }},
@@ -43,3 +44,4 @@ Please review this request and respond at your earliest convenience.
 ---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

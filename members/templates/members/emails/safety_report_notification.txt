@@ -1,3 +1,4 @@
+{% load plain_text %}{% autoescape off %}
 🛡️ NEW SAFETY REPORT SUBMITTED
 
 {{ club_name }}
@@ -14,7 +15,7 @@ Status:            {{ report.get_status_display }}
 OBSERVATION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-{{ report.observation|striptags }}
+{{ report.observation|plain_text }}
 
 ACTION REQUIRED
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -33,3 +34,4 @@ Visit the safety officer dashboard to:
 
 This message was sent automatically by the {{ club_name }} safety reporting system.
 {% if site_url %}{{ site_url }}{% endif %}
+{% endautoescape %}

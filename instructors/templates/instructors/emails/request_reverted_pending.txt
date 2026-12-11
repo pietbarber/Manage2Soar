@@ -1,3 +1,4 @@
+{% autoescape off %}
 Instruction Request Back to Pending Review
 {{ club_name }}
 
@@ -20,3 +21,4 @@ You can also browse other duty dates here:
 ---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

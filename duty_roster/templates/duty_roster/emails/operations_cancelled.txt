@@ -1,3 +1,4 @@
+{% autoescape off %}
 ❌ Operations Cancelled - {{ ops_date }}
 ================================================================================
 
@@ -15,3 +16,4 @@ View Duty Roster: {{ roster_url }}
 
 - Manage2Soar Automated Notification
   {{ club_name }}
+{% endautoescape %}
