@@ -1486,7 +1486,13 @@ def extract_scheduling_data(
                     date__gte=range_start - timedelta(days=22),
                     date__lt=range_start,
                 )
-                | Q(date__gt=range_end, date__lte=range_end + timedelta(days=7)),
+                | Q(
+                    date__gt=range_end,
+                    date__lte=range_end
+                    + timedelta(
+                        weeks=max(WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS), days=1
+                    ),
+                ),
                 is_scheduled=True,
             )
         )
@@ -1499,30 +1505,31 @@ def extract_scheduling_data(
         # across every role, so a row on a role outside the current subset still
         # contributes its member.
         #
-        # Row presence decides whether rows or the legacy fields answer, so an
-        # assignment that has rows is resolved from rows alone. A row whose
-        # member was cleared therefore suppresses the legacy field, exactly as
-        # the cumulative counts above and get_member_for_role() do.
-        members_by_row: dict[int, set[int]] = {}
-        assignments_with_rows: set[int] = set()
-        for assignment_id, member_id in DutyAssignmentRole.objects.filter(
+        # Merge per role: null rows shadow only their matching legacy field.
+        members_by_row: dict[int, dict[str, int | None]] = {}
+        for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
             assignment__in=boundary_rows
-        ).values_list("assignment_id", "member_id"):
-            assignments_with_rows.add(assignment_id)
-            if member_id:
-                members_by_row.setdefault(assignment_id, set()).add(member_id)
+        ).values_list("assignment_id", "role_key", "member_id"):
+            members_by_row.setdefault(assignment_id, {})[role_key] = member_id
         for assignment in boundary_rows:
             if assignment.date.weekday() not in (5, 6):
                 continue
             anchor = _weekend_key(assignment.date)
-            if assignment.id in assignments_with_rows:
-                member_ids = members_by_row.get(assignment.id, set())
-            else:
-                member_ids = {
-                    member_id
-                    for field_name in all_role_fields
-                    if (member_id := getattr(assignment, field_name))
-                }
+            row_members = members_by_row.get(assignment.id, {})
+            member_ids = {
+                member_id for member_id in row_members.values() if member_id
+            }
+            shadowed_fields = {
+                f"{field_name}_id"
+                for role_key, field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.items()
+                if role_key in row_members
+            }
+            member_ids.update(
+                member_id
+                for field_name in all_role_fields
+                if field_name not in shadowed_fields
+                and (member_id := getattr(assignment, field_name))
+            )
             for member_id in member_ids:
                 prior_weekends.add((member_id, anchor))
 
