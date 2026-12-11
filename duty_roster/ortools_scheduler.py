@@ -15,9 +15,12 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from django.db.models import Q
 from ortools.sat.python import cp_model
 
 from duty_roster.models import (
+    DutyAssignment,
+    DutyAssignmentRole,
     DutyAvoidance,
     DutyPairing,
     DutyPreference,
@@ -40,10 +43,26 @@ def _member_has_role(member: Member, role: str) -> bool:
     return member_has_role(member, role)
 
 
+def _weekend_key(day: date) -> date:
+    """Return the Saturday anchoring a Saturday or Sunday duty day."""
+    return day - timedelta(days=(day.weekday() - 5) % 7)
+
+
 # Constants
-PAIRING_MULTIPLIER = 3  # Weight multiplier for preferred pairings
+PAIRING_BONUS_WEIGHT = (
+    40  # Modest per-day bonus for co-scheduling a preferred pair. Kept well below
+    # FAIRNESS_PENALTY_WEIGHT so a fair number of duty days dominates; the bonus
+    # mostly aligns the rarer partner's duties with the more frequent partner,
+    # who may still have unpaired extras.
+)
 FAIRNESS_PENALTY_WEIGHT = (
-    200  # Weight for penalizing deviation from average assignments
+    200  # Weight for the first (most valuable) fair assignment step
+)
+FAIRNESS_STEP_DECREMENT = (
+    40  # Each additional assignment up to target is worth this much less
+)
+FAIRNESS_MIN_STEP_WEIGHT = (
+    20  # Floor so later steps still nudge the solver toward the target
 )
 MAX_ASSIGNMENT_CONCENTRATION_WEIGHT = (
     120  # Extra penalty for high single-member assignment concentration
@@ -57,12 +76,12 @@ WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS = {
     3: 5,
 }
 WEEKEND_SPACING_CONSISTENCY_WEIGHT = 4
-# Keep this high enough that spacing preferences remain active for typical
-# month-sized schedules with several eligible members.
-MAX_WEEKEND_SPACING_PAIR_TERMS = 1200
-# Avoid adding spacing soft-terms on very large models where objective expansion
-# can dominate solve time.
-MAX_WEEKEND_SPACING_DECISION_VARS = 500
+# Spacing is modeled per member-weekend (not per member-day), which is far
+# cheaper and lets it stay enabled on full two-month chunks. The guard remains
+# as a last-resort safety valve for unusually huge problems.
+MAX_WEEKEND_SPACING_PAIR_TERMS = 25000
+# Bonus for assigning a member on their preferred day of the weekend (sat/sun).
+PREFERRED_DAY_BONUS_WEIGHT = 20
 
 ROLE_PERCENT_FIELD_MAP = {
     "instructor": "instructor_percent",
@@ -94,6 +113,16 @@ class SchedulingData:
     role_percent_basis: dict[str, str] = field(default_factory=dict)
     month_span: int = 1
     prior_assignments: dict[str, int | None] = field(default_factory=dict)
+    # Assignment counts already scheduled earlier in the season, keyed by member
+    # id. Used to balance cumulative load when the season is generated in chunks.
+    prior_assignment_counts: dict[int, int] = field(default_factory=dict)
+    prior_role_counts: dict[tuple[int, str], int] = field(default_factory=dict)
+    # Already-scheduled weekend anchors outside this scheduling range: the
+    # weekend preceding the range and, when a day was published just after the
+    # range, the trailing weekend the range shares with it. Both are treated as
+    # committed history by the weekend-double constraint and the spacing
+    # objective. Keyed by (member_id, Saturday anchor of the weekend).
+    prior_weekends: set[tuple[int, date]] = field(default_factory=set)
 
 
 class DutyRosterScheduler:
@@ -131,8 +160,8 @@ class DutyRosterScheduler:
         self._adjacent_spacing_constraints_added = 0
 
         # Configure solver parameters
-        self.solver.parameters.max_time_in_seconds = 10.0
-        self.solver.parameters.num_search_workers = 4
+        self.solver.parameters.max_time_in_seconds = 30.0
+        self.solver.parameters.num_search_workers = 8
         self.solver.parameters.log_search_progress = False  # Set to True for debugging
 
     def _create_decision_variables(self):
@@ -302,8 +331,9 @@ class DutyRosterScheduler:
         2. Avoidance constraints (can't work with certain members)
         3. One assignment per day (no double-booking)
         4. Anti-repeat constraint (no same role on consecutive days)
-        5. Adjacent-weekend spacing for opted-out members
-        6. Max assignments per month
+        5. Adjacent-weekend same-role spacing
+        6. Weekend doubles only for opted-in members
+        7. Max assignments per month
 
         Additional eligibility constraints (role qualification, blackout,
         dont_schedule/suspended, and role-percentage gating) are enforced during
@@ -324,9 +354,12 @@ class DutyRosterScheduler:
         if self.enforce_anti_repeat:
             self._add_anti_repeat_constraints()
 
-        # Constraint 5: Adjacent-weekend spacing for members who opt out
+        # Constraint 5: Adjacent-weekend same-role spacing
         if self.enforce_adjacent_weekend_spacing:
             self._add_adjacent_weekend_spacing_constraints()
+
+        # Constraint 5b: No Saturday+Sunday double unless the member opted in
+        self._add_weekend_double_constraints()
 
         # Constraint 6: Max assignments per month
         self._add_max_assignments_constraints()
@@ -373,7 +406,7 @@ class DutyRosterScheduler:
         If (m1, m2) is in avoidances, then at most one of m1 or m2 can be assigned
         on any given day (across all roles).
         """
-        for m1_id, m2_id in self.data.avoidances:
+        for m1_id, m2_id in sorted(self.data.avoidances):
             for day in self.data.duty_days:
                 # Collect all assignments for m1 on this day
                 m1_assignments = [
@@ -466,8 +499,8 @@ class DutyRosterScheduler:
         """
         Constraint: selected members cannot repeat the same role on adjacent weekends.
 
-        For members with allow_weekend_double=False, assignment on weekend N blocks
-        assignment to the same role/day-of-week on weekend N+1.
+        Assignment on weekend N blocks assignment to the same role/day-of-week
+        on weekend N+1 when sufficient candidates are available.
 
         This is intentionally narrower than a full "any duty on adjacent weekends"
         block to reduce infeasibility in sparse rosters while still addressing
@@ -508,14 +541,38 @@ class DutyRosterScheduler:
                     continue
 
                 for member in self.data.members:
-                    if self._member_allows_weekend_double(member.id):
-                        continue
-
                     key1 = (member.id, role, day1)
                     key2 = (member.id, role, day2)
                     if key1 in self.x and key2 in self.x:
                         self.model.Add(self.x[key1] + self.x[key2] <= 1)
                         self._adjacent_spacing_constraints_added += 1
+
+    def _add_weekend_double_constraints(self):
+        """Constraint: at most one assignment per weekend unless opted in.
+
+        ``allow_weekend_double`` means a member is willing to work both Saturday
+        and Sunday of the same weekend. Members who did not opt in are limited to
+        a single assignment across that weekend, in any role.
+        """
+        weekend_days: dict[date, list[date]] = {}
+        for day in self.data.duty_days:
+            if day.weekday() in (5, 6):
+                weekend_days.setdefault(_weekend_key(day), []).append(day)
+
+        for member in self.data.members:
+            if self._member_allows_weekend_double(member.id):
+                continue
+            for days in weekend_days.values():
+                assignments = [
+                    self.x[member.id, role, day]
+                    for role in self.data.roles
+                    for day in days
+                    if (member.id, role, day) in self.x
+                ]
+                if (member.id, _weekend_key(days[0])) in self.data.prior_weekends:
+                    self.model.Add(sum(assignments) == 0)
+                elif len(days) >= 2 and len(assignments) > 1:
+                    self.model.Add(sum(assignments) <= 1)
 
     def _add_max_assignments_constraints(self):
         """
@@ -577,6 +634,49 @@ class DutyRosterScheduler:
             if key in self.x and alternative_candidates:
                 self.model.Add(self.x[key] == 0)
 
+    def _compute_assignment_targets(self):
+        """Compute how many slots each qualified member should pick up.
+
+        Targets balance cumulative season load: prior assignments from earlier
+        chunks are subtracted from a rounded fair cumulative share. The
+        cumulative target also indexes the concave fairness reward so members who
+        fell behind in earlier chunks are pulled back up.
+        """
+        self.total_slots = len(self.data.duty_days) * len(self.data.roles)
+        self.qualified_members = [
+            m
+            for m in self.data.members
+            if any(
+                (m.id, role, day) in self.x
+                for role in self.data.roles
+                for day in self.data.duty_days
+            )
+        ]
+        self.member_targets = {}
+        self.target_cumulative = 0
+        if not self.qualified_members or self.total_slots == 0:
+            return
+
+        prior_counts = self.data.prior_assignment_counts
+        prior_total = sum(prior_counts.get(m.id, 0) for m in self.qualified_members)
+        cumulative_slots = prior_total + self.total_slots
+        avg_assignments = cumulative_slots / len(self.qualified_members)
+        # Round half up to the nearest fair cumulative share. A floor target is
+        # degenerate: with a fixed chunk total, piling extras onto a few members
+        # costs the same as spreading them, so the fairness term stops flattening
+        # the load. Never let the share collapse to 0 when slots are scarcer than
+        # members, or the same degeneracy returns.
+        target_cumulative = max(1, int(avg_assignments + 0.5))
+        self.target_cumulative = target_cumulative
+        logger.debug(
+            f"Fairness targets: {len(self.qualified_members)} qualified members, "
+            f"prior={prior_total}, cumulative avg={avg_assignments:.2f}, "
+            f"target={target_cumulative}"
+        )
+        for member in self.qualified_members:
+            prior_load = prior_counts.get(member.id, 0)
+            self.member_targets[member.id] = max(0, target_cumulative - prior_load)
+
     def _add_objective_function(self):
         """
         Add objective function to maximize member satisfaction and fairness.
@@ -595,6 +695,8 @@ class DutyRosterScheduler:
         logger.info("Building objective function...")
         objective_terms = []
 
+        self._compute_assignment_targets()
+
         # Soft constraint 1: Role preference weighting
         for member in self.data.members:
             for role in self.data.roles:
@@ -603,11 +705,20 @@ class DutyRosterScheduler:
                         weight = self._calculate_preference_weight(member, role)
                         objective_terms.append(weight * self.x[member.id, role, day])
 
-        # Soft constraint 2: Pairing affinity bonus
-        # Cache member_assigned_on_day indicators to avoid creating duplicates for each pairing
+        # Soft constraint 2: Modest pairing affinity bonus. Fairness dominates the
+        # duty-day counts; this only nudges same-day co-assignment for preferred
+        # pairs, so the rarer partner's duties tend to coincide with the more
+        # frequent partner while the frequent partner can still have extras.
+        # Indicators are only needed for paired members, which keeps the model
+        # small; weekend spacing uses its own (cheaper) weekend indicators.
+        paired_member_ids = {
+            member_id for pairing in self.data.pairings for member_id in pairing
+        }
         member_assigned_on_day = {}
         for day in self.data.duty_days:
             for member in self.data.members:
+                if member.id not in paired_member_ids:
+                    continue
                 member_vars = [
                     self.x[member.id, role, day]
                     for role in self.data.roles
@@ -620,7 +731,7 @@ class DutyRosterScheduler:
 
         # Apply pairing bonuses using cached indicators
         for day in self.data.duty_days:
-            for m1_id, m2_id in self.data.pairings:
+            for m1_id, m2_id in sorted(self.data.pairings):
                 # Check if both members have cached assignment indicators for this day
                 if (m1_id, day) in member_assigned_on_day and (
                     m2_id,
@@ -642,11 +753,23 @@ class DutyRosterScheduler:
                         [m1_assigned.Not(), m2_assigned.Not()]
                     ).OnlyEnforceIf(both_assigned.Not())
 
-                    # Add bonus to objective
-                    pairing_bonus = 100 * (
-                        PAIRING_MULTIPLIER - 1
-                    )  # Base weight * multiplier
-                    objective_terms.append(pairing_bonus * both_assigned)
+                    objective_terms.append(PAIRING_BONUS_WEIGHT * both_assigned)
+
+        # Soft constraint 2b: Preferred weekend day (Sat/Sun). Modest weight so it
+        # breaks ties and nudges choices without overriding fairness or pairing.
+        for member in self.data.members:
+            pref = self.data.preferences.get(member.id)
+            if not pref or pref.preferred_day not in ("sat", "sun"):
+                continue
+            wanted_weekday = 5 if pref.preferred_day == "sat" else 6
+            for role in self.data.roles:
+                for day in self.data.duty_days:
+                    if day.weekday() != wanted_weekday:
+                        continue
+                    if (member.id, role, day) in self.x:
+                        objective_terms.append(
+                            PREFERRED_DAY_BONUS_WEIGHT * self.x[member.id, role, day]
+                        )
 
         # Soft constraint 3: Last duty date balancing
         for member in self.data.members:
@@ -671,29 +794,13 @@ class DutyRosterScheduler:
 
         # Soft constraint 4: Balanced assignment distribution (fairness within month)
         # Minimize variance in total assignments across qualified members
-        total_slots = len(self.data.duty_days) * len(self.data.roles)
-
-        # Identify qualified members (those who can be assigned to at least one role/day)
-        qualified_members = [
-            m
-            for m in self.data.members
-            if any(
-                (m.id, role, day) in self.x
-                for role in self.data.roles
-                for day in self.data.duty_days
-            )
-        ]
+        total_slots = self.total_slots
+        qualified_members = self.qualified_members
 
         if qualified_members:
-            avg_assignments = total_slots / len(qualified_members)
-            logger.debug(
-                f"Fairness constraint: {len(qualified_members)} qualified members, "
-                f"avg={avg_assignments:.2f} assignments/member"
-            )
-
             member_total_assignment_vars = []
 
-            # For each qualified member, penalize deviation from average
+            # For each qualified member, penalize deviation from their target
             for member in qualified_members:
                 # Collect all assignment variables for this member
                 member_assignments = [
@@ -711,23 +818,35 @@ class DutyRosterScheduler:
                     self.model.Add(total_assignments == sum(member_assignments))
                     member_total_assignment_vars.append(total_assignments)
 
-                    # Calculate deviation from average
-                    deviation = self.model.NewIntVar(
-                        -total_slots, total_slots, f"deviation_{member.id}"
-                    )
-                    self.model.Add(
-                        deviation == total_assignments - int(avg_assignments)
-                    )
+                    member_target = self.member_targets.get(member.id, 0)
+                    if member_target <= 0:
+                        continue
 
-                    # Get absolute deviation (CP-SAT requires auxiliary variable)
-                    abs_deviation = self.model.NewIntVar(
-                        0, total_slots, f"abs_dev_{member.id}"
-                    )
-                    self.model.AddAbsEquality(abs_deviation, deviation)
-
-                    # Penalize deviation (negative weight to minimize in maximization objective)
-                    # Weight of 100 makes fairness comparable to preference weights (0-100)
-                    objective_terms.append(-FAIRNESS_PENALTY_WEIGHT * abs_deviation)
+                    # Concave fairness reward indexed by the member's *cumulative*
+                    # season level, not just this chunk. The first level they have
+                    # not yet reached is worth the most, and each later level is
+                    # worth less. Because the weight depends on the absolute level
+                    # (prior assignments + this chunk), members who fell behind in
+                    # earlier chunks get the strongest pull and catch up, while
+                    # members already at target get no reward and step aside. This
+                    # is what flattens the season-wide spread even though each
+                    # chunk is solved independently.
+                    prior_load = self.data.prior_assignment_counts.get(member.id, 0)
+                    for level in range(prior_load + 1, self.target_cumulative + 1):
+                        step = level - prior_load
+                        reached = self.model.NewBoolVar(
+                            f"fair_level_{member.id}_{level}"
+                        )
+                        self.model.Add(total_assignments >= step).OnlyEnforceIf(reached)
+                        self.model.Add(total_assignments <= step - 1).OnlyEnforceIf(
+                            reached.Not()
+                        )
+                        step_weight = max(
+                            FAIRNESS_MIN_STEP_WEIGHT,
+                            FAIRNESS_PENALTY_WEIGHT
+                            - (level - 1) * FAIRNESS_STEP_DECREMENT,
+                        )
+                        objective_terms.append(step_weight * reached)
 
             if member_total_assignment_vars:
                 # Soft cap concentration by penalizing the single busiest member's load.
@@ -743,9 +862,7 @@ class DutyRosterScheduler:
             self._add_role_split_balance_soft_constraints(objective_terms)
 
             # Soft constraint 6: Weekend spacing preference and consistency
-            self._add_weekend_spacing_soft_constraints(
-                objective_terms, member_assigned_on_day
-            )
+            self._add_weekend_spacing_soft_constraints(objective_terms)
 
         # Set objective: maximize total weighted satisfaction
         self.model.Maximize(sum(objective_terms))
@@ -767,7 +884,6 @@ class DutyRosterScheduler:
                 role
                 for role in self.data.roles
                 if self._is_member_eligible_for_role(member, role)
-                and any((member.id, role, day) in self.x for day in self.data.duty_days)
             ]
             if len(eligible_roles) < 2:
                 continue
@@ -795,9 +911,6 @@ class DutyRosterScheduler:
                     for day in self.data.duty_days
                     if (member.id, role, day) in self.x
                 ]
-                if not role_vars:
-                    continue
-
                 count_var = self.model.NewIntVar(
                     0,
                     max_days,
@@ -809,6 +922,11 @@ class DutyRosterScheduler:
             if len(role_count_vars) < 2:
                 continue
 
+            prior_by_role = {
+                role: self.data.prior_role_counts.get((member.id, role), 0)
+                for role in role_targets
+            }
+            prior_total = sum(prior_by_role.values())
             total_var = self.model.NewIntVar(
                 0,
                 max_days,
@@ -816,7 +934,7 @@ class DutyRosterScheduler:
             )
             self.model.Add(total_var == sum(role_count_vars.values()))
 
-            abs_bound = denominator * max_days
+            abs_bound = denominator * (max_days + prior_total)
             for role, target in role_targets.items():
                 count_var = role_count_vars.get(role)
                 if count_var is None:
@@ -828,7 +946,9 @@ class DutyRosterScheduler:
                     f"role_split_dev_{member.id}_{role}",
                 )
                 self.model.Add(
-                    deviation == denominator * count_var - target * total_var
+                    deviation
+                    == denominator * (count_var + prior_by_role[role])
+                    - target * (total_var + prior_total)
                 )
 
                 abs_deviation = self.model.NewIntVar(
@@ -839,36 +959,51 @@ class DutyRosterScheduler:
                 self.model.AddAbsEquality(abs_deviation, deviation)
                 objective_terms.append(-ROLE_SPLIT_BALANCE_WEIGHT * abs_deviation)
 
-    def _add_weekend_spacing_soft_constraints(
-        self, objective_terms, member_assigned_on_day
-    ):
-        """Add soft penalties favoring wider and more consistent weekly spacing."""
-        if len(self.data.duty_days) < 2:
+    def _add_weekend_spacing_soft_constraints(self, objective_terms):
+        """Add soft penalties favoring wider and more consistent weekend spacing.
+
+        Works on per-member *weekend* indicators rather than per-day indicators.
+        That is much smaller (members x weekends, not members x days x roles), so
+        spacing stays active on full two-month chunks where the previous per-day
+        formulation had to be skipped for size reasons.
+        """
+        if not self.data.duty_days:
             return
 
-        sorted_days = sorted(set(self.data.duty_days))
-        if len(sorted_days) < 2:
+        weekend_days: dict[date, list[date]] = {}
+        for day in self.data.duty_days:
+            if day.weekday() in (5, 6):
+                weekend_days.setdefault(_weekend_key(day), []).append(day)
+        weekends = sorted(weekend_days)
+        if not weekends or (len(weekends) < 2 and not self.data.prior_weekends):
             return
 
-        if len(self.x) > MAX_WEEKEND_SPACING_DECISION_VARS:
-            logger.info(
-                "Skipping weekend spacing soft objective for this run: "
-                f"{len(self.x)} decision vars exceeds "
-                f"{MAX_WEEKEND_SPACING_DECISION_VARS}"
-            )
-            return
-
-        candidate_pair_terms = 0
+        # member_worked_weekend[member_id][weekend_saturday] = BoolVar that is 1
+        # iff the member has any assignment during that weekend.
+        member_worked_weekend: dict[int, dict[date, cp_model.IntVar]] = {}
         for member in self.data.members:
-            for day1 in sorted_days:
-                if (member.id, day1) not in member_assigned_on_day:
+            worked = {}
+            for weekend in weekends:
+                member_vars = [
+                    self.x[member.id, role, day]
+                    for role in self.data.roles
+                    for day in weekend_days[weekend]
+                    if (member.id, role, day) in self.x
+                ]
+                if not member_vars:
                     continue
+                worked_var = self.model.NewBoolVar(
+                    f"worked_weekend_{member.id}_{weekend}"
+                )
+                self.model.AddMaxEquality(worked_var, member_vars)
+                worked[weekend] = worked_var
+            if worked:
+                member_worked_weekend[member.id] = worked
 
-                for lag_weeks in WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS:
-                    day2 = day1 + timedelta(days=7 * lag_weeks)
-                    if (member.id, day2) in member_assigned_on_day:
-                        candidate_pair_terms += 1
-
+        candidate_pair_terms = sum(
+            len(worked) * len(WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS)
+            for worked in member_worked_weekend.values()
+        )
         if candidate_pair_terms > MAX_WEEKEND_SPACING_PAIR_TERMS:
             logger.info(
                 "Skipping weekend spacing soft objective for this run: "
@@ -881,27 +1016,64 @@ class DutyRosterScheduler:
         member_spacing_burden_upper_bound = {}
 
         for member in self.data.members:
-            burden_terms = []
+            worked = member_worked_weekend.get(member.id)
+            if not worked:
+                continue
 
-            for day1 in sorted_days:
-                assigned_day1 = member_assigned_on_day.get((member.id, day1))
-                if assigned_day1 is None:
+            # prior_weekends also holds the *closing* boundary: an assignment
+            # published just after this range can share the anchor of the range's
+            # last duty days (a Sunday published after a Saturday-ending range).
+            # Spacing must charge that adjacency in both directions, otherwise an
+            # in-chunk weekend next to the published one goes unpenalized.
+            burden_terms = []
+            for weekend in weekends:
+                assigned_weekend = worked.get(weekend)
+                if assigned_weekend is None:
                     continue
 
                 for lag_weeks, penalty in WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS.items():
-                    day2 = day1 + timedelta(days=7 * lag_weeks)
-                    assigned_day2 = member_assigned_on_day.get((member.id, day2))
-                    if assigned_day2 is None:
+                    # History before the range: this weekend sits next to a
+                    # weekend the member already served.
+                    if (member.id, weekend - timedelta(weeks=lag_weeks)) in (
+                        self.data.prior_weekends
+                    ):
+                        objective_terms.append(-penalty * assigned_weekend)
+                        burden_terms.append((penalty, assigned_weekend))
+                    if (member.id, weekend) in self.data.prior_weekends:
+                        # This weekend is already recorded in prior_weekends
+                        # because the member served it in an earlier chunk, so
+                        # the carryover branch above charges assignments
+                        # landing next to it. Skip the in-chunk repeat pair as
+                        # well, or a weekend split across chunks is penalized
+                        # twice for the same adjacency.
+                        continue
+
+                    later_weekend = weekend + timedelta(weeks=lag_weeks)
+                    if (member.id, later_weekend) in self.data.prior_weekends:
+                        # History after the range (closing boundary): a weekend
+                        # published just after this range sits at the same lag
+                        # later than this in-chunk weekend. Prior history has no
+                        # in-chunk variable to multiply against, so charge the
+                        # adjacency directly on this weekend's variable. Each
+                        # (weekend, lag) pair is visited once, so the charge
+                        # happens exactly once.
+                        objective_terms.append(-penalty * assigned_weekend)
+                        burden_terms.append((penalty, assigned_weekend))
+                        continue
+
+                    assigned_later = worked.get(later_weekend)
+                    if assigned_later is None:
                         continue
 
                     repeat_pair = self.model.NewBoolVar(
-                        f"repeat_{member.id}_{day1}_{lag_weeks}w"
+                        f"repeat_weekend_{member.id}_{weekend}_{lag_weeks}w"
                     )
                     self.model.AddMultiplicationEquality(
-                        repeat_pair, [assigned_day1, assigned_day2]
+                        repeat_pair, [assigned_weekend, assigned_later]
                     )
 
-                    # Smaller gaps incur stronger penalties; 3-week repeats are penalized lightly.
+                    # Smaller gaps incur stronger penalties; 3-week repeats are
+                    # penalized lightly.
                     objective_terms.append(-penalty * repeat_pair)
                     burden_terms.append((penalty, repeat_pair))
 
@@ -965,7 +1137,7 @@ class DutyRosterScheduler:
         # Return actual percent
         return percent
 
-    def solve(self, timeout_seconds: float = 10.0) -> dict[str, Any]:
+    def solve(self, timeout_seconds: float = 30.0) -> dict[str, Any]:
         """
         Build constraint model and solve for optimal duty roster.
 
@@ -1257,6 +1429,108 @@ def extract_scheduling_data(
                 if field_name:
                     prior_assignments[role] = getattr(previous_assignment, field_name)
 
+    # Cumulative assignment counts already scheduled earlier in the season. This
+    # lets chunked season generation balance total load: later chunks see who has
+    # already served and give them fewer slots.
+    prior_assignment_counts: dict[int, int] = {}
+    prior_role_counts: dict[tuple[int, str], int] = {}
+    prior_weekends: set[tuple[int, date]] = set()
+    if duty_days:
+        season_start = date(range_start.year, 1, 1)
+        prior_rows = list(
+            DutyAssignment.objects.filter(
+                date__gte=season_start, date__lt=range_start, is_scheduled=True
+            )
+        )
+        role_fields = {
+            role: field_name
+            for role in roles
+            if (field_name := DUTY_ROLE_TO_ASSIGNMENT_FIELD.get(role))
+        }
+        # Merge both assignment representations per (assignment, role),
+        # preferring the normalized row exactly like
+        # DutyAssignment.get_member_for_role(): a row's member wins even when
+        # the legacy field holds someone else, and a row with a cleared member
+        # suppresses the legacy fallback. Counting one member per pair also
+        # keeps rows mirrored onto legacy fields from being counted twice.
+        normalized_member_by_row = {}
+        for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
+            assignment__in=prior_rows
+        ).values_list("assignment_id", "role_key", "member_id"):
+            normalized_member_by_row[(assignment_id, role_key)] = member_id
+        for assignment in prior_rows:
+            for role in roles:
+                row_key = (assignment.id, role)
+                if row_key in normalized_member_by_row:
+                    member_id = normalized_member_by_row[row_key]
+                elif role in role_fields:
+                    member_id = getattr(assignment, role_fields[role])
+                else:
+                    member_id = None
+                if member_id:
+                    prior_assignment_counts[member_id] = (
+                        prior_assignment_counts.get(member_id, 0) + 1
+                    )
+                    key = (member_id, role)
+                    prior_role_counts[key] = prior_role_counts.get(key, 0) + 1
+
+        # Weekend rest applies across every role, including dynamic roles and
+        # assignments outside the current role subset and calendar year. Seed
+        # both range boundaries: an assignment published just after the range
+        # can share a weekend anchor with the range's last duty days (e.g. a
+        # Sunday published after a Saturday-ending range), and the trailing
+        # week covers every such collision.
+        boundary_rows = list(
+            DutyAssignment.objects.filter(
+                Q(
+                    date__gte=range_start - timedelta(days=22),
+                    date__lt=range_start,
+                )
+                | Q(
+                    date__gt=range_end,
+                    date__lte=range_end
+                    + timedelta(
+                        weeks=max(WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS), days=1
+                    ),
+                ),
+                is_scheduled=True,
+            )
+        )
+        all_role_fields = [
+            f"{name}_id" for name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
+        ]
+        # Resolve the effective members here too, with normalized rows winning
+        # exactly like the cumulative counts above: a stale legacy field must
+        # not bar a member the row already replaced. Weekend rest applies
+        # across every role, so a row on a role outside the current subset still
+        # contributes its member.
+        #
+        # Merge per role: null rows shadow only their matching legacy field.
+        members_by_row: dict[int, dict[str, int | None]] = {}
+        for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
+            assignment__in=boundary_rows
+        ).values_list("assignment_id", "role_key", "member_id"):
+            members_by_row.setdefault(assignment_id, {})[role_key] = member_id
+        for assignment in boundary_rows:
+            if assignment.date.weekday() not in (5, 6):
+                continue
+            anchor = _weekend_key(assignment.date)
+            row_members = members_by_row.get(assignment.id, {})
+            member_ids = {member_id for member_id in row_members.values() if member_id}
+            shadowed_fields = {
+                f"{field_name}_id"
+                for role_key, field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.items()
+                if role_key in row_members
+            }
+            member_ids.update(
+                member_id
+                for field_name in all_role_fields
+                if field_name not in shadowed_fields
+                and (member_id := getattr(assignment, field_name))
+            )
+            for member_id in member_ids:
+                prior_weekends.add((member_id, anchor))
+
     return SchedulingData(
         members=members,
         duty_days=duty_days,
@@ -1271,6 +1545,9 @@ def extract_scheduling_data(
         role_percent_basis=role_percent_basis,
         month_span=month_span,
         prior_assignments=prior_assignments,
+        prior_assignment_counts=prior_assignment_counts,
+        prior_role_counts=prior_role_counts,
+        prior_weekends=prior_weekends,
     )
 
 
@@ -1281,7 +1558,7 @@ def generate_roster_ortools(
     exclude_dates: list[date] | set[date] | None = None,
     start_date: date | None = None,
     end_date: date | None = None,
-    timeout_seconds: float = 10.0,
+    timeout_seconds: float = 30.0,
 ) -> list[dict[str, Any]]:
     """
     Generate duty roster using OR-Tools constraint programming solver.
@@ -1296,7 +1573,7 @@ def generate_roster_ortools(
         exclude_dates: Dates to exclude from scheduling
         start_date: Optional explicit scheduling range start (inclusive)
         end_date: Optional explicit scheduling range end (inclusive)
-        timeout_seconds: Solver timeout (default: 10 seconds)
+        timeout_seconds: Solver timeout (default: 30 seconds)
 
     Returns:
         List of dicts with:

@@ -71,6 +71,40 @@ python manage.py send_maintenance_digest
 
 ---
 
+### 7. `generate_duty_dataset`
+
+Creates a synthetic roster dataset with member qualifications, preferences,
+pairings, avoidances, and blackout dates. Custom duty-percentage profiles favor
+multi-role members and use percentages totaling 100.
+
+```bash
+python manage.py generate_duty_dataset --size medium --seed 20270301
+```
+
+Use the command's `--help` for size, date-range, and cleanup options. Run
+synthetic-data commands against a throwaway database.
+
+---
+
+### 8. `evaluate_duty_scheduling`
+
+Generates synthetic data and evaluates a March–December season in two-month
+chunks by default. It reports fill, fairness, preferences, role mix, pairing,
+weekend spacing, constraint violations, and timing.
+
+```bash
+python manage.py evaluate_duty_scheduling --year 2027 --size medium --seed 20270301 --scheduler ortools --json
+```
+
+The default transaction rolls back the generated data and temporary scheduler
+configuration. `--keep-data` retains both, including season configuration changes
+and scheduled assignments, so use it only in a throwaway database. The reported
+scheduler flag does not exclude an OR-Tools-to-legacy fallback; inspect logs for
+the actual path taken. See the [optimization handoff](scheduling-optimization-handoff.md)
+for report definitions, evaluation methodology, and measured results.
+
+---
+
 ## Notes
 - All commands must be run from an activated virtual environment with Django installed.
 - Some commands may require additional arguments or environment variables (see command help with `--help`).
@@ -86,3 +120,4 @@ python manage.py send_maintenance_digest
 - [README (App Overview)](README.md)
 - [AppConfig](apps.md)
 - [Views](views.md)
+- [Scheduling optimization handoff](scheduling-optimization-handoff.md)

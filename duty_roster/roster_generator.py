@@ -10,6 +10,7 @@ from django.core.cache import cache
 
 from duty_roster.models import (
     DutyAssignment,
+    DutyAssignmentRole,
     DutyAvoidance,
     DutyPairing,
     DutyPreference,
@@ -200,6 +201,16 @@ def get_weekend_dates_in_range(start_date: date, end_date: date) -> list[date]:
             weekend_dates.append(current)
         current += timedelta(days=1)
     return weekend_dates
+
+
+def _saturday_anchor(day: date) -> date:
+    """Return the Saturday anchoring a Saturday or Sunday duty day.
+
+    Mirrors ``ortools_scheduler._weekend_key`` so both schedulers group
+    weekend days identically. Duplicated here because ortools_scheduler
+    imports this module and importing back would be circular.
+    """
+    return day - timedelta(days=(day.weekday() - 5) % 7)
 
 
 def get_previous_scheduled_assignment(anchor_date: date):
@@ -713,6 +724,67 @@ def _generate_roster_legacy(
         for b in MemberBlackout.objects.filter(date__gte=start_date, date__lte=end_date)
     }
     assignments = defaultdict(int)
+    # Mirrors the OR-Tools weekend-double constraint: a member without an
+    # allow_weekend_double opt-in gets at most one assignment per weekend.
+    # The legacy scheduler used to ignore this and silently book opted-out
+    # members onto both Saturday and Sunday.
+    # Each member maps to the set of weekend anchors they are committed to,
+    # so an opening and a closing boundary seed never overwrite each other.
+    member_weekend_anchor: dict[int, set[date]] = {}
+    if weekend_dates:
+        # Seed the tracker from assignments persisted at both range
+        # boundaries. The opening seed stops a member who served on the
+        # Saturday before this range starts from being re-booked on the
+        # Sunday inside it; the closing seed stops the mirror case where a
+        # day published after the range shares its weekend anchor with the
+        # range's last duty days. Assignments inside the requested range are
+        # excluded because publishing replaces them, so regenerating an
+        # existing roster does not reject its own members. Read both the
+        # legacy assignment fields and the normalized role rows, mirroring
+        # ortools_scheduler's prior_weekends seeding.
+        def seed_weekend_anchor(anchor: date) -> None:
+            boundary_rows = list(
+                DutyAssignment.objects.filter(
+                    date__gte=anchor,
+                    date__lte=anchor + timedelta(days=1),
+                    is_scheduled=True,
+                ).exclude(date__gte=start_date, date__lte=end_date)
+            )
+            # Resolve the effective members per (assignment, role), preferring
+            # the normalized row exactly like DutyAssignment.get_member_for_role()
+            # and ortools_scheduler's boundary seeding: a row's member wins over
+            # a stale legacy field, a null row shadows only its matching legacy
+            # field, a row for a role without a legacy field still contributes,
+            # and a row mirrored onto its legacy field counts once.
+            rows_by_assignment: dict[int, dict[str, int | None]] = defaultdict(dict)
+            for assignment_id, role_key, member_id in DutyAssignmentRole.objects.filter(
+                assignment__in=boundary_rows
+            ).values_list("assignment_id", "role_key", "member_id"):
+                rows_by_assignment[assignment_id][role_key] = member_id
+            for assignment in boundary_rows:
+                role_rows = rows_by_assignment.get(assignment.id, {})
+                member_ids = {
+                    member_id for member_id in role_rows.values() if member_id
+                }
+                shadowed_fields = {
+                    f"{field_name}_id"
+                    for role_key, field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.items()
+                    if role_key in role_rows
+                }
+                member_ids.update(
+                    member_id
+                    for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
+                    if f"{field_name}_id" not in shadowed_fields
+                    and (member_id := getattr(assignment, f"{field_name}_id"))
+                )
+                for member_id in member_ids:
+                    member_weekend_anchor.setdefault(member_id, set()).add(anchor)
+
+        opening_anchor = _saturday_anchor(weekend_dates[0])
+        seed_weekend_anchor(opening_anchor)
+        closing_anchor = _saturday_anchor(weekend_dates[-1])
+        if closing_anchor != opening_anchor:
+            seed_weekend_anchor(closing_anchor)
     default_no_preference_cap = calculate_assignment_cap(8, month_span)
 
     def last_key(m):
@@ -722,6 +794,18 @@ def _generate_roster_legacy(
 
     def eligible(role, m, day, assigned):
         p = prefs.get(m.id)
+        # Weekend-double opt-out: a member already assigned this weekend is
+        # ineligible for further days of the same weekend unless they opted
+        # in via DutyPreference.allow_weekend_double (no preference means no
+        # opt-in, matching ortools_scheduler._member_allows_weekend_double).
+        if _saturday_anchor(day) in member_weekend_anchor.get(m.id, ()) and not (
+            p and p.allow_weekend_double
+        ):
+            logger.debug(
+                f"{m.full_display_name}: Already assigned this weekend and "
+                "has not opted in to weekend doubles."
+            )
+            return False
         if not p:
             # Member has no preference set - treat as eligible with defaults
             logger.debug(
@@ -901,6 +985,9 @@ def _generate_roster_legacy(
             if sel:
                 assigned_today.add(sel)
                 assignments[sel.id] += 1
+                member_weekend_anchor.setdefault(sel.id, set()).add(
+                    _saturday_anchor(day)
+                )
                 slots[role] = sel.id
                 diagnostics[role] = None  # No diagnostic needed for filled slots
             else:
