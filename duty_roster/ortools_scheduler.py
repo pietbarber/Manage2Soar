@@ -117,7 +117,11 @@ class SchedulingData:
     # id. Used to balance cumulative load when the season is generated in chunks.
     prior_assignment_counts: dict[int, int] = field(default_factory=dict)
     prior_role_counts: dict[tuple[int, str], int] = field(default_factory=dict)
-    # Already-scheduled weekends immediately preceding this scheduling range.
+    # Already-scheduled weekend anchors outside this scheduling range: the
+    # weekend preceding the range and, when a day was published just after the
+    # range, the trailing weekend the range shares with it. Both are treated as
+    # committed history by the weekend-double constraint and the spacing
+    # objective. Keyed by (member_id, Saturday anchor of the weekend).
     prior_weekends: set[tuple[int, date]] = field(default_factory=set)
 
 
@@ -1016,6 +1020,11 @@ class DutyRosterScheduler:
             if not worked:
                 continue
 
+            # prior_weekends also holds the *closing* boundary: an assignment
+            # published just after this range can share the anchor of the range's
+            # last duty days (a Sunday published after a Saturday-ending range).
+            # Spacing must charge that adjacency in both directions, otherwise an
+            # in-chunk weekend next to the published one goes unpenalized.
             burden_terms = []
             for weekend in weekends:
                 assigned_weekend = worked.get(weekend)
@@ -1023,8 +1032,11 @@ class DutyRosterScheduler:
                     continue
 
                 for lag_weeks, penalty in WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS.items():
-                    earlier = weekend - timedelta(weeks=lag_weeks)
-                    if (member.id, earlier) in self.data.prior_weekends:
+                    # History before the range: this weekend sits next to a
+                    # weekend the member already served.
+                    if (member.id, weekend - timedelta(weeks=lag_weeks)) in (
+                        self.data.prior_weekends
+                    ):
                         objective_terms.append(-penalty * assigned_weekend)
                         burden_terms.append((penalty, assigned_weekend))
                     if (member.id, weekend) in self.data.prior_weekends:
@@ -1035,7 +1047,20 @@ class DutyRosterScheduler:
                         # well, or a weekend split across chunks is penalized
                         # twice for the same adjacency.
                         continue
+
                     later_weekend = weekend + timedelta(weeks=lag_weeks)
+                    if (member.id, later_weekend) in self.data.prior_weekends:
+                        # History after the range (closing boundary): a weekend
+                        # published just after this range sits at the same lag
+                        # later than this in-chunk weekend. Prior history has no
+                        # in-chunk variable to multiply against, so charge the
+                        # adjacency directly on this weekend's variable. Each
+                        # (weekend, lag) pair is visited once, so the charge
+                        # happens exactly once.
+                        objective_terms.append(-penalty * assigned_weekend)
+                        burden_terms.append((penalty, assigned_weekend))
+                        continue
+
                     assigned_later = worked.get(later_weekend)
                     if assigned_later is None:
                         continue
@@ -1455,29 +1480,51 @@ def extract_scheduling_data(
         # can share a weekend anchor with the range's last duty days (e.g. a
         # Sunday published after a Saturday-ending range), and the trailing
         # week covers every such collision.
-        boundary_rows = DutyAssignment.objects.filter(
-            Q(
-                date__gte=range_start - timedelta(days=22),
-                date__lt=range_start,
+        boundary_rows = list(
+            DutyAssignment.objects.filter(
+                Q(
+                    date__gte=range_start - timedelta(days=22),
+                    date__lt=range_start,
+                )
+                | Q(date__gt=range_end, date__lte=range_end + timedelta(days=7)),
+                is_scheduled=True,
             )
-            | Q(date__gt=range_end, date__lte=range_end + timedelta(days=7)),
-            is_scheduled=True,
         )
         all_role_fields = [
             f"{name}_id" for name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
         ]
+        # Resolve the effective members here too, with normalized rows winning
+        # exactly like the cumulative counts above: a stale legacy field must
+        # not bar a member the row already replaced. Weekend rest applies
+        # across every role, so a row on a role outside the current subset still
+        # contributes its member.
+        #
+        # Row presence decides whether rows or the legacy fields answer, so an
+        # assignment that has rows is resolved from rows alone. A row whose
+        # member was cleared therefore suppresses the legacy field, exactly as
+        # the cumulative counts above and get_member_for_role() do.
+        members_by_row: dict[int, set[int]] = {}
+        assignments_with_rows: set[int] = set()
+        for assignment_id, member_id in DutyAssignmentRole.objects.filter(
+            assignment__in=boundary_rows
+        ).values_list("assignment_id", "member_id"):
+            assignments_with_rows.add(assignment_id)
+            if member_id:
+                members_by_row.setdefault(assignment_id, set()).add(member_id)
         for assignment in boundary_rows:
             if assignment.date.weekday() not in (5, 6):
                 continue
-            for field_name in all_role_fields:
-                member_id = getattr(assignment, field_name)
-                if member_id:
-                    prior_weekends.add((member_id, _weekend_key(assignment.date)))
-        for assignment_date, member_id in DutyAssignmentRole.objects.filter(
-            assignment__in=boundary_rows, member__isnull=False
-        ).values_list("assignment__date", "member_id"):
-            if assignment_date.weekday() in (5, 6):
-                prior_weekends.add((member_id, _weekend_key(assignment_date)))
+            anchor = _weekend_key(assignment.date)
+            if assignment.id in assignments_with_rows:
+                member_ids = members_by_row.get(assignment.id, set())
+            else:
+                member_ids = {
+                    member_id
+                    for field_name in all_role_fields
+                    if (member_id := getattr(assignment, field_name))
+                }
+            for member_id in member_ids:
+                prior_weekends.add((member_id, anchor))
 
     return SchedulingData(
         members=members,

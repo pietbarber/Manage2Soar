@@ -663,6 +663,73 @@ class TestLegacyWeekendAnchorSeed:
             "be booked on Saturday 2026-02-28 of the same weekend anchor"
         )
 
+    def test_closing_seed_prefers_normalized_rows_over_legacy_fields(self):
+        # The normalized row wins over a stale legacy field, and a cleared row
+        # shadows its legacy field, mirroring get_member_for_role(). The member
+        # named only by a stale legacy field must not be blocked.
+        # One assignment carries a stale legacy instructor field; the
+        # normalized row for the same role names a different member. The row
+        # must win, leaving the legacy member bookable.
+        replaced_by_row = self._create_dual_member("seed_norm_win")
+        stale_legacy = self._create_dual_member("seed_stale_legacy")
+        closing = DutyAssignment.objects.create(
+            date=date(2026, 3, 1),
+            instructor=stale_legacy,
+            is_scheduled=True,
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=closing, role_key="instructor"
+        ).update(member=replaced_by_row)
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 2, 1),
+            end_date=date(2026, 2, 28),
+        )
+
+        feb28_slots = next(
+            entry["slots"] for entry in roster if entry["date"] == date(2026, 2, 28)
+        )
+        assert replaced_by_row.id not in feb28_slots.values(), (
+            "the normalized row member published on 2026-03-01 must be blocked "
+            "from Saturday 2026-02-28"
+        )
+        assert stale_legacy.id in feb28_slots.values(), (
+            "a member named only by a superseded legacy field must stay "
+            "bookable once the row has replaced them"
+        )
+
+    def test_closing_seed_cleared_row_shadows_legacy_field(self):
+        # DutyAssignment.date is unique, so this needs its own assignment: a row
+        # whose member was cleared must still suppress the legacy field rather
+        # than resurrect the member the row replaced.
+        shadowed = self._create_dual_member("seed_legacy_shadow")
+
+        cleared = DutyAssignment.objects.create(
+            date=date(2026, 3, 1),
+            instructor=shadowed,
+            is_scheduled=True,
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=cleared, role_key="instructor"
+        ).update(member=None)
+
+        clear_operational_season_cache()
+        roster = generate_roster_legacy(
+            roles=["instructor", "towpilot"],
+            start_date=date(2026, 2, 1),
+            end_date=date(2026, 2, 28),
+        )
+
+        feb28_slots = next(
+            entry["slots"] for entry in roster if entry["date"] == date(2026, 2, 28)
+        )
+        assert shadowed.id not in feb28_slots.values(), (
+            "a cleared row must shadow its legacy field, not resurrect the "
+            "member it replaced for Saturday 2026-02-28"
+        )
+
     def test_regeneration_ignores_assignments_inside_the_range(self):
         # Regenerating a published weekend must not reject the members that
         # the publish is about to replace: assignments inside the requested

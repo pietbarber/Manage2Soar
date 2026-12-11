@@ -743,20 +743,33 @@ def _generate_roster_legacy(
         # legacy assignment fields and the normalized role rows, mirroring
         # ortools_scheduler's prior_weekends seeding.
         def seed_weekend_anchor(anchor: date) -> None:
-            boundary_rows = DutyAssignment.objects.filter(
-                date__gte=anchor,
-                date__lte=anchor + timedelta(days=1),
-                is_scheduled=True,
-            ).exclude(date__gte=start_date, date__lte=end_date)
-            for assignment in boundary_rows:
-                for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values():
-                    member_id = getattr(assignment, f"{field_name}_id")
-                    if member_id:
-                        member_weekend_anchor.setdefault(member_id, set()).add(anchor)
-            for member_id in DutyAssignmentRole.objects.filter(
+            boundary_rows = list(
+                DutyAssignment.objects.filter(
+                    date__gte=anchor,
+                    date__lte=anchor + timedelta(days=1),
+                    is_scheduled=True,
+                ).exclude(date__gte=start_date, date__lte=end_date)
+            )
+            # Resolve the effective members per (assignment, role), preferring
+            # the normalized row exactly like DutyAssignment.get_member_for_role()
+            # and ortools_scheduler's boundary seeding: a row's member wins over
+            # a stale legacy field, a row whose member was cleared suppresses it,
+            # and a row mirrored onto its legacy field counts once.
+            members_by_row: dict[int, set[int]] = defaultdict(set)
+            for assignment_id, member_id in DutyAssignmentRole.objects.filter(
                 assignment__in=boundary_rows, member__isnull=False
-            ).values_list("member_id", flat=True):
-                member_weekend_anchor.setdefault(member_id, set()).add(anchor)
+            ).values_list("assignment_id", "member_id"):
+                members_by_row[assignment_id].add(member_id)
+            for assignment in boundary_rows:
+                member_ids = members_by_row.get(assignment.id)
+                if member_ids is None:
+                    member_ids = {
+                        getattr(assignment, f"{field_name}_id")
+                        for field_name in DutyAssignment.LEGACY_ROLE_TO_FIELD.values()
+                        if getattr(assignment, f"{field_name}_id")
+                    }
+                for member_id in member_ids:
+                    member_weekend_anchor.setdefault(member_id, set()).add(anchor)
 
         opening_anchor = _saturday_anchor(weekend_dates[0])
         seed_weekend_anchor(opening_anchor)

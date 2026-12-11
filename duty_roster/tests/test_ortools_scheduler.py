@@ -223,6 +223,39 @@ class ORToolsSchedulerBasicTests(TestCase):
         data = extract_scheduling_data(year=2026, month=2, roles=self.test_roles)
         self.assertIn((self.instructor1.id, date(2026, 2, 28)), data.prior_weekends)
 
+    def test_extract_scheduling_data_prior_weekends_prefers_normalized_rows(self):
+        """Boundary weekend seeding resolves members like the cumulative counts.
+
+        A normalized row replaces a stale legacy field and shadows it when its
+        member was cleared, while an assignment with no rows still falls back to
+        the legacy fields.
+        """
+        # Stale legacy field pointing at a member the row has replaced.
+        replaced = DutyAssignment.objects.create(
+            date=date(2026, 2, 28), instructor=self.multi, is_scheduled=True
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=replaced, role_key="instructor"
+        ).update(member=self.instructor1)
+        # Cleared row: the normalized member=None shadows the legacy field.
+        cleared = DutyAssignment.objects.create(
+            date=date(2026, 3, 7), duty_officer=self.do1, is_scheduled=True
+        )
+        DutyAssignmentRole.objects.filter(
+            assignment=cleared, role_key="duty_officer"
+        ).update(member=None)
+        # No rows: the legacy field answers.
+        DutyAssignment.objects.create(
+            date=date(2026, 2, 22), instructor=self.towpilot1, is_scheduled=True
+        )
+
+        data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)
+
+        self.assertIn((self.instructor1.id, date(2026, 2, 28)), data.prior_weekends)
+        self.assertNotIn((self.multi.id, date(2026, 2, 28)), data.prior_weekends)
+        self.assertNotIn((self.do1.id, date(2026, 3, 7)), data.prior_weekends)
+        self.assertIn((self.towpilot1.id, date(2026, 2, 21)), data.prior_weekends)
+
     def test_scheduler_initialization(self):
         """Test that DutyRosterScheduler initializes without errors."""
         data = extract_scheduling_data(year=2026, month=3, roles=self.test_roles)
@@ -890,6 +923,71 @@ class ORToolsHardConstraintsTests(ORToolsSchedulerTestBase):
         lag1 = WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS[1]
         self.assertEqual(
             scheduler.solver.ObjectiveValue(),
+            -(lag1 + WEEKEND_SPACING_CONSISTENCY_WEIGHT * lag1),
+        )
+
+    def _closing_spacing_objective(self, duty_days, prior_anchor):
+        """Solve a chunk forced onto every duty day and return the objective."""
+        data = SchedulingData(
+            members=[self.member1],
+            duty_days=list(duty_days),
+            roles=["instructor"],
+            preferences={
+                self.member1.id: DutyPreference.objects.get(member=self.member1)
+            },
+            blackouts=set(),
+            avoidances=set(),
+            pairings=set(),
+            role_scarcity={"instructor": {"scarcity_score": 1.0}},
+            earliest_duty_day=min(duty_days),
+            prior_weekends={(self.member1.id, prior_anchor)},
+        )
+        scheduler = DutyRosterScheduler(data)
+        scheduler._create_decision_variables()
+        for day in duty_days:
+            scheduler.model.Add(scheduler.x[self.member1.id, "instructor", day] == 1)
+        terms = []
+        scheduler._add_weekend_spacing_soft_constraints(terms)
+        scheduler.model.Maximize(sum(terms))
+        status = scheduler.solver.Solve(scheduler.model)
+        self.assertIn(scheduler.solver.StatusName(status), ("OPTIMAL", "FEASIBLE"))
+        return scheduler.solver.ObjectiveValue()
+
+    def test_closing_boundary_weekend_is_charged_in_spacing_objective(self):
+        """A published weekend after the range is penalized against.
+
+        The member worked Sunday March 1 inside this chunk while serving the
+        March 14 weekend, which prior_weekends carries as the closing boundary.
+        March 14 is two weeks after the February 28 weekend that March 1 shares,
+        so the closing adjacency must be charged even though only the earlier
+        endpoint is in the chunk.
+        """
+        mar1 = date(2026, 3, 1)
+        objective = self._closing_spacing_objective([mar1], date(2026, 3, 14))
+
+        lag2 = WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS[2]
+        # Only the closing-boundary charge may remain: with a single in-chunk
+        # weekend there is no in-chunk pair to compare, so the charge can only
+        # come from prior_weekends.
+        self.assertEqual(
+            objective,
+            -(lag2 + WEEKEND_SPACING_CONSISTENCY_WEIGHT * lag2),
+        )
+
+    def test_closing_boundary_single_in_chunk_weekend_charges_lag_one(self):
+        """A lone in-chunk weekend adjacent to the closing boundary is charged.
+
+        Sunday March 1 belongs to the weekend anchored Saturday February 28,
+        and the published March 7 weekend is its lag-1 successor. This is the
+        minimal case the closing-boundary branch exists for: no in-chunk pair
+        exists, so before the fix nothing was charged at all.
+        """
+        mar1 = date(2026, 3, 1)
+        objective = self._closing_spacing_objective([mar1], date(2026, 3, 7))
+
+        lag1 = WEEKEND_SPACING_PENALTY_BY_LAG_WEEKS[1]
+        self.assertEqual(
+            objective,
             -(lag1 + WEEKEND_SPACING_CONSISTENCY_WEIGHT * lag1),
         )
 
