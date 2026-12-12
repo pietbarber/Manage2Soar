@@ -227,7 +227,7 @@ class AttemptLifecycleTests(AttemptLifecycleTestCase):
 
     def test_repeated_start_reuses_the_in_progress_attempt(self):
         """Refresh / second tab: start is idempotent while in progress."""
-        attempt = self.begin_attempt()
+        self.begin_attempt()
         again_resp = self.client.post(
             reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
         )
