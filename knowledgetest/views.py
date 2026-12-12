@@ -305,10 +305,22 @@ class WrittenTestStartView(View):
             return redirect("knowledgetest:quiz-start", tmpl.pk)
         try:
             with transaction.atomic():
+                snapshot = build_question_snapshot(tmpl)
+                if not snapshot.get("questions"):
+                    # Refuse to start a question-less test: such an attempt
+                    # could never be graded and would trap the student.  A
+                    # template can end up empty when its questions are
+                    # deleted from the bank (CASCADE on the link table).
+                    messages.warning(
+                        request,
+                        "This test has no questions yet. "
+                        "Please contact an instructor.",
+                    )
+                    return redirect("knowledgetest:quiz-start", tmpl.pk)
                 WrittenTestAttempt.objects.create(
                     template=tmpl,
                     student=request.user,
-                    question_snapshot=build_question_snapshot(tmpl),
+                    question_snapshot=snapshot,
                 )
         except IntegrityError:
             # A concurrent start won the partial-unique-constraint race;
@@ -549,10 +561,18 @@ class WrittenTestSubmitView(View):
         if attempt is None:
             return None
         if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
-            # Reject without revealing whether the id exists.
-            raise PermissionDenied(
-                "This submission does not match your in-progress test."
+            # Reject without revealing whether the id exists: respond exactly
+            # as for a nonexistent attempt (friendly restart redirect) and log
+            # the violation server-side, so attempt ids cannot be enumerated
+            # by probing response codes.
+            logger.warning(
+                "Submission rejected for user %s: attempt_pk=%s does not "
+                "belong to them or to template %s.",
+                request.user.pk,
+                attempt_pk,
+                tmpl.pk,
             )
+            return None
         return attempt
 
     def _render_invalid(self, request, tmpl, attempt, form):
@@ -588,7 +608,21 @@ class WrittenTestSubmitView(View):
 
         with transaction.atomic():
             # Lock the attempt so concurrent submissions cannot double-finalize.
-            attempt = WrittenTestAttempt.objects.select_for_update().get(pk=attempt.pk)
+            # filter().first() (not .get()): the attempt may have been deleted
+            # (e.g. by the student in another tab) between resolving and
+            # locking it — route that into the friendly restart path, not a 500.
+            attempt = (
+                WrittenTestAttempt.objects.select_for_update()
+                .filter(pk=attempt.pk)
+                .first()
+            )
+            if attempt is None:
+                messages.warning(
+                    request,
+                    "Your test session is no longer active. "
+                    "Please start the test again.",
+                )
+                return redirect("knowledgetest:quiz-start", tmpl.pk)
             if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
                 raise PermissionDenied(
                     "This submission does not match your in-progress test."
@@ -597,20 +631,32 @@ class WrittenTestSubmitView(View):
                 messages.error(request, "This test has already been submitted.")
                 return redirect("knowledgetest:quiz-result", attempt.pk)
 
-            if not form.is_valid():
-                form.add_error(None, "Invalid answer payload")
-                return self._render_invalid(request, tmpl, attempt, form)
-            answers = form.cleaned_data["answers"]
-
             snapshot = attempt.question_snapshot or {}
             snapshot_questions = {q["qnum"]: q for q in snapshot.get("questions", [])}
             if not snapshot_questions:
+                # The snapshot captured no questions (e.g. every question was
+                # deleted from the bank between start and submit).  Such an
+                # attempt can never be graded, and leaving it in progress
+                # would trap the student in a start/submit loop, so discard
+                # it and let the next page load offer a fresh start.  Checked
+                # before payload validation so recovery works for any POST.
+                logger.warning(
+                    "Attempt %s has an empty question snapshot; deleting it "
+                    "so the student can start the test again.",
+                    attempt.pk,
+                )
+                attempt.delete()
                 messages.warning(
                     request,
                     "This test session has no recorded questions. "
                     "Please start the test again.",
                 )
                 return redirect("knowledgetest:quiz-start", tmpl.pk)
+
+            if not form.is_valid():
+                form.add_error(None, "Invalid answer payload")
+                return self._render_invalid(request, tmpl, attempt, form)
+            answers = form.cleaned_data["answers"]
 
             # Validate against the snapshot: every question must belong to
             # this test and every choice must be a populated option.

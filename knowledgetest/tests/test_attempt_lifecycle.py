@@ -22,9 +22,11 @@ import shutil
 import tempfile
 import types
 from datetime import timedelta
+from unittest import mock
 
 import pytest
 from django.contrib import admin as django_admin
+from django.contrib.auth.models import Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, models, transaction
 from django.db.migrations.executor import MigrationExecutor
@@ -42,6 +44,7 @@ from knowledgetest.models import (
     WrittenTestAttempt,
     WrittenTestTemplate,
 )
+from knowledgetest.views import WrittenTestSubmitView
 from utils.upload_entropy import upload_written_test_media
 
 try:
@@ -312,7 +315,9 @@ class AttemptLifecycleTests(AttemptLifecycleTestCase):
         )
         self.assertFalse(WrittenTestAttempt.objects.exists())
 
-    def test_submit_another_students_attempt_is_forbidden(self):
+    def test_submit_another_students_attempt_is_rejected_like_nonexistent(self):
+        """Ownership mismatch must be indistinguishable from a nonexistent id
+        (no 403-vs-302 oracle for enumerating attempt ids)."""
         attempt = self.begin_attempt()
 
         other = User.objects.create_user(
@@ -323,13 +328,16 @@ class AttemptLifecycleTests(AttemptLifecycleTestCase):
         )
         self.client.login(username="other", password="pass")
         resp = self.submit(attempt, {"1": "A", "2": "B"})
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        )
 
         attempt.refresh_from_db()
         self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_IN_PROGRESS)
         self.assertFalse(WrittenTestAnswer.objects.exists())
 
-    def test_submit_attempt_from_wrong_template_is_forbidden(self):
+    def test_submit_attempt_from_wrong_template_is_rejected_like_nonexistent(self):
         attempt = self.begin_attempt()
 
         other_tmpl = WrittenTestTemplate.objects.create(
@@ -341,7 +349,10 @@ class AttemptLifecycleTests(AttemptLifecycleTestCase):
         )
 
         resp = self.submit(attempt, {"1": "A"}, tmpl=other_tmpl)
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[other_tmpl.pk])
+        )
         attempt.refresh_from_db()
         self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_IN_PROGRESS)
 
@@ -660,3 +671,158 @@ class AdminStampingTests(TestCase):
         # a DateTimeField carrying time-of-day, not a coerced date.
         self.assertGreaterEqual(question.last_updated, before)
         self.assertLessEqual(question.last_updated, after)
+
+
+class BrokenAttemptRecoveryTests(AttemptLifecycleTestCase):
+    """A template can be emptied via CASCADE-deleted question links; an
+    attempt whose snapshot holds no questions can never be graded.  Both
+    states must resolve to a friendly restart, not a start/submit loop."""
+
+    def test_start_refuses_template_with_no_questions(self):
+        empty_tmpl = WrittenTestTemplate.objects.create(
+            name="Empty Test", pass_percentage=50
+        )
+        WrittenTestAssignment.objects.create(
+            template=empty_tmpl, student=self.student, instructor=None, completed=False
+        )
+
+        resp = self.client.post(
+            reverse("knowledgetest:quiz-start", args=[empty_tmpl.pk])
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[empty_tmpl.pk])
+        )
+        self.assertFalse(
+            WrittenTestAttempt.objects.filter(
+                template=empty_tmpl, student=self.student
+            ).exists()
+        )
+        msgs = self.messages_after_follow(resp)
+        self.assertTrue(
+            any("no questions" in m.lower() for m in msgs),
+            f"expected a 'no questions' warning, got: {msgs}",
+        )
+
+    def test_attempt_with_empty_snapshot_is_discarded_on_submit(self):
+        # The state pre-fix code could leave behind: an in-progress attempt
+        # whose snapshot captured no questions.  Submitting it must not trap
+        # the student in a warning/redirect loop.
+        WrittenTestAttempt.objects.create(
+            template=self.tmpl,
+            student=self.student,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+            question_snapshot={"questions": []},
+        )
+
+        resp = self.submit(
+            WrittenTestAttempt.objects.get(
+                template=self.tmpl,
+                student=self.student,
+                status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+            ),
+            {"1": "A", "2": "B"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        )
+        self.assertFalse(
+            WrittenTestAttempt.objects.filter(
+                template=self.tmpl, student=self.student
+            ).exists()
+        )
+        msgs = self.messages_after_follow(resp)
+        self.assertTrue(
+            any("start the test again" in m.lower() for m in msgs),
+            f"expected a restart warning, got: {msgs}",
+        )
+        # The next page load offers a fresh start.
+        resp = self.client.get(reverse("knowledgetest:quiz-start", args=[self.tmpl.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["mode"], "start")
+
+    def test_submit_attempt_deleted_after_resolve_redirects(self):
+        # The student deletes the attempt (another tab) between the view
+        # resolving it and locking it: no DoesNotExist 500.
+        attempt = self.begin_attempt()
+        original_resolve = WrittenTestSubmitView._resolve_attempt
+
+        def resolve_then_delete(self, request, tmpl):
+            resolved = original_resolve(self, request, tmpl)
+            if resolved is not None:
+                WrittenTestAttempt.objects.filter(pk=resolved.pk).delete()
+            return resolved
+
+        with mock.patch.object(
+            WrittenTestSubmitView, "_resolve_attempt", resolve_then_delete
+        ):
+            resp = self.submit(attempt, {"1": "A", "2": "B"})
+
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        )
+        msgs = self.messages_after_follow(resp)
+        self.assertTrue(
+            any("start the test again" in m.lower() for m in msgs),
+            f"expected a restart warning, got: {msgs}",
+        )
+
+    def test_empty_snapshot_discarded_even_with_malformed_payload(self):
+        # The discard branch must run before payload validation, so recovery
+        # works even for a POST that would fail form validation.
+        attempt = WrittenTestAttempt.objects.create(
+            template=self.tmpl,
+            student=self.student,
+            status=WrittenTestAttempt.STATUS_IN_PROGRESS,
+            question_snapshot={"questions": []},
+        )
+        resp = self.client.post(
+            reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk]),
+            {"answers": "not-json{{{", "attempt_pk": str(attempt.pk)},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            resp.url, reverse("knowledgetest:quiz-start", args=[self.tmpl.pk])
+        )
+        self.assertFalse(WrittenTestAttempt.objects.filter(pk=attempt.pk).exists())
+
+
+class AttemptAdminTamperTests(AttemptLifecycleTestCase):
+    """The snapshot is the grading key: the admin change form must not let
+    anyone with change permission tamper with it."""
+
+    def test_admin_change_form_cannot_edit_question_snapshot(self):
+        attempt = self.begin_attempt()
+        original_snapshot = attempt.question_snapshot
+
+        grader = User.objects.create_user(
+            username="grader", password="pass", is_staff=True
+        )
+        grader.membership_status = "Full Member"
+        grader.save()
+        grader.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="knowledgetest",
+                codename="change_writtentestattempt",
+            )
+        )
+        self.client.logout()
+        self.client.login(username="grader", password="pass")
+
+        resp = self.client.post(
+            reverse("admin:knowledgetest_writtentestattempt_change", args=[attempt.pk]),
+            {
+                # ReadOnly fields are excluded from the admin ModelForm, so
+                # these must be silently ignored.
+                "question_snapshot": json.dumps({"questions": [], "tampered": True}),
+                "score_percentage": "100",
+                "passed": "on",
+            },
+        )
+        self.assertIn(resp.status_code, (200, 302))
+
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.question_snapshot, original_snapshot)
+        self.assertIsNone(attempt.score_percentage)
