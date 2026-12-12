@@ -531,21 +531,29 @@ if not DEBUG:
 # Set this in production via environment variable
 M2S_MAIL_API_KEY = os.getenv("M2S_MAIL_API_KEY", "")
 
-# Email backend configuration
-# In production, use SMTP2GO relay; in development, use console backend
-if DEBUG:
-    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-else:
-    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+# Email backend configuration. Deployment templates provide an environment
+# value; the fallback preserves console output in DEBUG and SMTP in production.
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.console.EmailBackend"
+    if DEBUG
+    else "django.core.mail.backends.smtp.EmailBackend",
+)
+if not DEBUG:
     EMAIL_HOST = os.getenv("EMAIL_HOST", "mail.smtp2go.com")
     EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
     EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
-    # Only set EMAIL_HOST_USER/PASSWORD if provided (trusted IP relay doesn't need auth)
-    if os.getenv("EMAIL_HOST_USER"):
-        EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER")
-        EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
-    # Email timeout in seconds (default 30, increased for slow mail servers)
-    EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "30"))
+# Deployment overrides can select SMTP even in DEBUG, so always read the
+# connection contract; the console backend simply ignores these settings.
+EMAIL_HOST = os.getenv("EMAIL_HOST", globals().get("EMAIL_HOST", "localhost"))
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", str(globals().get("EMAIL_PORT", 587))))
+EMAIL_USE_TLS = os.getenv(
+    "EMAIL_USE_TLS", str(globals().get("EMAIL_USE_TLS", True))
+).lower() == "true"
+if os.getenv("EMAIL_HOST_USER"):
+    EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER")
+    EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "30"))
 
 # =============================================================================
 # EMAIL DEV MODE - Safety valve for development/testing
