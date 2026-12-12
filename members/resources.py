@@ -408,8 +408,9 @@ class MemberResource(resources.ModelResource):
             row["legacy_username"] = self._normalize_nullable_value(
                 row["legacy_username"], self._LEGACY_USERNAME_NULL_TOKENS
             )
-        if "username" in row:
-            row["username"] = self._normalize_username(row["username"])
+        # The empty sentinel tells before_save_instance to restore the exact
+        # stored username instead of normalizing it as a requested rename.
+        row["username"] = self._normalize_username(row.get("username"))
 
     def after_import_row(self, row, row_result, **kwargs):
         """Replace related contacts when the CSV includes the JSON column."""
@@ -441,12 +442,18 @@ class MemberResource(resources.ModelResource):
             )
             member.save(update_fields=["contact_visibility"])
 
+    def import_instance(self, instance, row, **kwargs):
+        from .email_identity import normalize_email
+
+        super().import_instance(instance, row, **kwargs)
+        if "email" in row:
+            instance.email = normalize_email(instance.email)
+
     def validate_instance(
         self, instance, import_validation_errors=None, validate_unique=True
     ):
-        from .email_identity import normalize_email, validate_email_available
+        from .email_identity import validate_email_available
 
-        instance.email = normalize_email(instance.email)
         errors = dict(import_validation_errors or {})
         try:
             validate_email_available(

@@ -346,3 +346,28 @@ def test_superuser_changelist_status_grant_is_not_manual(client, manager, target
     assert assignments.get().source == "status"
     assert change_status(client, target, "Full Member").status_code == 302
     assert not assignments.exists()
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize(
+    ("username", "email"),
+    [
+        ("LegacyPilot", "legacy@example.org"),
+        ("legacy.pilot", "  LegacyPilot@example.org  "),
+    ],
+)
+def test_profile_only_import_preserves_historical_identity(
+    manager, target, protected, username, email
+):
+    # Simulate records predating normalization on Member.save().
+    Member.objects.filter(pk=target.pk).update(
+        username=username, email=email, webmaster=protected
+    )
+    dataset = Dataset(headers=["id", "first_name"])
+    dataset.append((str(target.pk), "Updated"))
+    result = SafeMemberImportResource().import_data(dataset, user=manager)
+    assert not result.has_errors() and not result.has_validation_errors()
+    target.refresh_from_db()
+    assert target.first_name == "Updated"
+    assert target.username == username
+    assert target.email == email
