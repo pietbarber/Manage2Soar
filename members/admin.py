@@ -43,11 +43,20 @@ from .models_applications import MembershipApplication
 from .permission_sources import get_permission_sources
 from .resources import (
     MEMBER_CSV_FIELDS,
-    MEMBER_CSV_PRIVILEGE_FIELDS,
     MemberResource,
     SafeMemberImportResource,
     serialize_contact_visibility,
     serialize_emergency_contacts,
+)
+from .role_audit import actor_scope
+from .services.member_administration import (
+    ACCOUNT_FIELDS,
+    MANAGED_FIELDS,
+    can_manage_members,
+    protected_identity,
+    restricted_fields,
+    validate_changes,
+    validate_new_member,
 )
 from .services.role_assignments import set_manual_role
 from .utils.image_processing import generate_profile_thumbnails
@@ -610,7 +619,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         "Treasurer": "treasurer",
         "Stats Mongers": "stats_monger",
     }
-    privilege_fields = set(MEMBER_CSV_PRIVILEGE_FIELDS)
+    privilege_fields = ACCOUNT_FIELDS | MANAGED_FIELDS
     resource_classes = [MemberResource]
     actions = ["export_members_csv", "mark_inactive"]
 
@@ -627,7 +636,39 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
     def get_form(self, request, obj=None, change=False, **kwargs):
         kwargs.setdefault("labels", self.labels)
         kwargs.setdefault("help_texts", self.help_texts)
-        return super().get_form(request, obj, change=change, **kwargs)
+        if obj is not None and not request.user.is_superuser:
+            kwargs["exclude"] = (
+                *self.get_readonly_fields(request, obj),
+                *restricted_fields(request.user, obj),
+            )
+        form = super().get_form(request, obj, change=change, **kwargs)
+        return self._checked_form(request, form, adding=obj is None)
+
+    def get_changelist_form(self, request, **kwargs):
+        return self._checked_form(
+            request, super().get_changelist_form(request, **kwargs)
+        )
+
+    @staticmethod
+    def _checked_form(request, base, *, adding=False):
+        if request.user.is_superuser:
+            return base
+
+        class CheckedMemberForm(base):
+            password = None
+
+            def clean(self):
+                data = super().clean()
+                changes = {key: data[key] for key in self.changed_data if key in data}
+                if adding:
+                    validate_new_member(self.instance)
+                elif not self.instance.pk:
+                    raise ValidationError("Select an existing member.")
+                elif changes:
+                    validate_changes(request.user, self.instance, changes)
+                return data
+
+        return CheckedMemberForm
 
     @admin.action(description="Export selected members to CSV")
     def export_members_csv(self, request, queryset):
@@ -687,7 +728,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
 
     def get_changelist_instance(self, request):
         changelist = super().get_changelist_instance(request)
-        if self._limited_member_editor(request):
+        if not can_manage_members(request.user):
             changelist.list_editable = ()
         return changelist
 
@@ -793,8 +834,28 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         ),
     )
 
+    def has_delete_permission(self, request, obj=None):
+        if (
+            obj is not None
+            and not request.user.is_superuser
+            and (obj.pk == request.user.pk or protected_identity(obj))
+        ):
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def revision_view(self, request, object_id, version_id, extra_context=None):
+        # Reversion restores the full account before validating the edit form.
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        return super().revision_view(request, object_id, version_id, extra_context)
+
+    def recover_view(self, request, version_id, extra_context=None):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        return super().recover_view(request, version_id, extra_context)
+
     def _limited_member_editor(self, request):
-        """Member managers may edit members, but never account privileges."""
+        """All non-superuser member editors require field-level checks."""
         user = getattr(request, "user", None)
         return bool(
             user
@@ -828,8 +889,9 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
 
     def get_fieldsets(self, request, obj=None):
         fieldsets = super().get_fieldsets(request, obj)
-        if not self._limited_member_editor(request) or obj is None:
+        if request.user.is_superuser or obj is None:
             return fieldsets
+        restricted = restricted_fields(request.user, obj)
         return tuple(
             (
                 title,
@@ -839,7 +901,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
                         field
                         for field in options.get("fields", ())
                         if (field if isinstance(field, str) else field[0])
-                        not in self.privilege_fields
+                        not in restricted
                     ),
                 },
             )
@@ -882,15 +944,53 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
     )
     admin_helper_doc_url = "https://github.com/pietbarber/Manage2Soar/tree/main/members/docs/admin/members_delete.md"
 
-    @admin.action(description="Mark selected members inactive (safer than delete)")
-    def mark_inactive(self, request, queryset):
-        """Safe bulk action: mark selected members inactive instead of deleting.
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if not request.user.is_superuser:
+            actions.pop("delete_selected", None)
+            if not can_manage_members(request.user):
+                actions.pop("mark_inactive", None)
+        return actions
 
-        This preserves historical records (flights, reports, payments) while removing the member
-        from active lists and preventing login.
-        """
-        updated = queryset.update(is_active=False)
-        self.message_user(request, f"Marked {updated} members as inactive.")
+    @admin.action(description="Mark selected members inactive", permissions=["change"])
+    def mark_inactive(self, request, queryset):
+        from siteconfig.models import MembershipStatus
+
+        using = queryset.db
+        if not can_manage_members(request.user):
+            raise PermissionDenied
+        with transaction.atomic(using=using), actor_scope(request.user):
+            if (
+                not MembershipStatus.objects.using(using)
+                .filter(name="Inactive", is_active=False)
+                .exists()
+            ):
+                self.message_user(
+                    request,
+                    "No inactive status named Inactive is configured.",
+                    level="ERROR",
+                )
+                return
+            members = list(queryset.select_for_update().order_by("pk"))
+            try:
+                for member in members:
+                    validate_changes(
+                        request.user, member, {"membership_status": "Inactive"}
+                    )
+            except ValidationError as exc:
+                self.message_user(request, exc.messages[0], level="ERROR")
+                return
+            for member in members:
+                member.membership_status = "Inactive"
+                # Superusers are exempt from automatic status synchronization.
+                member.is_active = False
+                member.save(
+                    using=using, update_fields=["membership_status", "is_active"]
+                )
+                self.log_change(
+                    request, member, "Changed membership status to Inactive."
+                )
+        self.message_user(request, f"Marked {len(members)} members as inactive.")
 
     def save_model(self, request, obj, form, change):
         """Generate thumbnails when a profile photo is uploaded via admin.
@@ -902,6 +1002,17 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         # Save the pre-edit membership so save_related can distinguish a
         # direct admin grant from role synchronization.
         using = _instance_db(obj)
+        if change and not request.user.is_superuser:
+            original = Member.objects.using(using).select_for_update().get(pk=obj.pk)
+            changes = {
+                field.name: getattr(obj, field.name)
+                for field in Member._meta.concrete_fields
+                if getattr(original, field.name) != getattr(obj, field.name)
+            }
+            try:
+                validate_changes(request.user, original, changes)
+            except ValidationError as exc:
+                raise PermissionDenied from exc
         obj._admin_groups_before = (
             set(obj.groups.db_manager(using).values_list("pk", flat=True))
             if obj.pk
@@ -934,7 +1045,8 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             except (ValidationError, ValueError) as e:
                 raise ValidationError(f"Photo processing failed: {e}")
 
-        super().save_model(request, obj, form, change)
+        with transaction.atomic(using=using), actor_scope(request.user):
+            super().save_model(request, obj, form, change)
 
         # Use the database of the saved instance for all subsequent related
         # reads and writes.  This matters when the admin is used with a
@@ -1010,6 +1122,12 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             if selected_groups is not None:
                 cleaned_data["groups"] = selected_groups
 
+        # Changelist forms have no Groups field. Any differences here came
+        # from synchronization, never from an explicit manual selection.
+        if selected_groups is None and (
+            cleaned_data is not None or not request.user.is_superuser
+        ):
+            return
         after = (
             {group.pk for group in selected_groups}
             if selected_groups is not None
@@ -1023,7 +1141,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             set_manual_role(member, group, enabled=True, actor=request.user)
         # If an administrator disables a legacy flag but deliberately leaves
         # its canonical Group selected, convert that selected membership to an
-        # explicit manual source before the deferred legacy sync removes it.
+        # explicit manual source now that legacy sync has removed its source.
         changed_fields = set(getattr(form, "changed_data", ()))
         for group in Group.objects.using(using).filter(pk__in=after):
             source_key = self.legacy_role_groups.get(group.name)

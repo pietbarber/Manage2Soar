@@ -398,14 +398,18 @@ class MemberResource(resources.ModelResource):
         if "contact_visibility" in row:
             parse_contact_visibility(row["contact_visibility"])
 
-        row["SSA_member_number"] = self._normalize_nullable_value(
-            row.get("SSA_member_number"),
-            self._SSA_NULL_TOKENS,
-        )
-        row["legacy_username"] = self._normalize_nullable_value(
-            row.get("legacy_username"),
-            self._LEGACY_USERNAME_NULL_TOKENS,
-        )
+        # Omitted columns leave stored values intact. An explicitly blank
+        # column still requests normalization and identity validation.
+        if "SSA_member_number" in row:
+            row["SSA_member_number"] = self._normalize_nullable_value(
+                row["SSA_member_number"], self._SSA_NULL_TOKENS
+            )
+        if "legacy_username" in row:
+            row["legacy_username"] = self._normalize_nullable_value(
+                row["legacy_username"], self._LEGACY_USERNAME_NULL_TOKENS
+            )
+        # The empty sentinel tells before_save_instance to restore the exact
+        # stored username instead of normalizing it as a requested rename.
         row["username"] = self._normalize_username(row.get("username"))
 
     def after_import_row(self, row, row_result, **kwargs):
@@ -438,12 +442,18 @@ class MemberResource(resources.ModelResource):
             )
             member.save(update_fields=["contact_visibility"])
 
+    def import_instance(self, instance, row, **kwargs):
+        from .email_identity import normalize_email
+
+        super().import_instance(instance, row, **kwargs)
+        if "email" in row:
+            instance.email = normalize_email(instance.email)
+
     def validate_instance(
         self, instance, import_validation_errors=None, validate_unique=True
     ):
-        from .email_identity import normalize_email, validate_email_available
+        from .email_identity import validate_email_available
 
-        instance.email = normalize_email(instance.email)
         errors = dict(import_validation_errors or {})
         try:
             validate_email_available(
@@ -465,14 +475,14 @@ class MemberResource(resources.ModelResource):
         if instance._state.adding and not instance.password:
             instance.set_unusable_password()
 
-        instance.SSA_member_number = self._normalize_nullable_value(
-            instance.SSA_member_number,
-            self._SSA_NULL_TOKENS,
-        )
-        instance.legacy_username = self._normalize_nullable_value(
-            instance.legacy_username,
-            self._LEGACY_USERNAME_NULL_TOKENS,
-        )
+        if "SSA_member_number" in row:
+            instance.SSA_member_number = self._normalize_nullable_value(
+                instance.SSA_member_number, self._SSA_NULL_TOKENS
+            )
+        if "legacy_username" in row:
+            instance.legacy_username = self._normalize_nullable_value(
+                instance.legacy_username, self._LEGACY_USERNAME_NULL_TOKENS
+            )
 
 
 class SafeMemberImportResource(MemberResource):
@@ -487,3 +497,23 @@ class SafeMemberImportResource(MemberResource):
     class Meta:
         model = Member
         fields = SAFE_MEMBER_CSV_FIELDS
+
+    def before_save_instance(self, instance, row, **kwargs):
+        from .services.member_administration import (
+            IDENTITY_FIELDS,
+            protected_identity,
+            validate_new_member,
+        )
+
+        super().before_save_instance(instance, row, **kwargs)
+        if instance._state.adding:
+            validate_new_member(instance)
+        else:
+            original = Member.objects.get(pk=instance.pk)
+            if protected_identity(original) and any(
+                getattr(instance, field) != getattr(original, field)
+                for field in IDENTITY_FIELDS
+            ):
+                raise ValidationError(
+                    "Cannot import identity changes for protected accounts."
+                )
