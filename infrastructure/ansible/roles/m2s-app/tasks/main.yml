@@ -1,6 +1,23 @@
 ---
 # M2S Django Application deployment tasks
 
+- name: Reject overrides of managed SMTP routing and credentials
+  ansible.builtin.assert:
+    that:
+      - m2s_extra_env_vars | default({}) | intersect(['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_USE_SSL', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD']) | length == 0
+    fail_msg: "Remove SMTP connection keys from m2s_extra_env_vars; managed mail uses authenticated loopback submission. Configure the outbound provider with smtp_relay_* instead."
+  when: mail_server_enabled | default(false) | bool
+  tags: [mail, postfix]
+
+- name: Create Gunicorn restart marker directory
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [mail, postfix, scheduled_jobs]
+
 - name: Install shared literal environment loader
   ansible.builtin.template:
     src: m2s-env-exec.sh.j2
@@ -9,7 +26,20 @@
     group: root
     mode: "0755"
   notify: Restart gunicorn
-  tags: [scheduled_jobs]
+  register: env_loader_result
+  tags: [mail, postfix, scheduled_jobs]
+
+- name: Record pending Gunicorn restart after loader update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - env_loader_result.changed
+  tags: [mail, postfix, scheduled_jobs]
 
 - name: Create application group
   ansible.builtin.group:
@@ -146,6 +176,18 @@
   notify:
     - Restart gunicorn
 
+- name: Record pending Gunicorn restart after repository update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - git_result.changed
+  tags: [mail, postfix]
+
 - name: Deploy single-host settings module
   ansible.builtin.template:
     src: settings_single_host.py.j2
@@ -154,6 +196,20 @@
     group: "{{ m2s_app_group }}"
     mode: "0644"
   notify: Restart gunicorn
+  register: settings_module_result
+  tags: [mail, postfix]
+
+- name: Record pending Gunicorn restart after settings update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - settings_module_result.changed
+  tags: [mail, postfix]
 
 - name: Create Python virtual environment
   ansible.builtin.command:
@@ -180,6 +236,19 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   notify: Restart gunicorn
+  register: app_requirements_result
+
+- name: Record pending Gunicorn restart after requirements update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - app_requirements_result.changed
+  tags: [mail, postfix]
 
 - name: Install Gunicorn
   ansible.builtin.pip:
@@ -219,7 +288,20 @@
   notify: Restart gunicorn
   # A single-host --tags postfix run must refresh Django's SMTP 587/STARTTLS
   # settings as well as the MTA configuration.
-  tags: [postfix]
+  register: django_environment_result
+  tags: [mail, postfix]
+
+- name: Record pending Gunicorn restart after environment update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - django_environment_result.changed
+  tags: [mail, postfix]
 
 - name: Deploy Gunicorn configuration
   ansible.builtin.template:
@@ -229,6 +311,19 @@
     group: "{{ m2s_app_group }}"
     mode: "0644"
   notify: Restart gunicorn
+  register: gunicorn_config_result
+
+- name: Record pending Gunicorn restart after Gunicorn config update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - gunicorn_config_result.changed
+  tags: [mail, postfix]
 
 - name: Deploy manage.sh wrapper script
   ansible.builtin.template:
@@ -237,6 +332,7 @@
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     mode: "0755"
+  tags: [mail, postfix]
 
 - name: Deploy Gunicorn systemd service
   ansible.builtin.template:
@@ -246,6 +342,20 @@
     group: root
     mode: "0644"
   notify: Restart gunicorn
+  register: gunicorn_unit_result
+  tags: [mail, postfix]
+
+- name: Record pending Gunicorn restart after unit update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - mail_server_enabled | default(false) | bool
+    - gunicorn_unit_result.changed
+  tags: [mail, postfix]
 
 - name: Run Django migrations
   ansible.builtin.command:
@@ -282,6 +392,7 @@
     state: started
     enabled: true
     daemon_reload: true
+  when: not (mail_server_enabled | default(false) | bool)
 
 - name: Configure Django scheduled jobs
   ansible.builtin.import_tasks: scheduled_jobs.yml

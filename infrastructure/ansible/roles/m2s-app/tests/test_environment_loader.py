@@ -47,7 +47,7 @@ def test_all_single_host_command_services_use_shared_loader():
 def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
     install = next(task for task in tasks if task.get("name") == "Install shared literal environment loader")
-    assert "scheduled_jobs" in install["tags"]
+    assert {"postfix", "scheduled_jobs"} <= set(install["tags"])
 
     migrate = next(task for task in tasks if task.get("name") == "Run Django migrations")
     collectstatic = next(task for task in tasks if task.get("name") == "Collect static files")
@@ -55,6 +55,63 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     assert "/usr/local/bin/m2s-env-exec" in migrate["ansible.builtin.command"]["cmd"]
     assert "/usr/local/bin/m2s-env-exec" in collectstatic["ansible.builtin.command"]["cmd"]
     assert "/usr/local/bin/m2s-env-exec" in handler
+
+    guard = tasks[0]
+    assert guard["tags"] == ["mail", "postfix"]
+
+    restart_markers = {
+        "Install shared literal environment loader": "Record pending Gunicorn restart after loader update",
+        "Clone or update application repository": "Record pending Gunicorn restart after repository update",
+        "Deploy single-host settings module": "Record pending Gunicorn restart after settings update",
+        "Install Python requirements": "Record pending Gunicorn restart after requirements update",
+        "Deploy Django environment file": "Record pending Gunicorn restart after environment update",
+        "Deploy Gunicorn configuration": "Record pending Gunicorn restart after Gunicorn config update",
+        "Deploy Gunicorn systemd service": "Record pending Gunicorn restart after unit update",
+    }
+    task_names = [task.get("name") for task in tasks]
+    for trigger, marker in restart_markers.items():
+        assert task_names[task_names.index(trigger) + 1] == marker
+
+    enable_gunicorn = next(task for task in tasks if task.get("name") == "Enable and start Gunicorn service")
+    assert enable_gunicorn["when"] == "not (mail_server_enabled | default(false) | bool)"
+
+
+def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    for name in (
+        "Install shared literal environment loader",
+        "Deploy single-host settings module",
+        "Deploy manage.sh wrapper script",
+        "Deploy Gunicorn systemd service",
+        "Deploy Django environment file",
+    ):
+        task = next(task for task in tasks if task.get("name") == name)
+        assert "postfix" in task["tags"]
+        assert "mail" in task["tags"]
+
+    handlers = yaml.safe_load((ROLE_DIR / "handlers/main.yml").read_text())
+    restart = next(task for task in handlers if task.get("name") == "Restart gunicorn")
+    assert restart["ansible.builtin.systemd"]["daemon_reload"] is True
+    assert restart["when"] == "not (mail_server_enabled | default(false) | bool)"
+
+    playbook = yaml.safe_load((ROLE_DIR.parents[3] / "infrastructure/ansible/playbooks/single-host.yml").read_text())[0]
+    for task in playbook["pre_tasks"]:
+        if task.get("name", "").startswith("Require ") and "SMTP" in task.get("name", "") or task.get("name") == "Require mail API credentials for inbound lists":
+            assert {"mail", "postfix"} <= set(task["tags"])
+
+    post_tasks = playbook["post_tasks"]
+    names = [task["name"] for task in post_tasks]
+    assert names.index("Flush deployment handlers after all roles succeed") < names.index(
+        "Restart Postfix after a pending configuration update"
+    ) < names.index("Ensure Postfix is active before switching Django mail routing") < names.index(
+        "Verify authenticated loopback SMTP before activating Django routing"
+    ) < names.index("Activate Gunicorn only after the configured mail route is ready") < names.index(
+        "Clear pending Gunicorn restart after successful switch"
+    )
+    assert all(
+        {"app", "application", "mail", "postfix"} <= set(task["tags"])
+        for task in post_tasks[:8]
+    )
 
 
 def test_single_host_env_docs_describe_literal_values():

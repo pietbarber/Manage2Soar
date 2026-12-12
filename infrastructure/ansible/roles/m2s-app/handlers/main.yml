@@ -6,6 +6,7 @@
     name: gunicorn
     state: restarted
     daemon_reload: true
+  when: not (mail_server_enabled | default(false) | bool)
 
 - name: Collect static files
   ansible.builtin.command:

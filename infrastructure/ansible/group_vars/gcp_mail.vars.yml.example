@@ -243,15 +243,12 @@ trusted_relay_ips:
 # ============================================================
 # TLS SETTINGS (Optional)
 # ============================================================
-# By default, we skip TLS cert setup since we're just relaying to SMTP2Go.
-# Django connects directly to SMTP2Go with their TLS certificates.
+# Postfix keeps the distro snakeoil certificate by default. Configure these
+# paths when a trusted certificate is provisioned for public SMTP clients.
 
 # If you want to receive mail on this server (not recommended for GCP):
 # postfix_tls_cert_file: "/etc/letsencrypt/live/{{ mail_hostname }}/fullchain.pem"
 # postfix_tls_key_file: "/etc/letsencrypt/live/{{ mail_hostname }}/privkey.pem"
-
-# Use self-signed certificates for testing
-postfix_use_self_signed_cert: true
 
 # ============================================================
 # SINGLE-HOST MODE

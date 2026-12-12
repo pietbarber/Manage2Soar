@@ -117,7 +117,7 @@ use local filesystem storage regardless of these GCS variables.
 |---|---|---|---|---|
 | `EMAIL_BACKEND` | `gke_email_backend` | `m2s_email_backend` | GKE defaults to console when `DEBUG=true`, SMTP otherwise; single-host role defaults to SMTP | Django email backend. Both settings modules honor the rendered environment value. |
 | `EMAIL_HOST` | `gke_email_host` | `m2s_email_host` | `localhost` in role defaults | SMTP host. |
-| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` GKE / `25` single-host role default | SMTP port. |
+| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` GKE / `10026` for managed single-host loopback submission; otherwise configured role value | SMTP port. |
 | `EMAIL_USE_TLS` | `gke_email_use_tls` | `m2s_email_use_tls` | true GKE / false single-host role default | Enable SMTP TLS. |
 | `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | `m2s_email_timeout` (template default `20`) | `30` in GKE settings; `20` in single-host role | SMTP connection timeout in seconds. |
 | `EMAIL_HOST_USER` | Vault | Vault or empty | unset/empty | Authenticated SMTP username. |
@@ -252,10 +252,9 @@ At minimum, define these in the target encrypted Vault file:
 | `vault_django_secret_key_<prefix>` | Tenant Django | Multi-tenant mode when per-tenant signing isolation is enabled; falls back to the shared key if absent |
 | `vault_postgresql_password` | Single-tenant Django/PostgreSQL | Single-tenant mode |
 | `vault_postgresql_password_<prefix>` | Tenant Django/PostgreSQL | Multi-tenant mode, once per tenant |
-| `vault_email_host_user`, `vault_email_host_password` | Django SMTP | SMTP authentication is enabled |
+| `vault_email_host_user`, `vault_email_host_password` | Django local SMTP submission | Authenticated loopback submission is enabled; distinct from external relay credentials |
 | `vault_google_oauth_client_id`, `vault_google_oauth_client_secret` | Single-tenant OAuth | Google OAuth is enabled |
 | `vault_google_oauth_client_id_<prefix>`, `vault_google_oauth_client_secret_<prefix>` | Tenant OAuth | Per-tenant Google OAuth is enabled |
-| `vault_smtp_password` | Postfix | Local SMTP auth is enabled |
 | `vault_smtp_relay_username`, `vault_smtp_relay_password` | Postfix/mail role | External SMTP relay auth is enabled |
 | `vault_m2s_api_key` | Mail synchronization | Mail sync is enabled |
 | `vault_django_superuser_password_<prefix>` | GKE deployment | `gke_create_superuser: true`, once per tenant |
