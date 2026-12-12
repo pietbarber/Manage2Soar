@@ -11,8 +11,14 @@
       <p class="lead">{{ template.description }}</p>
       {% endif %}
       <p class="text-muted">Assigned by {{ template.created_by }} on {{ template.created_at|date:"M j, Y" }}</p>
+      {% if mode == "start" %}
       <hr>
       <p>When you are ready, click <strong>Start Test</strong> below.</p>
+      <p class="text-muted small">Starting the test records your question set for this attempt; you can take it as long as you need.</p>
+      {% else %}
+      <hr>
+      <p>This is your in-progress attempt. Answer every question, then click <strong>Submit Test</strong>.</p>
+      {% endif %}
     </div>
   </div>
 
@@ -22,24 +28,32 @@
   </div>
   {% endif %}
 
+  {% if mode == "start" %}
+  <form action="{{ start_url }}" method="post">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Start Test</button>
+  </form>
+  {% else %}
   <form id="quiz-form" action="{{ submit_url }}" method="post">
     {% csrf_token %}
-    {% if form %}{{ form.answers }}{% endif %}
+    <input type="hidden" name="attempt_pk" value="{{ attempt.pk }}" />
     <input type="hidden" id="answers-input" name="answers" />
 
-    {# Now we embed a pure JSON array, not a quoted string #}
+    {# Student-visible projection of the attempt snapshot — never includes
+       correct answers or explanations. #}
     {{ questions|json_script:"questions-data" }}
+    {% if answers %}{{ answers|json_script:"answers-data" }}{% endif %}
     <div id="quiz-root"></div>
     <button type="submit" class="btn btn-primary">Submit Test</button>
   </form>
 
+  <!-- React bundle for quiz.js -->
+
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="{% static 'js/quiz.js' %}"></script>
+  {% endif %}
+
 </div>
-
-<!-- React bundle for quiz.js -->
-
-<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-<script src="{% static 'js/quiz.js' %}"></script>
-
 
 {% endblock %}
