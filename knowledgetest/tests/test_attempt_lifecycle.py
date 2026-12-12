@@ -439,6 +439,21 @@ class SnapshotGradingTests(AttemptLifecycleTestCase):
         self.assertEqual(resp.context["questions"][0]["question_text"], "Q1?")
         self.assertNotContains(resp, "EDITED MID-TEST")
 
+    def test_non_dict_json_payload_is_a_form_error_not_a_crash(self):
+        # Valid JSON, but not an object (an array here): clean_answers must
+        # reject it with a form error. Iterating it as a dict would raise an
+        # unhandled AttributeError (500) instead.
+        attempt = self.begin_attempt()
+        resp = self.client.post(
+            reverse("knowledgetest:quiz-submit", args=[self.tmpl.pk]),
+            {"answers": "[1, 2]", "attempt_pk": str(attempt.pk)},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Invalid answer payload")
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_IN_PROGRESS)
+        self.assertFalse(WrittenTestAnswer.objects.exists())
+
 
 class PayloadDisclosureTests(AttemptLifecycleTestCase):
     """The student-facing payload never carries correct_answer/explanation."""

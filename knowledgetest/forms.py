@@ -19,6 +19,10 @@ class TestSubmissionForm(forms.Form):
             answers = json.loads(data)
         except json.JSONDecodeError:
             raise forms.ValidationError("Invalid answer payload.")
+        if not isinstance(answers, dict):
+            # Valid JSON but not an object — .items() below would crash with
+            # an unhandled AttributeError (500) instead of a form error.
+            raise forms.ValidationError("Invalid answer payload.")
         cleaned = {}
         for k, v in answers.items():
             try:
