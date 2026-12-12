@@ -1,0 +1,40 @@
+{% comment %}
+Question editor modal shell (issue #1193).
+
+Include on any page that offers question-bank editing:
+
+  {% include "written_test/includes/question_edit_modal.html" %}
+  <script src="{% static 'js/question-editor-modal.js' %}"></script>
+
+Openers are any elements carrying data-question-editor-url with the URL of
+the editor fragment (knowledgetest:question-create for new questions,
+knowledgetest:question-edit for an existing qnum). The fragment is fetched
+via AJAX and rendered into this modal by js/question-editor-modal.js, which
+also loads the fragment's TinyMCE scripts and initialises the editors.
+
+Form submissions go through AJAX (X-Requested-With); validation errors —
+including the 409 stale-edit conflict — render inline inside the modal, and
+a successful save reloads the page (data-success-action="reload").
+
+The retire/reactivate toggle inside the fragment is a plain POST form: it
+navigates to knowledgetest:question-retire and comes back with a message.
+{% endcomment %}
+<div class="modal fade" id="questionEditorModal" tabindex="-1"
+     aria-labelledby="questionEditorModalLabel" aria-hidden="true"
+     data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content" data-question-modal-content>
+      <div class="modal-header">
+        <h5 class="modal-title" id="questionEditorModalLabel">Question Editor</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="text-center py-5" data-question-modal-loading>
+          <div class="spinner-border text-primary" role="status">
+            <span class="visually-hidden">Loading…</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

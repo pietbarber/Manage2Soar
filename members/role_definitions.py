@@ -162,6 +162,7 @@ CAPABILITY_GRANTS = {
         "knowledgetest.delete_any_written_test_attempt",
         "knowledgetest.view_recent_written_tests",
         "knowledgetest.delete_any_pending_written_test_assignment",
+        "knowledgetest.can_manage_question_bank",
     ),
 }
 

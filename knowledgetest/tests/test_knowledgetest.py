@@ -677,6 +677,31 @@ class TestPresetViewIntegrationTests(TestCase):
             option_d="D",
             correct_answer="B",
         )
+        # Seed extra questions so the "Active Test" preset weights
+        # (GF=5, ST=3) stay within per-category availability: the builder
+        # clamps preset weights to the active (non-retired) question count.
+        for qnum in range(7003, 7007):
+            Question.objects.create(
+                qnum=qnum,
+                category=self.cat_gf,
+                question_text=f"GF integration question {qnum}?",
+                option_a="A",
+                option_b="B",
+                option_c="C",
+                option_d="D",
+                correct_answer="A",
+            )
+        for qnum in range(7007, 7009):
+            Question.objects.create(
+                qnum=qnum,
+                category=self.cat_st,
+                question_text=f"ST integration question {qnum}?",
+                option_a="A",
+                option_b="B",
+                option_c="C",
+                option_d="D",
+                correct_answer="B",
+            )
 
         self.other_member = User.objects.create_user(
             username="integration-student",

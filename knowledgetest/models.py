@@ -56,6 +56,23 @@ class Question(models.Model):
         blank=True,
         help_text="Optional image or file attachment for the question",
     )
+    is_retired = models.BooleanField(
+        default=False,
+        help_text=(
+            "Retired questions are excluded from new test generation and "
+            "hidden from the default question-bank view.  They are never "
+            "deleted so existing templates and historical attempts remain "
+            "intact."
+        ),
+    )
+
+    class Meta:
+        permissions = [
+            (
+                "can_manage_question_bank",
+                "Can create, edit, and retire question bank questions",
+            ),
+        ]
 
     def __str__(self):
         text = self.question_text

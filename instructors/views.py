@@ -2647,7 +2647,15 @@ class CreateWrittenTestView(FormView):
         if data["must_include"]:
             import re
 
-            must = [int(n) for n in re.findall(r"\d+", data["must_include"])]
+            raw = [int(n) for n in re.findall(r"\d+", data["must_include"])]
+            # Normalize to existing, non-retired question IDs and de-dup
+            # (issue #969; mirrors CreateWrittenTestView in knowledgetest).
+            # Retired qnums take the same path as unknown ones: dropped here,
+            # and the Question.DoesNotExist guard below covers stragglers.
+            valid_qnums = set(
+                Question.objects.filter(is_retired=False).values_list("pk", flat=True)
+            )
+            must = list(dict.fromkeys(n for n in raw if n in valid_qnums))
         weights = {
             code: data[f"weight_{code}"]
             for code in QuestionCategory.objects.values_list("code", flat=True)
@@ -2665,9 +2673,9 @@ class CreateWrittenTestView(FormView):
                 for code, cnt in weights.items():
                     pool.extend(
                         list(
-                            Question.objects.filter(category__code=code).exclude(
-                                qnum__in=must
-                            )
+                            Question.objects.filter(
+                                category__code=code, is_retired=False
+                            ).exclude(qnum__in=must)
                         )
                         * cnt
                     )
@@ -2727,7 +2735,9 @@ class CreateWrittenTestView(FormView):
 
         for code, cnt in weights.items():
             pool = list(
-                Question.objects.filter(category__code=code).exclude(qnum__in=must)
+                Question.objects.filter(category__code=code, is_retired=False).exclude(
+                    qnum__in=must
+                )
             )
             chosen = random.sample(pool, min(cnt, len(pool)))
             for q in chosen:

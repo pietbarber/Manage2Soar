@@ -1,9 +1,13 @@
 import json
 
 from django import forms
+from django.db import models
+from django.utils.html import strip_tags
+from tinymce.widgets import TinyMCE
 
-from knowledgetest.models import QuestionCategory
+from knowledgetest.models import Question, QuestionCategory
 from members.models import Member
+from utils.security import sanitize_member_html
 
 
 class TestSubmissionForm(forms.Form):
@@ -28,6 +32,84 @@ class TestSubmissionForm(forms.Form):
             if v not in ("A", "B", "C", "D"):
                 raise forms.ValidationError(f"Bad choice for Q{qnum}: {v}")
             cleaned[qnum] = v
+        return cleaned
+
+
+class QuestionForm(forms.ModelForm):
+    """Instructor-facing question bank editor form (issue #1193).
+
+    - ``qnum`` is intentionally excluded: it is allocated at insert time and
+      never reused (insert-only semantics), so it stays read-only here.
+    - ``is_retired``, ``last_updated`` and ``updated_by`` are managed by the
+      views, not by this form.
+    - Member-supplied HTML fields are sanitized with the club-wide
+      ``sanitize_member_html`` bleach allowlist on save (stored-XSS
+      convention), matching how other member-authored HTML is handled.
+    - ``original_last_updated`` carries the value the form was loaded with so
+      the view can perform an atomic stale-edit check (optimistic
+      concurrency) before writing.
+    """
+
+    # Token for atomic stale-edit detection; hidden and not a model field.
+    original_last_updated = forms.DateTimeField(
+        required=False,
+        widget=forms.HiddenInput,
+        help_text=(
+            "Internal revision token used to detect concurrent edits; it is "
+            "not user-editable content."
+        ),
+    )
+
+    class Meta:
+        model = Question
+        fields = [
+            "category",
+            "question_text",
+            "option_a",
+            "option_b",
+            "option_c",
+            "option_d",
+            "correct_answer",
+            "explanation",
+            "media",
+        ]
+        # Match the TinyMCE editor configuration used by QuestionAdmin.
+        formfield_overrides = {
+            models.TextField: {"widget": TinyMCE(attrs={"cols": 80, "rows": 10})},
+        }
+
+    HTML_FIELDS = [
+        "question_text",
+        "option_a",
+        "option_b",
+        "option_c",
+        "option_d",
+        "explanation",
+    ]
+
+    def clean(self):
+        cleaned = super().clean()
+        # Sanitize member-supplied HTML before validating so an XSS-only
+        # payload cannot pass the "must not be empty" checks.
+        for name in self.HTML_FIELDS:
+            value = cleaned.get(name)
+            if value is not None:
+                cleaned[name] = sanitize_member_html(value)
+
+        question_text = cleaned.get("question_text") or ""
+        if not strip_tags(question_text).strip():
+            self.add_error("question_text", "Question text is required.")
+
+        answer = cleaned.get("correct_answer")
+        if answer:
+            option_value = cleaned.get(f"option_{answer.lower()}") or ""
+            if not strip_tags(option_value).strip():
+                self.add_error(
+                    "correct_answer",
+                    f"Option {answer} is marked as the correct answer but is "
+                    "empty. Populate that option or choose a different "
+                    "correct answer.",
+                )
         return cleaned
 
 
@@ -74,15 +156,21 @@ class TestBuilderForm(forms.Form):
     def __init__(self, *args, **kwargs):
         preset = kwargs.pop("preset", None)
         super().__init__(*args, **kwargs)
-        # dynamically add weight field for each category
+        # dynamically add weight field for each category.
+        # Retired questions are excluded from the available count so presets
+        # cannot request more questions than remain usable (issue #1193).
+        # A preset weight above the available count is clamped to it rather
+        # than rendering an unselectable initial value; selecting above the
+        # available count still fails max_value validation.
         for cat in QuestionCategory.objects.all():
+            available = cat.question_set.filter(is_retired=False).count()
             self.fields[f"weight_{cat.code}"] = forms.IntegerField(
                 label=f"{cat.code} ({cat.description})",
                 min_value=0,
-                max_value=cat.question_set.count(),
-                initial=(preset or {}).get(cat.code, 0),
+                max_value=available,
+                initial=min((preset or {}).get(cat.code, 0), available),
                 widget=forms.Select(
-                    choices=[(i, i) for i in range(cat.question_set.count() + 1)],
+                    choices=[(i, i) for i in range(available + 1)],
                     attrs={"class": "form-select mb-2"},
                 ),
             )
