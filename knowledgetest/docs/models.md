@@ -10,8 +10,79 @@ This document describes all models in `knowledgetest/models.py` and includes the
 erDiagram
     Member ||--o{ WrittenTestTemplate : created_by
     Member ||--o{ WrittenTestAttempt : student
-    Member ||--o{ WrittenTestAssignment : assigned_to
-    Member ||--o{ WrittenTestAssignment : created_by
+    Member ||--o{ WrittenTestAttempt : instructor
+    Member ||--o{ WrittenTestAssignment : student
+    Member ||--o{ WrittenTestAssignment : instructor
+    Member ||--o{ Question : updated_by
+
+    QuestionCategory {
+        string code PK
+        string description
+    }
+
+    Question {
+        int qnum PK
+        string code FK
+        html question_text
+        html option_a
+        html option_b
+        html option_c
+        html option_d
+        string correct_answer
+        html explanation
+        file media
+        datetime last_updated
+        int updated_by_id FK
+        boolean is_retired
+    }
+
+    WrittenTestTemplate {
+        int id PK
+        string name
+        text description
+        decimal pass_percentage
+        duration time_limit
+        int created_by_id FK
+        datetime created_at
+    }
+
+    WrittenTestTemplateQuestion {
+        int id PK
+        int template_id FK
+        int question_id FK
+        int order
+    }
+
+    WrittenTestAttempt {
+        int id PK
+        int template_id FK
+        int student_id FK
+        int instructor_id FK
+        datetime date_taken
+        decimal score_percentage
+        boolean passed
+        duration time_taken
+        string status
+        json question_snapshot
+    }
+
+    WrittenTestAnswer {
+        int id PK
+        int attempt_id FK
+        int question_id FK
+        string selected_answer
+        boolean is_correct
+    }
+
+    WrittenTestAssignment {
+        int id PK
+        int template_id FK
+        int student_id FK
+        int instructor_id FK
+        datetime assigned_at
+        boolean completed
+        int attempt_id FK
+    }
 
     TestPreset {
         int id PK
@@ -24,74 +95,6 @@ erDiagram
         datetime updated_at
     }
 
-    QuestionCategory {
-        int id PK
-        string code UK
-        text description
-    }
-
-    Question {
-        int id PK
-        int category_id FK
-        text question
-        string a
-        string b
-        string c
-        string d
-        string answer
-        text explanation
-        datetime lastupdated
-        string updatedby
-    }
-
-    WrittenTestTemplate {
-        int id PK
-        string name
-        text description
-        int created_by_id FK
-        datetime created_at
-        boolean active
-        int time_limit_minutes
-        decimal passing_score
-    }
-
-    WrittenTestTemplateQuestion {
-        int id PK
-        int template_id FK
-        int question_id FK
-        int question_order
-    }
-
-    WrittenTestAttempt {
-        int id PK
-        int template_id FK
-        int student_id FK
-        datetime started_at
-        datetime completed_at
-        decimal score_percentage
-        boolean passed
-        string status
-    }
-
-    WrittenTestAnswer {
-        int id PK
-        int attempt_id FK
-        int question_id FK
-        string selected_answer
-        boolean correct
-        datetime answered_at
-    }
-
-    WrittenTestAssignment {
-        int id PK
-        int template_id FK
-        int assigned_to_id FK
-        int created_by_id FK
-        date due_date
-        boolean completed
-        datetime created_at
-    }
-
     QuestionCategory ||--o{ Question : categorizes
     WrittenTestTemplate ||--o{ WrittenTestTemplateQuestion : contains
     Question ||--o{ WrittenTestTemplateQuestion : used_in
@@ -99,41 +102,142 @@ erDiagram
     WrittenTestTemplate ||--o{ WrittenTestAssignment : assignments
     WrittenTestAttempt ||--o{ WrittenTestAnswer : answers
     Question ||--o{ WrittenTestAnswer : answered
+    WrittenTestAttempt ||--o| WrittenTestAssignment : linked
 ```
-
-## TestPreset
-- **Purpose:** Configurable test presets that define question distribution across categories for standardized tests.
-- **Fields:** name (unique), description, category_weights (JSONField), is_active, sort_order, created_at, updated_at
-- **Key Features:** Database-driven presets replace hardcoded test configurations, deletion protection for referenced presets
-- **Usage:** Staff can manage presets via Django admin, presets can be applied via URL parameters in test creation
 
 ## QuestionCategory
 - **Purpose:** Groups questions by category code and description.
-- **Fields:** code, description
+- **Fields:** `code` (CharField, **primary key**, max 10 chars — legacy qcodes), `description`.
 
 ## Question
-- **Purpose:** Represents a single test question and its possible answers.
-- **Fields:** category (FK), question, a, b, c, d, answer, explanation, lastupdated, updatedby
+- **Purpose:** A single question in the written-test question bank.
+- **Fields:**
+  - `qnum` (IntegerField, **primary key**) — allocated insert-only; never
+    reused after deletion so historical references stay stable.
+  - `category` (FK to `QuestionCategory.code`), `question_text`,
+    `option_a`..`option_d`, `explanation` (all TinyMCE `HTMLField`),
+    `correct_answer` (single letter A–D).
+  - `media` (FileField, optional image/file attachment; uploads go through
+    `upload_written_test_media`, which produces unique filenames so
+    replacing an attachment cannot invalidate retained snapshots).
+  - `last_updated` (DateTimeField, nullable) and `updated_by` (FK to Member,
+    SET_NULL) — stamped by both `QuestionAdmin.save_model` and
+    `QuestionForm`.
+  - `is_retired` (BooleanField, default False) — issue #1193. Retired
+    questions are excluded from new test generation and hidden from the
+    default question-bank view, but are **never deleted** so existing
+    templates, in-progress snapshots, and historical attempts stay intact.
+- **Meta permissions:** `can_manage_question_bank` ("Can create, edit, and
+  retire question bank questions"), granted to the canonical **Instructor
+  Admins** role via migrations 0012/0013. Test-preset permissions are
+  untouched and stay a separate explicit delegation.
 
 ## WrittenTestTemplate
-- **Purpose:** Defines a template for a written test (set of questions).
-- **Fields:** name, description, created_by, created_at
+- **Purpose:** Defines a written test (an ordered set of bank questions).
+- **Fields:** `name`, `description`, `questions` (M2M through
+  `WrittenTestTemplateQuestion`), `pass_percentage` (Decimal, minimum score
+  in % required to pass), `time_limit` (optional DurationField), `created_by`
+  (SET_NULL), `created_at`.
+- **Meta permissions:** `start_unassigned_written_test` — practice tests for
+  unassigned members.
 
 ## WrittenTestTemplateQuestion
-- **Purpose:** Associates questions with a template and defines order.
-- **Fields:** template (FK), question (FK), order
+- **Purpose:** Associates questions with a template and defines display order.
+- **Fields:** `template` (FK), `question` (FK), `order` (PositiveIntegerField,
+  default 0). `unique_together = ("template", "question")`, ordered by `order`.
 
 ## WrittenTestAttempt
-- **Purpose:** Represents a member's attempt at a written test.
-- **Fields:** member (FK), template (FK), started_at, completed_at, score, passed
+- **Purpose:** A member's attempt at a written test, with an explicit
+  lifecycle (issue #1193).
+- **Lifecycle:**
+  - `status = "in_progress"` — created when the student **starts** the test
+    (POST; a GET never mutates). Refreshes and extra tabs reuse the existing
+    in-progress attempt.
+  - `status = "completed"` — the student submitted and the attempt was
+    finalized transactionally (answers + score + assignment completion +
+    InstructionReport commit together).
+  - Only completed attempts appear in histories and on result pages; an
+    in-progress attempt's result URL is not accessible.
+- **Fields:** `template` (FK, PROTECT), `student` (FK, PROTECT), `instructor`
+  (FK, SET_NULL, null), `date_taken` (auto), `score_percentage` (nullable),
+  `passed`, `time_taken` (nullable DurationField), `status`
+  (choices `in_progress`/`completed`, default `in_progress`),
+  `question_snapshot` (JSONField, null — immutable copy of the test's
+  questions captured **at start time**).
+- **Constraints:** partial unique constraint
+  `uniq_in_progress_attempt_per_template_student`
+  (`UniqueConstraint(fields=["template", "student"], condition=Q(status="in_progress"))`)
+  — at most one in-progress attempt per student+template, enforced by the
+  database. Retakes are additional *completed* attempts, so a
+  template/student pair does **not** identify a unique historical attempt.
+- **Properties:** `is_in_progress`, `is_completed`.
+- **Legacy attempts:** pre-snapshot attempts were backfilled by a data
+  migration to `status="completed"` with `question_snapshot=NULL`, scores,
+  pass/fail, and dates preserved. Result pages render a visible banner for
+  these, since their content is the live bank version and may have changed.
+- **Meta permissions:** `delete_any_written_test_attempt`,
+  `view_recent_written_tests`.
+
+### question_snapshot shape
+
+```json
+{
+  "created_at": "<ISO timestamp>",
+  "template_name": "<template name at start>",
+  "pass_percentage": 70.0,
+  "questions": [
+    {
+      "qnum": 123,
+      "order": 0,
+      "category_code": "PRE",
+      "category_description": "Pre-solo",
+      "question_text": "<html>",
+      "option_a": "<html>", "option_b": "<html>",
+      "option_c": "<html>", "option_d": "<html>",
+      "correct_answer": "A",
+      "explanation": "<html>",
+      "media_path": "<storage path or null>"
+    }
+  ]
+}
+```
+
+Grading, submission validation, and historical result rendering all read
+from the snapshot, never from the mutable bank: a question edited mid-test or
+after completion cannot change what a student saw or how an attempt scored.
 
 ## WrittenTestAnswer
-- **Purpose:** Stores a member's answer to a question in an attempt.
-- **Fields:** attempt (FK), question (FK), answer, is_correct
+- **Purpose:** A member's answer to one question within an attempt.
+- **Fields:** `attempt` (FK, CASCADE), `question` (FK, **PROTECT** — existing
+  historical-reference protection, unchanged), `selected_answer` (single
+  letter), `is_correct`. `unique_together = ("attempt", "question")`.
+- Submitted choices are validated against the *snapshot's* populated options
+  at submit time; `is_correct` is computed against the snapshot's
+  `correct_answer`.
 
 ## WrittenTestAssignment
 - **Purpose:** Assigns a written test to a member.
-- **Fields:** member (FK), template (FK), assigned_by, assigned_at, due_date, completed_at, status
+- **Fields:** `template` (FK, related_name `assignments`), `student` (FK),
+  `instructor` (FK, SET_NULL, null), `assigned_at` (auto), `completed`
+  (BooleanField), `attempt` (OneToOne to `WrittenTestAttempt`, SET_NULL,
+  null — set when the assignment is completed). `unique_together =
+  ("template", "student")`.
+- **Meta permissions:** `delete_any_pending_written_test_assignment`.
+
+## TestPreset
+- **Purpose:** Configurable question-distribution presets used when building
+  new tests.
+- **Fields:** `name` (unique), `description`, `category_weights` (JSONField
+  mapping category codes to counts), `is_active`, `sort_order`, `created_at`,
+  `updated_at`.
+- **Meta permissions:** `can_manage_test_presets`, `can_delete_test_presets`
+  — deliberately separate from question-bank management; granting one
+  confers no access to the other.
+- **Retirement-awareness:** preset-based generation excludes retired
+  questions and surfaces the existing count-validation error when fewer than
+  the requested number remain available (see [forms.md](forms.md)).
+- **Class methods:** `get_active_presets()`, `get_presets_as_dict()`,
+  `get_total_questions()`.
 
 ---
 
@@ -142,3 +246,4 @@ erDiagram
 - [Forms](forms.md)
 - [Views](views.md)
 - [Management Commands](management.md)
+- [Question management user guide](../../docs/knowledge-test-question-management-guide.md)

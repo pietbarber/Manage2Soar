@@ -24,8 +24,10 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
   </h5>
   <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
 </div>
+{# novalidate: the modal submits via AJAX and renders server-side #}
+{# QuestionForm errors inline; native bubbles would block that flow. #}
 <form method="post" action="{{ form_action_url }}" enctype="multipart/form-data"
-      id="questionEditorForm" data-question-form data-success-action="reload">
+      id="questionEditorForm" data-question-form data-success-action="reload" novalidate>
   {% csrf_token %}
   <div class="modal-body">
     <div class="alert alert-info py-2 px-3 small" role="note">

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block content %}
 <div class="container py-4">
@@ -26,6 +27,27 @@
     </div>
   {% endif %}
 
+  {% if uses_snapshot and snapshot_changes %}
+    <div class="alert alert-warning" role="alert" data-snapshot-changed-banner>
+      <strong>⚠️ Question content has changed since this attempt.</strong>
+      The questions below are the version this student saw and was graded on;
+      they will never change.
+      {% if can_manage_bank %}
+        The question bank has since been modified for:
+        {% for qnum, fields in snapshot_changes.items %}
+          <strong>Q{{ qnum }}</strong>{% if not forloop.last %}, {% endif %}
+        {% endfor %}
+        — edit those questions if needed. Edits affect future tests only;
+        this report, its answers, score, and pass/fail never change.
+      {% else %}
+        Affected question{% if snapshot_changes|length > 1 %}s{% else %}{% endif %}:
+        {% for qnum, fields in snapshot_changes.items %}
+          <strong>Q{{ qnum }}</strong>{% if not forloop.last %}, {% endif %}
+        {% endfor %}
+      {% endif %}
+    </div>
+  {% endif %}
+
   {% comment %}Delete button for authorised instructors / staff{% endcomment %}
   {% if request.user == attempt.student or request.user == attempt.instructor or request.user == attempt.template.created_by or role_access.written_test_delete %}
     <form method="post" action="{% url 'knowledgetest:quiz-attempt-delete' attempt.pk %}" class="mb-3">
@@ -35,23 +57,24 @@
   {% endif %}
 
   <div class="list-group">
-    {% if uses_snapshot %}
-      {% comment %}Render the attempt's own snapshot — every question in the
-      test, including any the student left unanswered.{% endcomment %}
-      {% for row in snapshot_rows %}
-        {% with sq=row.question ans=row.answer %}
-          {% include "written_test/includes/result_question.html" %}
-        {% endwith %}
-      {% endfor %}
-    {% else %}
-      {% comment %}Legacy attempt without a snapshot: live question content
-      with the banner above.{% endcomment %}
-      {% for ans in attempt.answers.all %}
-        {% with sq=ans.question %}
-          {% include "written_test/includes/result_question.html" %}
-        {% endwith %}
-      {% endfor %}
-    {% endif %}
+    {% for row in result_rows %}
+      {% comment %}One card per question.  Snapshot attempts render the
+      attempt's own snapshot — every question in the test, including any the
+      student left unanswered.  Legacy attempts render the live question
+      under the banner above.{% endcomment %}
+      {% with sq=row.question ans=row.answer changed=row.question_changed changed_fields=row.changed_fields edit_url=row.edit_url %}
+        {% include "written_test/includes/result_question.html" %}
+      {% endwith %}
+    {% endfor %}
   </div>
 </div>
+
+{% if can_manage_bank %}
+  {% comment %}Contextual question editing (issue #1193): the same editor
+  modal used by the question bank, opened with the current bank version of
+  the question.  Saving keeps the instructor on this report (the page
+  reloads in place so the changed-since markers refresh).{% endcomment %}
+  {% include "written_test/includes/question_edit_modal.html" %}
+  <script src="{% static 'js/question-editor-modal.js' %}"></script>
+{% endif %}
 {% endblock %}

@@ -762,6 +762,82 @@ class WrittenTestSubmitView(View):
             logger.error(f"Failed to send test completion notifications: {e}")
 
 
+# Question fields compared between an attempt's snapshot and the current
+# question-bank version when rendering a completed result (issue #1193).
+SNAPSHOT_COMPARISON_FIELDS = (
+    "question_text",
+    "option_a",
+    "option_b",
+    "option_c",
+    "option_d",
+    "correct_answer",
+    "explanation",
+    "media_path",
+    "category_code",
+)
+
+_MISSING_QUESTION_MARKER = "missing"
+
+
+def _comparison_value(value):
+    """Normalize snapshot/live values so None and "" compare equal."""
+    return "" if value is None else value
+
+
+def compare_snapshot_with_bank(snapshot):
+    """Compare one attempt's snapshot against the current question bank.
+
+    Returns a mapping of qnum -> list of changed field names; a qnum whose
+    question no longer exists in the bank maps to ``["missing"]``.  The
+    comparison is keyed on **this attempt's own snapshot** — never on the
+    template/student pair, since retakes mean one pair can map to several
+    historical attempts.
+    """
+    qnums = [q["qnum"] for q in snapshot.get("questions", [])]
+    current = {}
+    for row in Question.objects.filter(qnum__in=qnums).values(
+        "qnum",
+        "question_text",
+        "option_a",
+        "option_b",
+        "option_c",
+        "option_d",
+        "correct_answer",
+        "explanation",
+        "media",
+        "category__code",
+    ):
+        current[row["qnum"]] = {
+            "question_text": row["question_text"],
+            "option_a": row["option_a"],
+            "option_b": row["option_b"],
+            "option_c": row["option_c"],
+            "option_d": row["option_d"],
+            "correct_answer": row["correct_answer"],
+            "explanation": row["explanation"],
+            # FileField .values() yields the stored path, matching the
+            # snapshot's media_path.
+            "media_path": row["media"],
+            "category_code": row["category__code"],
+        }
+    changes = {}
+    for snap_q in snapshot.get("questions", []):
+        qnum = snap_q["qnum"]
+        live = current.get(qnum)
+        if live is None:
+            changes[qnum] = [_MISSING_QUESTION_MARKER]
+            continue
+        changed = [
+            field
+            for field in SNAPSHOT_COMPARISON_FIELDS
+            if _comparison_value(snap_q.get(field))
+            != _comparison_value(live.get(field))
+        ]
+        if changed:
+            changes[qnum] = changed
+    return changes
+
+
 @method_decorator(active_member_required, name="dispatch")
 class WrittenTestResultView(DetailView):
     model = WrittenTestAttempt
@@ -786,25 +862,61 @@ class WrittenTestResultView(DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         attempt = self.object
-        # Map answers by question id so the snapshot branch of the template
-        # can iterate every snapshot question (including unanswered ones).
-        # Question qnum is the PK, so answer rows join by qnum.
+        # Map answers by question id so the template can iterate every
+        # snapshot question (including unanswered ones).  Question qnum is
+        # the PK, so answer rows join by qnum.
         answers_by_qnum = {ans.question_id: ans for ans in attempt.answers.all()}
         context["answers_by_qnum"] = answers_by_qnum
         snapshot = attempt.question_snapshot or None
         context["snapshot"] = snapshot
         context["uses_snapshot"] = snapshot is not None
+        # Contextual question editing (issue #1193): viewers with question
+        # bank access get an Edit action per question; saving affects future
+        # tests only and never touches this attempt's snapshot.
+        can_manage_bank = has_question_bank_management_access(self.request.user)
+        context["can_manage_bank"] = can_manage_bank
+        snapshot_changes = {}
         if snapshot:
-            # Question qnum is the PK, so answer rows join by qnum. Combine
-            # every snapshot question with its answer (None = not answered)
-            # so the template can render unanswered questions too.
-            context["snapshot_rows"] = [
-                {"question": q, "answer": answers_by_qnum.get(q["qnum"])}
+            # Per-attempt comparison of the snapshot against the current
+            # bank — never keyed on the template/student pair.
+            snapshot_changes = compare_snapshot_with_bank(snapshot)
+            context["snapshot_changes"] = snapshot_changes
+            # Combine every snapshot question with its answer (None = not
+            # answered) so the template can render unanswered questions too.
+            context["result_rows"] = [
+                {
+                    "question": q,
+                    "answer": answers_by_qnum.get(q["qnum"]),
+                    "question_changed": q["qnum"] in snapshot_changes,
+                    "changed_fields": snapshot_changes.get(q["qnum"], []),
+                    "edit_url": (
+                        reverse("knowledgetest:question-edit", args=[q["qnum"]])
+                        if can_manage_bank
+                        else None
+                    ),
+                }
                 for q in snapshot.get("questions", [])
             ]
             context["snapshot_pass_percentage"] = snapshot.get(
                 "pass_percentage", float(attempt.template.pass_percentage)
             )
+        else:
+            # Legacy attempt without a snapshot: the live question content is
+            # shown under the existing banner.  No comparison is possible.
+            context["result_rows"] = [
+                {
+                    "question": ans.question,
+                    "answer": ans,
+                    "question_changed": False,
+                    "changed_fields": [],
+                    "edit_url": (
+                        reverse("knowledgetest:question-edit", args=[ans.question_id])
+                        if can_manage_bank
+                        else None
+                    ),
+                }
+                for ans in attempt.answers.select_related("question").all()
+            ]
         return context
 
 
