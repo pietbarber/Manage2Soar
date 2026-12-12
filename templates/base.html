@@ -283,9 +283,11 @@
                 <a class="dropdown-item" href="{% url 'knowledgetest:instructor-recent-tests' %}">📊 Recent Written Tests</a>
               </li>
               {% endif %}
+              {% if role_access.knowledge_test_manage %}
               <li class="nav-item">
-                <!--<a class="dropdown-item" href="{% url 'admin:knowledgetest_question_changelist' %}">📋 Update Test Bank</a>-->
+                <a class="dropdown-item" href="{% url 'knowledgetest:question-bank' %}">📋 Question Bank</a>
               </li>
+              {% endif %}
 
             </ul>
           </li>

@@ -1,0 +1,43 @@
+{% comment %}
+Student-facing preview of a saved question (issue #1193).
+
+Expected context:
+  q - a Question instance (the current question-bank version)
+
+Renders question text, options with the correct answer marked, explanation,
+and attachment link — mirroring what a student sees on the quiz. HTML is
+sanitised on save (QuestionForm.clean), so it is rendered with |safe per the
+repo convention (see includes/result_question.html).
+{% endcomment %}
+<div class="border rounded p-3 bg-white">
+  {% if q.is_retired %}
+    <div class="mb-2"><span class="badge bg-warning text-dark">Retired — excluded from new tests</span></div>
+  {% endif %}
+  <div class="mb-2">{{ q.question_text|safe }}</div>
+  <ul class="list-group list-group-flush mb-2">
+    <li class="list-group-item py-1 ps-2 {% if q.correct_answer == 'A' %}list-group-item-success{% endif %}">
+      <strong>A.</strong> {{ q.option_a|safe }}
+      {% if q.correct_answer == 'A' %}<span class="badge bg-success ms-1">✓ correct</span>{% endif %}
+    </li>
+    <li class="list-group-item py-1 ps-2 {% if q.correct_answer == 'B' %}list-group-item-success{% endif %}">
+      <strong>B.</strong> {{ q.option_b|safe }}
+      {% if q.correct_answer == 'B' %}<span class="badge bg-success ms-1">✓ correct</span>{% endif %}
+    </li>
+    <li class="list-group-item py-1 ps-2 {% if q.correct_answer == 'C' %}list-group-item-success{% endif %}">
+      <strong>C.</strong> {{ q.option_c|safe }}
+      {% if q.correct_answer == 'C' %}<span class="badge bg-success ms-1">✓ correct</span>{% endif %}
+    </li>
+    <li class="list-group-item py-1 ps-2 {% if q.correct_answer == 'D' %}list-group-item-success{% endif %}">
+      <strong>D.</strong> {{ q.option_d|safe }}
+      {% if q.correct_answer == 'D' %}<span class="badge bg-success ms-1">✓ correct</span>{% endif %}
+    </li>
+  </ul>
+  {% if q.explanation %}
+    <div class="small text-muted"><strong>Explanation:</strong> {{ q.explanation|safe }}</div>
+  {% endif %}
+  {% if q.media %}
+    <div class="small mt-2">
+      📎 <a href="{{ q.media.url }}" target="_blank" rel="noopener">Attachment</a>
+    </div>
+  {% endif %}
+</div>

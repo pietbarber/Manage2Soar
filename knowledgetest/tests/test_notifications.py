@@ -204,15 +204,15 @@ class TestQuestionUpdateNotifications(TestCase):
         assert notification is not None  # Type guard for notification
         self.assertEqual(notification.user, self.instructor1)
 
-    def test_notification_url_points_to_admin(self):
-        """Test that notification URL points to the question admin page."""
+    def test_notification_url_points_to_question_bank(self):
+        """Test that notification URL deep-links to the question bank (issue #1193)."""
         assert Notification is not None  # Type guard for Pylance
 
         # Clear any existing notifications
         Notification.objects.all().delete()
 
         # Update the question
-        self.question.question_text = "Testing admin URL"
+        self.question.question_text = "Testing question bank URL"
         self.question.updated_by = self.instructor1
         self.question.save()
 
@@ -221,9 +221,10 @@ class TestQuestionUpdateNotifications(TestCase):
         self.assertIsNotNone(notification)
         assert notification is not None  # Type guard for notification
 
-        # URL should point to admin page
-        if notification.url:
-            self.assertIn("admin", notification.url)
-            self.assertIn("knowledgetest", notification.url)
-            self.assertIn("question", notification.url)
-            self.assertIn("1001", notification.url)  # Question number
+        # URL should deep-link to the question bank, anchored on the
+        # edited qnum so the row is highlighted (issue #1193) — not the
+        # Django Admin change page.
+        self.assertIsNotNone(notification.url)
+        self.assertIn("/question-bank/", notification.url)
+        self.assertIn("q=1001", notification.url)  # Edited question number
+        self.assertNotIn("/admin/", notification.url)

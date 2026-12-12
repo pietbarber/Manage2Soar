@@ -1,0 +1,81 @@
+{% comment %}
+Question editor modal content fragment (issue #1193).
+
+Rendered by knowledgetest:question-create (mode="create") and
+knowledgetest:question-edit (mode="edit"), then injected into
+#questionEditorModal by static/js/question-editor-modal.js, which also
+loads the fragment's script tags (TinyMCE) and initialises the editors.
+
+Expected context:
+  form           - bound/unbound QuestionForm (includes hidden
+                   original_last_updated token for stale-edit detection)
+  question       - Question instance when editing, None when creating
+  mode           - "create" or "edit"
+  form_action_url - POST target for the edit form
+  retire_url     - POST target for the retire/reactivate toggle (edit only)
+
+This fragment replaces the whole .modal-content of the shell in
+includes/question_edit_modal.html, so it provides its own header/body/footer.
+{% endcomment %}
+<div class="modal-header">
+  <h5 class="modal-title">
+    {% if mode == "edit" %}✏️ Edit Question Q{{ question.qnum }}{% else %}➕ New Question{% endif %}
+    {% if mode == "edit" and question.is_retired %}<span class="badge bg-warning text-dark align-middle">Retired</span>{% endif %}
+  </h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+</div>
+<form method="post" action="{{ form_action_url }}" enctype="multipart/form-data"
+      id="questionEditorForm" data-question-form data-success-action="reload">
+  {% csrf_token %}
+  <div class="modal-body">
+    <div class="alert alert-info py-2 px-3 small" role="note">
+      Edits affect <strong>future</strong> tests only. Completed attempts keep
+      their original snapshot — nothing about past results changes.
+    </div>
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger py-2 px-3">
+        {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+      </div>
+    {% endif %}
+    {% for field in form %}
+      {% if field.is_hidden %}
+        {{ field }}
+      {% else %}
+        <div class="mb-3">
+          <label for="{{ field.id_for_label }}" class="form-label">
+            {{ field.label }}{% if field.field.required %} <span class="text-danger" aria-hidden="true">*</span>{% endif %}
+          </label>
+          {{ field }}
+          {% if field.help_text %}
+            <div class="form-text">{{ field.help_text|striptags }}</div>
+          {% endif %}
+          {% for error in field.errors %}
+            <div class="text-danger small mt-1">{{ error }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endfor %}
+    {% if mode == "edit" and question %}
+      <hr>
+      <h6 class="mb-2">Current saved version (student preview)</h6>
+      {% include "written_test/includes/question_preview.html" with q=question %}
+    {% endif %}
+  </div>
+</form>
+<div class="modal-footer">
+  {% if mode == "edit" and retire_url %}
+    <form method="post" action="{{ retire_url }}" class="me-auto"
+          data-question-retire-form
+          onsubmit="return confirm('{% if question.is_retired %}Reactivate question Q{{ question.qnum }}? It will be available for new tests again.{% else %}Retire question Q{{ question.qnum }}? It will be excluded from new tests. Existing results are unaffected.{% endif %}');">
+      {% csrf_token %}
+      {% if question.is_retired %}
+        <button type="submit" class="btn btn-outline-success">♻️ Reactivate question</button>
+      {% else %}
+        <button type="submit" class="btn btn-outline-warning">🗄️ Retire question</button>
+      {% endif %}
+    </form>
+  {% endif %}
+  <button type="submit" form="questionEditorForm" class="btn btn-primary" id="questionEditorSaveBtn">💾 Save question</button>
+  <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+</div>
+{{ form.media }}

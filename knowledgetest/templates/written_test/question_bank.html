@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Question Bank — {{ block.super }}{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-4 py-4">
+  <div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+      <h1 class="h3 mb-1">📚 Question Bank</h1>
+      <p class="text-muted mb-0">
+        Instructor question management for written tests. Retiring a question
+        excludes it from new tests; existing results are never changed.
+      </p>
+    </div>
+    <a href="{{ create_url }}" class="btn btn-primary" data-question-editor-url="{{ create_url }}">
+      ➕ New Question
+    </a>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show" role="alert">
+        {{ message }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+      </div>
+    {% endfor %}
+  {% endif %}
+
+  {# --- Search / filter form --- #}
+  <div class="card mb-4">
+    <div class="card-body">
+      <form method="get" action="" class="row g-2 align-items-end">
+        <div class="col-12 col-md-4">
+          <label for="questionBankSearch" class="form-label mb-1">Search</label>
+          <input type="text" class="form-control" id="questionBankSearch" name="q"
+                 value="{{ search_query }}" placeholder="Question number or text…">
+        </div>
+        <div class="col-12 col-md-3">
+          <label for="questionBankCategory" class="form-label mb-1">Category</label>
+          <select class="form-select" id="questionBankCategory" name="category">
+            <option value="">All categories</option>
+            {% for category in categories %}
+              <option value="{{ category.code }}" {% if category.code == selected_category %}selected{% endif %}>
+                {{ category.name }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label for="questionBankStatus" class="form-label mb-1">Status</label>
+          <select class="form-select" id="questionBankStatus" name="status">
+            <option value="active" {% if status_filter == "active" %}selected{% endif %}>Active</option>
+            <option value="retired" {% if status_filter == "retired" %}selected{% endif %}>Retired</option>
+            <option value="all" {% if status_filter == "all" %}selected{% endif %}>All</option>
+          </select>
+        </div>
+        <div class="col-12 col-md-2 d-flex gap-2">
+          <button type="submit" class="btn btn-outline-primary flex-fill">🔍 Filter</button>
+          <a href="{% url 'knowledgetest:question-bank' %}" class="btn btn-outline-secondary" title="Clear filters">✖</a>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  {# --- Question table --- #}
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover table-light align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Q#</th>
+            <th scope="col">Category</th>
+            <th scope="col">Question</th>
+            <th scope="col">Correct</th>
+            <th scope="col">Status</th>
+            <th scope="col">Last editor</th>
+            <th scope="col" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for question in questions %}
+            <tr {% if highlight_qnum == question.qnum %}class="table-warning"{% endif %}>
+              <td class="fw-semibold">Q{{ question.qnum }}</td>
+              <td>{{ question.category.name }}</td>
+              <td>{{ question.question_text|striptags|truncatechars:120 }}</td>
+              <td><span class="badge bg-secondary">{{ question.correct_answer }}</span></td>
+              <td>
+                {% if question.is_retired %}
+                  <span class="badge bg-warning text-dark">Retired</span>
+                {% else %}
+                  <span class="badge bg-success">Active</span>
+                {% endif %}
+              </td>
+              <td class="small">
+                {% if question.updated_by %}
+                  {{ question.updated_by.full_display_name }}
+                  {% if question.last_updated %}
+                    <br><span class="text-muted">{{ question.last_updated|date:"M j, Y g:i A" }}</span>
+                  {% endif %}
+                {% else %}
+                  <span class="text-muted">—</span>
+                {% endif %}
+              </td>
+              <td class="text-end text-nowrap">
+                <button type="button" class="btn btn-sm btn-outline-primary"
+                        data-question-editor-url="{% url 'knowledgetest:question-edit' question.qnum %}"
+                        title="Edit question">
+                  ✏️ Edit
+                </button>
+                <form method="post" action="{% url 'knowledgetest:question-retire' question.qnum %}"
+                      class="d-inline"
+                      onsubmit="return confirm('{% if question.is_retired %}Reactivate question Q{{ question.qnum }}? It will be available for new tests again.{% else %}Retire question Q{{ question.qnum }}? It will be excluded from new tests. Existing results are unaffected.{% endif %}');">
+                  {% csrf_token %}
+                  {% if question.is_retired %}
+                    <button type="submit" class="btn btn-sm btn-outline-success" title="Reactivate question">♻️</button>
+                  {% else %}
+                    <button type="submit" class="btn btn-sm btn-outline-warning" title="Retire question">🗄️</button>
+                  {% endif %}
+                </form>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="7" class="text-center text-muted py-4">
+                No questions match the current filters.
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {# --- Pagination (preserves search/filter parameters) --- #}
+  {% if is_paginated %}
+    <nav aria-label="Question bank pagination" class="mt-4">
+      <ul class="pagination justify-content-center">
+        {% if page_obj.has_previous %}
+          <li class="page-item">
+            <a class="page-link" href="?q={{ search_query|urlencode }}&category={{ selected_category|urlencode }}&status={{ status_filter }}&page=1">First</a>
+          </li>
+          <li class="page-item">
+            <a class="page-link" href="?q={{ search_query|urlencode }}&category={{ selected_category|urlencode }}&status={{ status_filter }}&page={{ page_obj.previous_page_number }}">Previous</a>
+          </li>
+        {% endif %}
+        <li class="page-item active">
+          <span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        </li>
+        {% if page_obj.has_next %}
+          <li class="page-item">
+            <a class="page-link" href="?q={{ search_query|urlencode }}&category={{ selected_category|urlencode }}&status={{ status_filter }}&page={{ page_obj.next_page_number }}">Next</a>
+          </li>
+          <li class="page-item">
+            <a class="page-link" href="?q={{ search_query|urlencode }}&category={{ selected_category|urlencode }}&status={{ status_filter }}&page={{ page_obj.paginator.num_pages }}">Last</a>
+          </li>
+        {% endif %}
+      </ul>
+    </nav>
+  {% endif %}
+</div>
+
+{% include "written_test/includes/question_edit_modal.html" %}
+<script src="{% static 'js/question-editor-modal.js' %}"></script>
+{% endblock %}
