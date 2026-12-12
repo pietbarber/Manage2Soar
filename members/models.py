@@ -28,7 +28,7 @@ from utils.upload_entropy import (
 )
 
 from .managers import MemberManager
-from .role_audit import internal_group_write_scope
+from .role_audit import actor_scope, get_actor, internal_group_write_scope
 
 # Membership application models are in models_applications.py to avoid circular imports
 from .utils.avatar_generator import generate_identicon
@@ -876,11 +876,15 @@ class Member(AbstractUser):
                     )
 
         # 5) now safe to touch M2M
-        transaction.on_commit(lambda: self._sync_groups(using=using), using=using)
-        if status_changed:
-            transaction.on_commit(
-                lambda: _reconcile_saved_member(self.pk, using), using=using
-            )
+        actor = get_actor()
+
+        def sync_roles():
+            with actor_scope(actor):
+                self._sync_groups(using=using)
+                if status_changed:
+                    _reconcile_saved_member(self.pk, using)
+
+        transaction.on_commit(sync_roles, using=using)
 
     # Django treats each model's Meta as declarative options; inheriting
     # AbstractUser.Meta here could also inherit its abstract setting.

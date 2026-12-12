@@ -487,3 +487,23 @@ class SafeMemberImportResource(MemberResource):
     class Meta:
         model = Member
         fields = SAFE_MEMBER_CSV_FIELDS
+
+    def before_save_instance(self, instance, row, **kwargs):
+        from .services.member_administration import (
+            IDENTITY_FIELDS,
+            protected_identity,
+            validate_new_member,
+        )
+
+        super().before_save_instance(instance, row, **kwargs)
+        if instance._state.adding:
+            validate_new_member(instance)
+        else:
+            original = Member.objects.get(pk=instance.pk)
+            if protected_identity(original) and any(
+                getattr(instance, field) != getattr(original, field)
+                for field in IDENTITY_FIELDS
+            ):
+                raise ValidationError(
+                    "Cannot import identity changes for protected accounts."
+                )
