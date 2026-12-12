@@ -982,7 +982,11 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
                 return
             for member in members:
                 member.membership_status = "Inactive"
-                member.save(using=using, update_fields=["membership_status"])
+                # Superusers are exempt from automatic status synchronization.
+                member.is_active = False
+                member.save(
+                    using=using, update_fields=["membership_status", "is_active"]
+                )
                 self.log_change(
                     request, member, "Changed membership status to Inactive."
                 )

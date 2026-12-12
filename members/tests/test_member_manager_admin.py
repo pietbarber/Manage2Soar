@@ -244,3 +244,33 @@ def test_disabled_staff_cannot_be_reactivated(manager, target):
     edit(manager, target, membership_status="Full Member", instructor="on")
     target.refresh_from_db()
     assert not target.is_active and not target.instructor
+
+
+def test_bulk_superuser_deactivation_disables_login(client, manager, target):
+    manager.is_superuser = True
+    manager.save()
+    target.is_superuser = True
+    target.save()
+    client.force_login(manager)
+    response = client.post(
+        reverse("admin:members_member_changelist"),
+        {"action": "mark_inactive", "_selected_action": [target.pk]},
+    )
+    assert response.status_code == 302
+    target.refresh_from_db()
+    assert not target.is_active and target.membership_status == "Inactive"
+
+
+def test_conflicting_legacy_group_cannot_grant_webmaster(manager, target):
+    from django.core.exceptions import ValidationError
+
+    from members.services.member_administration import validate_changes
+
+    group, _ = Group.objects.get_or_create(name="Stats Mongers")
+    metadata, _ = RoleMetadata.objects.get_or_create(
+        key="webmasters", defaults={"group": group, "display_name": "Webmasters"}
+    )
+    metadata.group = group
+    metadata.save()
+    with pytest.raises(ValidationError, match="conflicts"):
+        validate_changes(manager, target, {"stats_monger": True})
