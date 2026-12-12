@@ -26,7 +26,7 @@ question-bank access.
 
 ### 1. **Instructor Tools Menu**
 1. Click **Instructor Tools** in the top navigation
-2. Click **Question Bank**
+2. Click **Knowledge Test Management**
 
 ### 2. **Direct URL**
 You can also bookmark it: `/question-bank/`
@@ -185,7 +185,7 @@ since the attempt.
 
 ## Troubleshooting
 
-### I can't see "Question Bank" in Instructor Tools
+### I can't see "Knowledge Test Management" in Instructor Tools
 - Your account needs the question-bank permission (Instructor Admins role)
 - Membership must be active
 
