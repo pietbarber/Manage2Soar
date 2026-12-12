@@ -398,15 +398,18 @@ class MemberResource(resources.ModelResource):
         if "contact_visibility" in row:
             parse_contact_visibility(row["contact_visibility"])
 
-        row["SSA_member_number"] = self._normalize_nullable_value(
-            row.get("SSA_member_number"),
-            self._SSA_NULL_TOKENS,
-        )
-        row["legacy_username"] = self._normalize_nullable_value(
-            row.get("legacy_username"),
-            self._LEGACY_USERNAME_NULL_TOKENS,
-        )
-        row["username"] = self._normalize_username(row.get("username"))
+        # Omitted columns leave stored values intact. An explicitly blank
+        # column still requests normalization and identity validation.
+        if "SSA_member_number" in row:
+            row["SSA_member_number"] = self._normalize_nullable_value(
+                row["SSA_member_number"], self._SSA_NULL_TOKENS
+            )
+        if "legacy_username" in row:
+            row["legacy_username"] = self._normalize_nullable_value(
+                row["legacy_username"], self._LEGACY_USERNAME_NULL_TOKENS
+            )
+        if "username" in row:
+            row["username"] = self._normalize_username(row["username"])
 
     def after_import_row(self, row, row_result, **kwargs):
         """Replace related contacts when the CSV includes the JSON column."""
@@ -465,14 +468,14 @@ class MemberResource(resources.ModelResource):
         if instance._state.adding and not instance.password:
             instance.set_unusable_password()
 
-        instance.SSA_member_number = self._normalize_nullable_value(
-            instance.SSA_member_number,
-            self._SSA_NULL_TOKENS,
-        )
-        instance.legacy_username = self._normalize_nullable_value(
-            instance.legacy_username,
-            self._LEGACY_USERNAME_NULL_TOKENS,
-        )
+        if "SSA_member_number" in row:
+            instance.SSA_member_number = self._normalize_nullable_value(
+                instance.SSA_member_number, self._SSA_NULL_TOKENS
+            )
+        if "legacy_username" in row:
+            instance.legacy_username = self._normalize_nullable_value(
+                instance.legacy_username, self._LEGACY_USERNAME_NULL_TOKENS
+            )
 
 
 class SafeMemberImportResource(MemberResource):

@@ -28,7 +28,7 @@ from utils.upload_entropy import (
 )
 
 from .managers import MemberManager
-from .role_audit import actor_scope, get_actor, internal_group_write_scope
+from .role_audit import get_actor, internal_group_write_scope
 
 # Membership application models are in models_applications.py to avoid circular imports
 from .utils.avatar_generator import generate_identicon
@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def _reconcile_saved_member(member_id, using):
-    """Reconcile one member after its status change has committed."""
+    """Reconcile one member using the saved status on the same database."""
     from members.services.status_role_reconciliation import reconcile_member
 
     member = Member.objects.using(using).filter(pk=member_id).first()
@@ -875,16 +875,17 @@ class Member(AbstractUser):
                         .profile_photo
                     )
 
-        # 5) now safe to touch M2M
-        actor = get_actor()
-
         def sync_roles():
-            with actor_scope(actor):
-                self._sync_groups(using=using)
-                if status_changed:
-                    _reconcile_saved_member(self.pk, using)
+            self._sync_groups(using=using)
+            if status_changed:
+                _reconcile_saved_member(self.pk, using)
 
-        transaction.on_commit(sync_roles, using=using)
+        # Admin saves hold the member row lock and actor scope until both
+        # reconciliations finish. A later writer cannot inherit this actor.
+        if get_actor() is not None:
+            sync_roles()
+        else:
+            transaction.on_commit(sync_roles, using=using)
 
     # Django treats each model's Meta as declarative options; inheriting
     # AbstractUser.Meta here could also inherit its abstract setting.

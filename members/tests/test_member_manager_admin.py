@@ -10,6 +10,7 @@ from tablib import Dataset
 from members.admin import MemberAdmin
 from members.models import Member, MemberRoleAssignmentEvent, RoleMetadata
 from members.resources import SafeMemberImportResource
+from members.role_audit import actor_scope
 from members.services.member_administration import CLUB_ROLES
 from members.utils.membership import clear_active_membership_statuses_cache
 from siteconfig.models import MembershipStatus, MembershipStatusRoleMapping
@@ -274,3 +275,74 @@ def test_conflicting_legacy_group_cannot_grant_webmaster(manager, target):
     metadata.save()
     with pytest.raises(ValidationError, match="conflicts"):
         validate_changes(manager, target, {"stats_monger": True})
+
+
+def test_attribution_is_recorded_before_next_admin_save(manager, target):
+    other = Member.objects.create_user(
+        username="second-manager", is_superuser=True, membership_status="Full Member"
+    )
+    # Both saves happen before on_commit callbacks are released.
+    edit(manager, target, instructor="on")
+    events = MemberRoleAssignmentEvent.objects.filter(
+        member=target, source="legacy", action="grant"
+    )
+    assert events.get(source_key="instructor").actor_id == manager.pk
+
+    with actor_scope(other):
+        target.secretary = True
+        target.save(update_fields=["secretary"])
+    assert events.get(source_key="secretary").actor_id == other.pk
+    assert events.get(source_key="instructor").actor_id == manager.pk
+
+
+def test_profile_csv_preserves_protected_alias(manager, target):
+    target.webmaster = True
+    target.legacy_username = "historical"
+    target.SSA_member_number = "121132"
+    target.save()
+    dataset = Dataset(headers=["id", "username", "first_name"])
+    dataset.append((str(target.pk), target.username, "Updated"))
+    result = SafeMemberImportResource().import_data(dataset, user=manager)
+    assert not result.has_errors() and not result.has_validation_errors()
+    target.refresh_from_db()
+    assert target.first_name == "Updated"
+    assert target.legacy_username == "historical"
+    assert target.SSA_member_number == "121132"
+
+    dataset = Dataset(headers=["id", "legacy_username"])
+    dataset.append((str(target.pk), ""))
+    result = SafeMemberImportResource().import_data(dataset, user=manager)
+    assert result.has_validation_errors()
+    target.refresh_from_db()
+    assert target.legacy_username == "historical"
+
+
+def test_metadata_backed_stats_monger_grant_and_revoke(manager, target):
+    group, _ = Group.objects.get_or_create(name="Stats Mongers")
+    RoleMetadata.objects.create(
+        group=group, key="stats_mongers", display_name=group.name
+    )
+    for enabled in (True, False):
+        edit(manager, target, **({"stats_monger": "on"} if enabled else {}))
+        target.refresh_from_db()
+        assert target.stats_monger is enabled
+        assert target.groups.filter(pk=group.pk).exists() is enabled
+
+
+def test_superuser_changelist_status_grant_is_not_manual(client, manager, target):
+    from members.models import MemberRoleAssignment
+
+    manager.is_superuser = True
+    manager.save()
+    client.force_login(manager)
+    group = Group.objects.create(name="Status only 1213")
+    RoleMetadata.objects.create(
+        group=group, key="status_only_1213", display_name=group.name
+    )
+    status = MembershipStatus.objects.create(name="Status only 1213", is_active=True)
+    MembershipStatusRoleMapping.objects.create(membership_status=status, role=group)
+    assert change_status(client, target, status.name).status_code == 302
+    assignments = MemberRoleAssignment.objects.filter(member=target, group=group)
+    assert assignments.get().source == "status"
+    assert change_status(client, target, "Full Member").status_code == 302
+    assert not assignments.exists()

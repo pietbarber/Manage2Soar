@@ -1045,7 +1045,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             except (ValidationError, ValueError) as e:
                 raise ValidationError(f"Photo processing failed: {e}")
 
-        with actor_scope(request.user):
+        with transaction.atomic(using=using), actor_scope(request.user):
             super().save_model(request, obj, form, change)
 
         # Use the database of the saved instance for all subsequent related
@@ -1122,7 +1122,11 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             if selected_groups is not None:
                 cleaned_data["groups"] = selected_groups
 
-        if selected_groups is None and not request.user.is_superuser:
+        # Changelist forms have no Groups field. Any differences here came
+        # from synchronization, never from an explicit manual selection.
+        if selected_groups is None and (
+            cleaned_data is not None or not request.user.is_superuser
+        ):
             return
         after = (
             {group.pk for group in selected_groups}
@@ -1137,7 +1141,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             set_manual_role(member, group, enabled=True, actor=request.user)
         # If an administrator disables a legacy flag but deliberately leaves
         # its canonical Group selected, convert that selected membership to an
-        # explicit manual source before the deferred legacy sync removes it.
+        # explicit manual source now that legacy sync has removed its source.
         changed_fields = set(getattr(form, "changed_data", ()))
         for group in Group.objects.using(using).filter(pk__in=after):
             source_key = self.legacy_role_groups.get(group.name)

@@ -42,7 +42,7 @@ CLUB_GROUPS = {
     role.key: role.group_name
     for role in CANONICAL_ROLES
     if role.legacy_flag in CLUB_ROLES
-}
+} | {"stats_mongers": "Stats Mongers"}
 
 
 def can_manage_members(actor):
@@ -71,7 +71,7 @@ def has_protected_authority(member):
             Q(role_metadata__key__in=CLUB_GROUPS)
             | Q(
                 role_metadata__isnull=True,
-                name__in=[*CLUB_GROUPS.values(), "Stats Mongers"],
+                name__in=CLUB_GROUPS.values(),
             )
         ).exists()
         or member.groups.filter(name="Webmasters").exists()
