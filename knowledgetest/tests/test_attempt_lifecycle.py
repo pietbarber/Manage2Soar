@@ -35,6 +35,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from instructors.models import InstructionReport
 from knowledgetest.admin import QuestionAdmin
 from knowledgetest.models import (
     Question,
@@ -439,6 +440,16 @@ class SnapshotGradingTests(AttemptLifecycleTestCase):
         self.assertEqual(resp.context["questions"][0]["question_text"], "Q1?")
         self.assertNotContains(resp, "EDITED MID-TEST")
 
+    def test_invalid_rerender_drops_answer_keys_outside_snapshot(self):
+        # quiz.js seeds its React state from the echoed answers payload and
+        # re-serializes every key on each submit. A key for a question not in
+        # this test has no rendered control that could clear it, so echoing it
+        # back would fail validation forever. Only snapshot keys may be echoed.
+        attempt = self.begin_attempt()
+        resp = self.submit(attempt, {"1": "A", "999": "A"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["answers"], {"1": "A"})
+
     def test_non_dict_json_payload_is_a_form_error_not_a_crash(self):
         # Valid JSON, but not an object (an array here): clean_answers must
         # reject it with a form error. Iterating it as a dict would raise an
@@ -520,6 +531,77 @@ class HistoricalRenderingTests(AttemptLifecycleTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "may have changed")
         self.assertContains(resp, "Q1?")
+
+
+class TemplateCommentHygieneTests(AttemptLifecycleTestCase):
+    """Multi-line Django template comments must not leak into rendered output.
+
+    ``{# ... #}`` spans only one line; a multi-line note written that way
+    renders its later lines as visible text before every card.
+    """
+
+    def test_quiz_page_does_not_leak_template_comment_text(self):
+        self.begin_attempt()
+        resp = self.client.get(reverse("knowledgetest:quiz-start", args=[self.tmpl.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, "Student-visible projection")
+
+    def test_result_page_does_not_leak_template_comment_text(self):
+        attempt = self.begin_attempt()
+        resp = self.submit(attempt, {"1": "A"})
+        self.assertEqual(resp.status_code, 302)
+        resp = self.client.get(self.result_url(attempt))
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, "Renders one question card")
+        self.assertNotContains(resp, "Expects:")
+
+
+class InstructionReportTests(AttemptLifecycleTestCase):
+    """The written-test InstructionReport uses snapshot data, and a failing
+    notification signal cannot cost the student their submission."""
+
+    def setUp(self):
+        super().setUp()
+        # InstructionReport creation is guarded on tmpl.created_by (the
+        # proctor); without it the submit flow never creates a report.
+        self.instructor = User.objects.create_user(
+            username="instructor", password="pass", membership_status="Full Member"
+        )
+        self.tmpl.created_by = self.instructor
+        self.tmpl.save(update_fields=["created_by"])
+
+    def test_report_breakdown_uses_snapshot_category_and_counts_unanswered(self):
+        attempt = self.begin_attempt()
+        # The category is renamed after the attempt starts: the permanent
+        # report must describe the test the student took (the snapshot),
+        # not the live category label, and must count every snapshot
+        # question including the one left unanswered.
+        self.cat.description = "Renamed Later"
+        self.cat.save(update_fields=["description"])
+
+        resp = self.submit(attempt, {"1": "A"})
+        self.assertEqual(resp.status_code, 302)
+
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertIn("Pre-solo (2)", report.report_text)
+        self.assertNotIn("Renamed Later", report.report_text)
+
+    def test_notification_signal_failure_does_not_lose_submission(self):
+        # notify_student_on_instruction_report fires inside the submit
+        # transaction; a database error there is isolated in a savepoint and
+        # swallowed, so the finalized attempt and report must survive.
+        # (SQLite cannot abort a transaction mid-statement, so this test
+        # documents the contract rather than reproducing Postgres behaviour.)
+        attempt = self.begin_attempt()
+        with mock.patch(
+            "instructors.signals._create_notification_if_not_exists",
+            side_effect=Exception("db boom"),
+        ):
+            resp = self.submit(attempt, {"1": "A", "2": "B"})
+        self.assertEqual(resp.status_code, 302)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_COMPLETED)
+        self.assertTrue(InstructionReport.objects.filter(student=self.student).exists())
 
 
 class HistoryFilteringTests(AttemptLifecycleTestCase):

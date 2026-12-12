@@ -126,12 +126,28 @@ def generate_test_subject_breakdown(attempt):
     """
     Generate a human-readable breakdown of test subjects for a WrittenTestAttempt.
 
+    Built from the attempt's snapshot when present, so the permanent report
+    describes the categories the student actually saw (later edits to the
+    question bank or its categories cannot rewrite history) and counts every
+    question in the test, including unanswered ones.  Falls back to the live
+    question bank for legacy attempts that predate snapshots.
+
     Args:
         attempt: WrittenTestAttempt instance
 
     Returns:
         str: Formatted breakdown like "Soaring Technique (5), Ground Fundamentals (10)"
     """
+    snapshot_questions = (attempt.question_snapshot or {}).get("questions") or []
+    if snapshot_questions:
+        counts = {}
+        for q in snapshot_questions:
+            key = (q.get("category_code"), q.get("category_description"))
+            counts[key] = counts.get(key, 0) + 1
+        return ", ".join(
+            f"{description} ({num})" for (_, description), num in counts.items()
+        )
+
     from django.db.models import Count
 
     breakdown_qs = attempt.answers.values(
@@ -578,11 +594,21 @@ class WrittenTestSubmitView(View):
     def _render_invalid(self, request, tmpl, attempt, form):
         """Re-render the quiz from the attempt's own snapshot, preserving
         any answers the client already entered."""
+        snapshot_qnums = {
+            str(q["qnum"])
+            for q in (attempt.question_snapshot or {}).get("questions", [])
+        }
         entered = {}
         try:
             raw = json.loads(request.POST.get("answers") or "")
             if isinstance(raw, dict):
-                entered = {str(k): str(v) for k, v in raw.items()}
+                # Only echo back keys belonging to this attempt's snapshot:
+                # quiz.js seeds its React state from this payload, so a key
+                # for a question outside the test has no control that could
+                # clear it and would fail validation on every resubmission.
+                entered = {
+                    str(k): str(v) for k, v in raw.items() if str(k) in snapshot_qnums
+                }
         except (json.JSONDecodeError, TypeError, ValueError):
             entered = {}
         return WrittenTestStartView()._render_quiz_mode(
