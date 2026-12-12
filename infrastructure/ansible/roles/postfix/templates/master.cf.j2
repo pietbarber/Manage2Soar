@@ -37,6 +37,29 @@ submission inet n       -       y       -       -       smtpd
 {% endif %}
   -o content_filter=maillist-rewriter-submission:dummy
 
+{% if postfix_local_submission_enabled | default(false) | bool %}
+# Same-host Django submission. Never expose this non-TLS listener externally.
+# Authentication is still mandatory; loopback alone does not grant relay access.
+127.0.0.1:10026 inet n - y - - smtpd
+  -o syslog_name=postfix/local-submission
+  -o smtpd_tls_security_level=none
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_tls_auth_only=no
+  -o smtpd_reject_unlisted_recipient=no
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=
+  -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
+  -o milter_macro_daemon_name=ORIGINATING
+{% if postfix_rspamd_enabled | default(true) | bool %}
+  -o smtpd_milters=unix:/opendkim/opendkim.sock,inet:127.0.0.1:11332
+{% else %}
+  -o smtpd_milters=unix:/opendkim/opendkim.sock
+{% endif %}
+  -o content_filter=maillist-rewriter-submission:dummy
+{% endif %}
+
 # Pickup service
 pickup    unix  n       -       y       60      1       pickup
 

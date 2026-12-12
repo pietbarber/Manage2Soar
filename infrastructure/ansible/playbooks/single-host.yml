@@ -68,6 +68,7 @@
         fail_msg: "Set vault_m2s_api_key in the single-host vault before enabling inbound lists."
       when: (mail_server_enabled | default(false) | bool) and (mail_server_receive_enabled | default(false) | bool)
       no_log: true
+      tags: [mail, postfix]
 
     - name: Require authenticated SMTP credentials for trusted Django submission
       ansible.builtin.assert:
@@ -76,6 +77,7 @@
         fail_msg: "Set vault_email_host_password when the mail server is enabled; Django must authenticate on Postfix submission."
       when: mail_server_enabled | default(false) | bool
       no_log: true
+      tags: [mail, postfix]
 
   roles:
     # PostgreSQL database
@@ -95,6 +97,7 @@
       tags: [mail, postfix]
       vars:
         postfix_rspamd_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
+        postfix_local_submission_enabled: true
         postfix_filter_group_defer_migration: true
         smtp_auth_users:
           - username: "{{ m2s_email_username | default('m2s-app') }}"
@@ -119,6 +122,89 @@
       when: mail_server_enabled | default(false) | bool
 
   post_tasks:
+    - name: Flush deployment handlers after all roles succeed
+      ansible.builtin.meta: flush_handlers
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Check for pending Gunicorn restart
+      ansible.builtin.stat:
+        path: "{{ m2s_gunicorn_restart_marker | default('/var/lib/m2s/gunicorn-restart-pending') }}"
+      register: pending_gunicorn_restart
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Check for pending Postfix activation
+      ansible.builtin.stat:
+        path: "{{ postfix_activation_marker | default('/var/lib/m2s/postfix-activation-pending') }}"
+      register: pending_postfix_activation
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Restart Postfix after a pending configuration update
+      ansible.builtin.systemd:
+        name: postfix
+        state: restarted
+      when:
+        - mail_server_enabled | default(false) | bool
+        - pending_postfix_activation.stat.exists
+        - >-
+          not ((postfix_main_cf_result is defined and postfix_main_cf_result.changed) or
+               (postfix_master_cf_result is defined and postfix_master_cf_result.changed))
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Ensure Postfix is active before switching Django mail routing
+      ansible.builtin.systemd:
+        name: postfix
+        state: started
+      when:
+        - mail_server_enabled | default(false) | bool
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Verify authenticated loopback SMTP before activating Django routing
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/m2s-env-exec
+          - "{{ m2s_venv_path }}/bin/python"
+          - -c
+          - |
+            import os
+            import smtplib
+
+            with smtplib.SMTP("127.0.0.1", 10026, timeout=5) as smtp:
+                smtp.ehlo()
+                smtp.login(
+                    os.environ["EMAIL_HOST_USER"],
+                    os.environ["EMAIL_HOST_PASSWORD"],
+                )
+      become: true
+      become_user: "{{ m2s_app_user }}"
+      when: mail_server_enabled | default(false) | bool
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Activate Gunicorn only after the configured mail route is ready
+      ansible.builtin.systemd:
+        name: gunicorn
+        state: "{{ 'restarted' if pending_gunicorn_restart.stat.exists else 'started' }}"
+        enabled: true
+        daemon_reload: true
+      when:
+        - (mail_server_enabled | default(false) | bool) or pending_gunicorn_restart.stat.exists
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Clear pending Gunicorn restart after successful switch
+      ansible.builtin.file:
+        path: "{{ m2s_gunicorn_restart_marker }}"
+        state: absent
+      when: pending_gunicorn_restart.stat.exists
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
+    - name: Clear pending Postfix activation after successful listener verification
+      ansible.builtin.file:
+        path: "{{ postfix_activation_marker | default('/var/lib/m2s/postfix-activation-pending') }}"
+        state: absent
+      when:
+        - mail_server_enabled | default(false) | bool
+        - pending_postfix_activation.stat.exists
+      tags: [app, application, mail, postfix, scheduled_jobs]
+
     - name: Display DKIM DNS records (if mail enabled)
       ansible.builtin.debug:
         msg: |
@@ -186,8 +272,8 @@
 
           {% if mail_server_enabled | default(false) %}
           Mail Server: Enabled (Postfix + OpenDKIM)
-            - SMTP Host: localhost
-            - SMTP Port: 587 with STARTTLS and SMTP AUTH
+            - SMTP Host: 127.0.0.1
+            - SMTP Port: 10026 (loopback only) with SMTP AUTH
             - Django -> Postfix: authenticated trusted submission
             - Postfix -> relay (optional): uses SMTP2GO/relay credentials for outbound authentication/TLS
             - See DKIM DNS record above

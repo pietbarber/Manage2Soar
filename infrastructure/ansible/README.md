@@ -358,10 +358,10 @@ Add the SMTP password to your vault:
 
 ```yaml
 # group_vars/single_host/vault.yml
-vault_smtp_password: "generate-with-openssl-rand"
+vault_email_host_password: "generate-with-openssl-rand"
 ```
 
-**NOTE**: The `vault_smtp_password` is used by Postfix for SASL authentication when relaying to external SMTP servers (see "Using an SMTP Relay" below). Django sends mail unauthenticated to `localhost:25`, and Postfix handles all authentication for external relays.
+**NOTE**: `vault_email_host_password` authenticates Django to the managed Postfix listener at `127.0.0.1:10026`. This listener is loopback-only and uses SMTP AUTH without TLS; public port 587 still requires TLS before authentication. Outbound provider credentials are separate (`vault_smtp_relay_username` and `vault_smtp_relay_password`).
 ### DNS Records Required
 
 After deployment, add these DNS records:
@@ -443,12 +443,14 @@ The deployment automatically configures Django to use the local Postfix server:
 ```yaml
 # Automatically set in .env
 EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
-EMAIL_HOST: localhost
-EMAIL_PORT: 25  # Django sends to local Postfix without authentication
-EMAIL_USE_TLS: false  # No TLS for localhost - Postfix handles outbound TLS
+EMAIL_HOST: 127.0.0.1
+EMAIL_PORT: 10026  # Loopback-only authenticated submission
+EMAIL_USE_TLS: false  # Traffic stays on the host
+EMAIL_HOST_USER: m2s-app@your-mail-domain
+EMAIL_HOST_PASSWORD: "<vault_email_host_password>"
 ```
 
-**Note**: Django sends mail to the local Postfix server without authentication (localhost:25).
+**Note**: With managed mail enabled, Django uses the local authenticated listener even if legacy `m2s_email_host`, port, or TLS overrides point to an external provider. SMTP connection keys in `m2s_extra_env_vars` are rejected. Deploy both the application and mail roles when migrating; an application-only deployment cannot install the new listener. Local mailing lists expand before outbound relay delivery.
 Postfix then handles:
 - DKIM signing via OpenDKIM milter (configured automatically by the opendkim role tasks)
 - TLS encryption for outbound delivery
@@ -480,7 +482,7 @@ Postfix then handles:
 | `vault_django_secret_key` | Django secret key |
 | `vault_google_oauth_client_id` | Google OAuth (optional) |
 | `vault_google_oauth_client_secret` | Google OAuth (optional) |
-| `vault_smtp_password` | Local SMTP auth (if mail enabled) |
+| `vault_email_host_password` | Local SMTP auth (if mail enabled) |
 | `vault_smtp_relay_username` | Relay username (if using relay) |
 | `vault_smtp_relay_password` | Relay password (if using relay) |
 

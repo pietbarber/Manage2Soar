@@ -65,12 +65,21 @@
     name:
       - postfix
       - postfix-pcre
+      - ssl-cert
       - libsasl2-modules
       - sasl2-bin
       - acl
     state: present
   environment:
     DEBIAN_FRONTEND: noninteractive
+
+- name: Create Postfix activation marker directory
+  ansible.builtin.file:
+    path: "{{ postfix_activation_marker_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
 
 - name: Create dedicated mailing-list filter group
   ansible.builtin.group:
@@ -154,6 +163,24 @@
     get_mime: false
   register: postfix_legacy_whitelist
 
+- name: Check configured Postfix TLS certificate and key
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+  loop:
+    - "{{ postfix_tls_cert_file }}"
+    - "{{ postfix_tls_key_file }}"
+  register: postfix_tls_files
+
+- name: Require the configured Postfix TLS certificate pair
+  ansible.builtin.assert:
+    that:
+      - postfix_tls_files.results | length == 2
+      - postfix_tls_files.results[0].stat.isreg | default(false) and postfix_tls_files.results[1].stat.isreg | default(false)
+    fail_msg: >-
+      Postfix TLS certificate/key files are missing. Provision both files or
+      override postfix_tls_cert_file and postfix_tls_key_file.
+
 - name: Create Postfix main.cf
   ansible.builtin.template:
     src: main.cf.j2
@@ -161,6 +188,18 @@
     mode: "0644"
     backup: true
   notify: Restart Postfix
+  register: postfix_main_cf_result
+
+- name: Persist Postfix activation after main.cf update
+  ansible.builtin.file:
+    path: "{{ postfix_activation_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - postfix_local_submission_enabled | bool
+    - postfix_main_cf_result.changed
 
 - name: Create Postfix master.cf
   ansible.builtin.template:
@@ -169,6 +208,18 @@
     mode: "0644"
     backup: true
   notify: Restart Postfix
+  register: postfix_master_cf_result
+
+- name: Persist Postfix activation after master.cf update
+  ansible.builtin.file:
+    path: "{{ postfix_activation_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - postfix_local_submission_enabled | bool
+    - postfix_master_cf_result.changed
 
 - name: Create header_checks (From rewriting for mailing lists)
   ansible.builtin.template:
