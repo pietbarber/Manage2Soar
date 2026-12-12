@@ -1,4 +1,6 @@
 # knowledgetest/management/commands/import_legacy_tests.py
+from datetime import datetime, time, timezone
+
 import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand
@@ -99,7 +101,16 @@ class Command(BaseCommand):
                                 "option_d": d,
                                 "correct_answer": answer.strip()[0] if answer else "",
                                 "explanation": explanation or "",
-                                "last_updated": lastupdated,
+                                # Legacy lastupdated is date-only; coerce
+                                # explicitly to aware UTC midnight instead of
+                                # relying on silent date->datetime adaptation.
+                                "last_updated": (
+                                    datetime.combine(
+                                        lastupdated, time.min, tzinfo=timezone.utc
+                                    )
+                                    if lastupdated
+                                    else None
+                                ),
                                 # set FK via member instance
                                 "updated_by": member,
                             },
