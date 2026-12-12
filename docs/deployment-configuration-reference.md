@@ -45,8 +45,9 @@ such as `email_dev_mode`, `email_dev_mode_redirect_to`, and
 
 These are the application-facing variables. Values marked **required** must be
 present for a production deployment even if Django has a development fallback.
-Comma-separated values are shown without shell quoting; quote values containing
-spaces or shell metacharacters in hand-written `.env` files.
+Comma-separated values are shown without shell quoting. Single-host `.env`
+files use literal `KEY=VALUE` parsing: do not add enclosing quotes or shell
+escapes; spaces and shell metacharacters are preserved as literal characters.
 
 ### Django and security
 
@@ -79,8 +80,8 @@ spaces or shell metacharacters in hand-written `.env` files.
 | `DB_PASSWORD` | Vault | Vault | **Required** | PostgreSQL password. Use a unique value per tenant. |
 | `DB_HOST` | `gke_db_host` | `m2s_db_host` | `localhost` in settings; must be overridden for remote DB | PostgreSQL host or address. |
 | `DB_PORT` | `gke_db_port` | `m2s_db_port` | `5432` | PostgreSQL port. |
-| `DB_SSLMODE` | `gke_db_sslmode` | not consumed | `require` in base settings | libpq SSL mode. GKE role defaults to `prefer` unless PostgreSQL SSL is enabled. |
-| `DB_CONN_MAX_AGE` | `gke_db_conn_max_age` | not consumed | `300` seconds in base settings | Django persistent connection lifetime. |
+| `DB_SSLMODE` | `gke_db_sslmode` | `m2s_db_sslmode` | `prefer` by default; GKE uses `require` when PostgreSQL SSL is enabled | libpq SSL mode. Set `require` for a remote database that requires TLS. |
+| `DB_CONN_MAX_AGE` | `gke_db_conn_max_age` | `m2s_db_conn_max_age` | `300` seconds | Django persistent connection lifetime. |
 | `LEGACY_DB_NAME` | optional | not consumed | unset | Legacy database alias, base settings only. |
 | `LEGACY_DB_USER` | optional | not consumed | unset | Legacy database alias, base settings only. |
 | `LEGACY_DB_PASSWORD` | optional | not consumed | unset | Legacy database alias, base settings only. |
@@ -114,17 +115,17 @@ use local filesystem storage regardless of these GCS variables.
 
 | Variable | GKE | Single host | Default / required value | Purpose |
 |---|---|---|---|---|
-| `EMAIL_BACKEND` | `gke_email_backend` | `m2s_email_backend` | SMTP in deployment examples; console in single-host settings fallback | Django email backend. |
+| `EMAIL_BACKEND` | `gke_email_backend` | `m2s_email_backend` | GKE defaults to console when `DEBUG=true`, SMTP otherwise; single-host role defaults to SMTP | Django email backend. Both settings modules honor the rendered environment value. |
 | `EMAIL_HOST` | `gke_email_host` | `m2s_email_host` | `localhost` in role defaults | SMTP host. |
-| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` GKE / `25` single-host role default | SMTP port. |
+| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` GKE / `10026` for managed single-host loopback submission; otherwise configured role value | SMTP port. |
 | `EMAIL_USE_TLS` | `gke_email_use_tls` | `m2s_email_use_tls` | true GKE / false single-host role default | Enable SMTP TLS. |
-| `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | **not supported by current single-host settings/template** | `30` in base settings | SMTP connection timeout in seconds. A single-host `m2s_extra_env_vars` entry is currently ignored because the settings module does not read it. |
+| `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | `m2s_email_timeout` (template default `20`) | `30` in GKE settings; `20` in single-host role | SMTP connection timeout in seconds. |
 | `EMAIL_HOST_USER` | Vault | Vault or empty | unset/empty | Authenticated SMTP username. |
 | `EMAIL_HOST_PASSWORD` | Vault | Vault or empty | unset/empty | Authenticated SMTP password. |
 | `DEFAULT_FROM_EMAIL` | `gke_default_from_email` or tenant override | `m2s_default_from_email` | `noreply@<mail_domain>` or `noreply@example.com` | Sender used by Django. |
 | `EMAIL_DEV_MODE` | `gke_email_dev_mode` or tenant override | `email_dev_mode` | false in GKE role; template fallback is true for single host | Redirect all Django email when enabled. **Never leave this enabled for production delivery.** |
 | `EMAIL_DEV_MODE_REDIRECT_TO` | `gke_email_dev_mode_redirect_to` or tenant override | `email_dev_mode_redirect_to` | empty | Comma-separated safe recipient(s) used by email dev mode. |
-| `M2S_MAIL_API_KEY` | `m2s_api_key` | **not consumed by current single-host settings** | empty | API key used by `/api/email-lists/`. Without it, the endpoint returns HTTP 500. |
+| `M2S_MAIL_API_KEY` | `m2s_api_key` | `m2s_api_key` / `vault_m2s_api_key` | empty unless mail sync is enabled | API key used by `/api/email-lists/`. |
 | `SOCIAL_AUTH_GOOGLE_OAUTH2_KEY` | Vault, global or per tenant | Vault | unset disables Google OAuth credentials | Google OAuth client ID. |
 | `SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET` | Vault, global or per tenant | Vault | unset disables Google OAuth credentials | Google OAuth client secret. |
 
@@ -251,10 +252,9 @@ At minimum, define these in the target encrypted Vault file:
 | `vault_django_secret_key_<prefix>` | Tenant Django | Multi-tenant mode when per-tenant signing isolation is enabled; falls back to the shared key if absent |
 | `vault_postgresql_password` | Single-tenant Django/PostgreSQL | Single-tenant mode |
 | `vault_postgresql_password_<prefix>` | Tenant Django/PostgreSQL | Multi-tenant mode, once per tenant |
-| `vault_email_host_user`, `vault_email_host_password` | Django SMTP | SMTP authentication is enabled |
+| `vault_email_host_user`, `vault_email_host_password` | Django local SMTP submission | Authenticated loopback submission is enabled; distinct from external relay credentials |
 | `vault_google_oauth_client_id`, `vault_google_oauth_client_secret` | Single-tenant OAuth | Google OAuth is enabled |
 | `vault_google_oauth_client_id_<prefix>`, `vault_google_oauth_client_secret_<prefix>` | Tenant OAuth | Per-tenant Google OAuth is enabled |
-| `vault_smtp_password` | Postfix | Local SMTP auth is enabled |
 | `vault_smtp_relay_username`, `vault_smtp_relay_password` | Postfix/mail role | External SMTP relay auth is enabled |
 | `vault_m2s_api_key` | Mail synchronization | Mail sync is enabled |
 | `vault_django_superuser_password_<prefix>` | GKE deployment | `gke_create_superuser: true`, once per tenant |
@@ -294,32 +294,19 @@ changing deployment variables:
 8. **Secret changes need a rollout.** Kubernetes secrets are consumed through
    `envFrom`; update the Secret and restart/roll out the workloads so all pods
    receive the new values.
-9. **Single-host mail-list integration is incomplete.** The single-host
-   settings module does not define `M2S_MAIL_API_KEY`, and `single-host.yml`
-   does not deploy the `m2s-mail-sync` role. Enabling the optional Postfix mail
-   roles therefore does not provide working M2S mailing-list synchronization.
-10. **Single-host SMTP defaults are internally inconsistent.** The Ansible
-    role emits `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend` and
-    `EMAIL_HOST=localhost` even when `mail_server_enabled` is false. Unless an
-    external SMTP host is configured, outbound mail attempts will fail against
-    an absent localhost:25 service.
-11. **Single-host SMTP timeout is not configurable.** GKE emits `EMAIL_TIMEOUT`
-    and the base settings consume it; the single-host module does neither.
-12. **Single-host HTTPS override variables are misleading.** The single-host
+9. **Single-host SMTP timeout follows its deployment environment.** Both
+   settings modules consume `EMAIL_TIMEOUT`; the single-host Ansible role and
+   GKE Secret template default it to 20 seconds. Override the deployment
+   variable when a slower SMTP service needs a longer timeout.
+10. **Single-host HTTPS override variables are misleading.** The single-host
     module ignores `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, and
     `CSRF_COOKIE_SECURE` from `m2s_extra_env_vars`; use `SSL_ENABLED`/the NGINX
     proxy settings instead, or add explicit support before documenting those
     overrides.
-13. **Generated single-host `.env` values are unquoted.** The template writes
-    secrets directly and `manage.sh` sources the file as shell. Secret values
-    containing shell metacharacters can be altered or cause command failures;
-    use a shell-safe writer/quoting strategy before relying on generated
-    secrets with arbitrary characters.
-14. **Single-host database connection controls are incomplete.** The base/GKE
-    settings support `DB_SSLMODE` and `DB_CONN_MAX_AGE`, but the single-host
-    settings ignore both. This is harmless for the default local PostgreSQL
-    topology, but prevents configuring TLS or persistent-connection lifetime
-    when the database is moved to another host.
+11. **Generated single-host `.env` values use literal KEY=VALUE parsing.**
+    The shared loader preserves quotes, backslashes, and dollar signs as literal
+    characters in every management and systemd entry point. Values containing
+    newlines are unsupported.
 
 ## Validation checklist
 

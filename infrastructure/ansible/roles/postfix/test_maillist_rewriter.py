@@ -26,6 +26,43 @@ _MAIN_CF_TEMPLATE_PATH = Path(__file__).parent / "templates" / "main.cf.j2"
 _MASTER_CF_TEMPLATE_PATH = Path(__file__).parent / "templates" / "master.cf.j2"
 
 
+def test_main_cf_uses_configured_tls_certificate_paths():
+    main_cf = _MAIN_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
+    defaults = yaml.safe_load(
+        (_TEMPLATE_PATH.parent.parent / "defaults" / "main.yml").read_text()
+    )
+    assert defaults["postfix_tls_cert_file"] == "/etc/ssl/certs/ssl-cert-snakeoil.pem"
+    assert defaults["postfix_tls_key_file"] == "/etc/ssl/private/ssl-cert-snakeoil.key"
+    assert "postfix_use_self_signed_cert" not in defaults
+    tls_lines = "\n".join(
+        line for line in main_cf.splitlines() if "smtpd_tls_" in line and "file =" in line
+    )
+    rendered = Environment().from_string(tls_lines).render(
+        postfix_tls_cert_file="/custom/fullchain.pem",
+        postfix_tls_key_file="/custom/private.key",
+    )
+    assert "smtpd_tls_cert_file = /custom/fullchain.pem" in rendered
+    assert "smtpd_tls_key_file = /custom/private.key" in rendered
+
+    tasks = yaml.safe_load(
+        (_TEMPLATE_PATH.parent.parent / "tasks" / "main.yml").read_text()
+    )
+    stat_task = next(task for task in tasks if task.get("name") == "Check configured Postfix TLS certificate and key")
+    assert stat_task["ansible.builtin.stat"]["follow"] is True
+    assertion = next(task for task in tasks if task.get("name") == "Require the configured Postfix TLS certificate pair")
+    checks = assertion["ansible.builtin.assert"]["that"]
+    assert all("| default(false)" in check for check in checks[1:])
+    assert "no_log" not in assertion
+
+    names = [task.get("name") for task in tasks]
+    for config_task, marker_task in (
+        ("Create Postfix main.cf", "Persist Postfix activation after main.cf update"),
+        ("Create Postfix master.cf", "Persist Postfix activation after master.cf update"),
+    ):
+        assert names[names.index(config_task) + 1] == marker_task
+    assert "ssl-cert-snakeoil.pem" not in main_cf
+
+
 def render_master_cf(*, postfix_rspamd_enabled: bool) -> str:
     environment = Environment()
     environment.filters["bool"] = bool
@@ -42,6 +79,8 @@ def test_rewriter_transport_limits_delivery_and_keeps_master_command_clean():
     master_cf = _MASTER_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
 
     assert "maillist-rewriter_destination_recipient_limit = 1" in main_cf
+    assert "maillist-rewriter-inbound_destination_recipient_limit = 1" in main_cf
+    assert "maillist-rewriter-submission_destination_recipient_limit = 1" in main_cf
     assert "  -o recipient_limit=1" not in master_cf
     assert "user={{ postfix_filter_user }}" in master_cf
     assert "smtpd_milters=unix:/opendkim/opendkim.sock" in master_cf

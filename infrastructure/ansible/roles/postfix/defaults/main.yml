@@ -11,6 +11,15 @@ postfix_config_dir: /etc/postfix
 # GCP deployments receive by default; single-host passes its explicit toggle.
 postfix_rspamd_enabled: true
 
+# Single-host enables a loopback-only authenticated application listener.
+postfix_local_submission_enabled: false
+postfix_activation_marker_dir: /var/lib/m2s
+postfix_activation_marker: "{{ postfix_activation_marker_dir }}/postfix-activation-pending"
+
+# Explicit inventory values override these vault-backed relay defaults.
+smtp_relay_username: "{{ vault_smtp_relay_username }}"
+smtp_relay_password: "{{ vault_smtp_relay_password }}"
+
 # Allow explicitly configured trusted relay networks to submit without SASL.
 # Single-host deployments keep this disabled and require authenticated
 # submission; GKE/mail-server deployments may enable it for pod CIDRs.
@@ -60,12 +69,10 @@ trusted_relay_ips: []
 # ============================================================
 # TLS SETTINGS
 # ============================================================
-# Use Let's Encrypt certificates by default
-postfix_tls_cert_file: "/etc/letsencrypt/live/{{ mail_hostname }}/fullchain.pem"
-postfix_tls_key_file: "/etc/letsencrypt/live/{{ mail_hostname }}/privkey.pem"
-
-# For self-signed certificates (testing only)
-postfix_use_self_signed_cert: false
+# Preserve the existing distro snakeoil certificate defaults. Operators with a
+# provisioned public certificate may override both paths in inventory.
+postfix_tls_cert_file: "/etc/ssl/certs/ssl-cert-snakeoil.pem"
+postfix_tls_key_file: "/etc/ssl/private/ssl-cert-snakeoil.key"
 
 # ============================================================
 # SINGLE-HOST MODE

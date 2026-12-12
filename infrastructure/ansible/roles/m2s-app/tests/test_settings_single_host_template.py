@@ -74,6 +74,11 @@ def test_template_uses_the_deployment_import_export_variable():
     assert "{{ m2s_import_export_tmp_dir }}" in source
 
 
+def test_gunicorn_can_write_private_application_storage():
+    service = (TEMPLATE_DIR / "gunicorn.service.j2").read_text(encoding="utf-8")
+    assert "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}" in service
+
+
 def test_rendered_single_host_settings_protect_social_auth_user_fields():
     rendered_settings = _render_template()
     settings_tree = ast.parse(rendered_settings)
@@ -94,6 +99,9 @@ def test_rendered_single_host_settings_protect_social_auth_user_fields():
         "email",
     ]
     assert "EMAIL_DEV_MODE = os.getenv(" in rendered_settings
+    assert 'EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "20"))' in rendered_settings
+    assert '"CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300"))' in rendered_settings
+    assert '"sslmode": os.getenv("DB_SSLMODE", "prefer")' in rendered_settings
     assert "EMAIL_DEV_MODE_REDIRECT_TO = os.getenv(" in rendered_settings
 
 
@@ -126,23 +134,18 @@ def test_rendered_axes_cleanup_timer_and_service():
     assert "OnCalendar=*-*-* *:00:00 UTC" in timer
     assert "WantedBy=timers.target" in timer
 
-    # Service runs the cleanup command as the app user, invoking the virtualenv
-    # Python directly (NOT the manage.sh wrapper, which would shell-source the
-    # env file and mangle unquoted secrets like DB_PASSWORD).
+    # Service uses the shared literal environment loader before Python.
     assert "User=m2s" in service
     assert "Type=oneshot" in service
     assert (
-        "/opt/m2s/venv/bin/python /opt/m2s/app/manage.py "
+        "/usr/local/bin/m2s-env-exec /opt/m2s/venv/bin/python /opt/m2s/app/manage.py "
         "cleanup_login_attempts --verbosity=1" in service
     )
-    # It must load the env via systemd's EnvironmentFile (literal, no shell
-    # expansion) and the ExecStart line must NOT shell-source the file through
-    # manage.sh (comments may mention manage.sh, so check the ExecStart line).
-    assert "EnvironmentFile=/opt/m2s/app/.env" in service
+    assert "EnvironmentFile=" not in service
     exec_start = next(
         line for line in service.splitlines() if line.startswith("ExecStart=")
     )
-    assert "manage.sh" not in exec_start
+    assert "m2s-env-exec" in exec_start
     assert "WorkingDirectory=/opt/m2s/app" in service
 
 
