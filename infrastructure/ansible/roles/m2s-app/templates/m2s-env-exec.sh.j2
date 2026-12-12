@@ -1,0 +1,21 @@
+#!/bin/bash
+# Load app/.env literally and execute the requested command.
+# Managed by Ansible - DO NOT EDIT MANUALLY
+set -eu
+
+while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+        ''|'#'*) continue ;;
+        *=*)
+            key=${line%%=*}
+            if [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                export "$line"
+            else
+                printf 'Ignoring malformed environment key\n' >&2
+            fi
+            ;;
+        *) printf 'Ignoring malformed environment line\n' >&2 ;;
+    esac
+done < {{ m2s_app_home }}/app/.env
+
+exec "$@"

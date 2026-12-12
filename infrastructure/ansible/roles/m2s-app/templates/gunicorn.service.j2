@@ -12,8 +12,7 @@ User={{ m2s_app_user }}
 Group={{ m2s_app_group }}
 WorkingDirectory={{ m2s_app_home }}/app
 Environment="PATH={{ m2s_venv_path }}/bin:/usr/bin:/bin"
-EnvironmentFile={{ m2s_app_home }}/app/.env
-ExecStart={{ m2s_venv_path }}/bin/gunicorn \
+ExecStart=/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/gunicorn \
     --config {{ m2s_app_home }}/gunicorn.conf.py \
     manage2soar.wsgi:application
 ExecReload=/bin/kill -s HUP $MAINPID
@@ -27,7 +26,7 @@ RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }}
+ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}
 
 [Install]
 WantedBy=multi-user.target

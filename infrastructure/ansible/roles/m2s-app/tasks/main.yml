@@ -1,6 +1,16 @@
 ---
 # M2S Django Application deployment tasks
 
+- name: Install shared literal environment loader
+  ansible.builtin.template:
+    src: m2s-env-exec.sh.j2
+    dest: /usr/local/bin/m2s-env-exec
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart gunicorn
+  tags: [scheduled_jobs]
+
 - name: Create application group
   ansible.builtin.group:
     name: "{{ m2s_app_group }}"
@@ -239,17 +249,8 @@
 
 - name: Run Django migrations
   ansible.builtin.command:
-    cmd: "{{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
     chdir: "{{ m2s_app_home }}/app"
-  environment:
-    DJANGO_SETTINGS_MODULE: "{{ m2s_django_settings_module }}"
-    DJANGO_SECRET_KEY: "{{ vault_django_secret_key }}"
-    DB_NAME: "{{ m2s_db_name }}"
-    DB_USER: "{{ m2s_db_user }}"
-    DB_PASSWORD: "{{ vault_postgresql_password }}"
-    DB_HOST: "{{ m2s_db_host }}"
-    DB_PORT: "{{ m2s_db_port }}"
-    CLUB_PREFIX: "{{ club_prefix | default('tsc') }}"
   become: true
   become_user: "{{ m2s_app_user }}"
   when: git_result.changed or (m2s_force_migrate | default(false) | bool)
@@ -258,17 +259,8 @@
 
 - name: Collect static files
   ansible.builtin.command:
-    cmd: "{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
     chdir: "{{ m2s_app_home }}/app"
-  environment:
-    DJANGO_SETTINGS_MODULE: "{{ m2s_django_settings_module }}"
-    DJANGO_SECRET_KEY: "{{ vault_django_secret_key }}"
-    STATIC_ROOT: "{{ m2s_django_static_root }}"
-    DB_NAME: "{{ m2s_db_name }}"
-    DB_USER: "{{ m2s_db_user }}"
-    DB_PASSWORD: "{{ vault_postgresql_password }}"
-    DB_HOST: "{{ m2s_db_host }}"
-    DB_PORT: "{{ m2s_db_port }}"
   become: true
   become_user: "{{ m2s_app_user }}"
   when: git_result.changed or (m2s_force_collectstatic | default(false) | bool)
