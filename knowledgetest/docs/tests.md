@@ -10,6 +10,106 @@ This document describes the test suite for the `knowledgetest` Django app, inclu
 
 The main test file containing comprehensive tests for written test functionality, including the core quiz flow, notifications, instruction report integration, and administrative features.
 
+### `test_attempt_lifecycle.py` (issue #1193, PR 1)
+
+Covers the explicit attempt lifecycle and historical-integrity guarantees:
+snapshot capture at start, attempt binding on submit, snapshot-based
+grading/validation, payload disclosure, historical rendering, history
+filtering, deletion guards, and media integrity.
+
+- **AttemptLifecycleTests**: GET start never creates an attempt; POST start
+  creates an in-progress attempt with snapshot (incl. category metadata);
+  repeated start reuses the in-progress attempt; a second in-progress attempt
+  violates the DB-level unique constraint; duplicate submission rejected after
+  completion; retake after completion; result URL 404s while in progress;
+  submit without/with a bogus attempt pk warns and never grades live
+  content; another student's or wrong-template attempt is forbidden.
+- **SnapshotGradingTests**: grading uses the snapshot's correct answer, not
+  the live bank; score uses the snapshot's count and threshold; qnum outside
+  the snapshot rejected; choice not populated in the snapshot rejected;
+  invalid-payload re-render preserves answers and uses the snapshot.
+- **PayloadDisclosureTests**: start-mode, quiz-mode, and invalid re-render
+  payloads contain no `correct_answer` or `explanation`.
+- **HistoricalRenderingTests**: unanswered questions still render; legacy
+  NULL-snapshot attempts render live content with a banner.
+- **HistoryFilteringTests**: member history and instructor recent tests
+  exclude in-progress attempts.
+- **DeletionGuardTests**: assignment delete blocked while an attempt is
+  in progress; assignment not deletable once attempted; template delete
+  protected while an attempt exists.
+- **MediaIntegrityTests**: replacing an attachment leaves the snapshot's
+  media path untouched; upload filename entropy is unique per upload.
+- **AdminStampingTests**: `last_updated` is a DateTimeField; admin
+  `save_model` stamps now + editor.
+
+### `test_question_bank.py` (issue #1193, PR 2)
+
+Covers the instructor question-bank management UI, capability, and
+retirement-aware generation.
+
+- **QuestionBankAccessHelperTests**: capability without `is_staff` grants
+  access; superuser and webmaster-compat grant access; `is_staff` without
+  capability denied; ordinary members, CFI role-preview (and the real CFI
+  preview group), disabled/inactive/anonymous users denied.
+- **QuestionBankCrossGrantIsolationTests**: bank capability confers no preset
+  access and vice versa.
+- **QuestionBankViewAccessTests**: capability holder gets full access
+  without `is_staff`; ordinary members/staff-without-capability/CFI-preview
+  get 403 on every endpoint (direct URL and forged POST); anonymous
+  redirects to login.
+- **QuestionCreateViewTests**: qnum allocated + audit fields stamped;
+  invalid data returns 400 with JSON errors; the correct option must be
+  populated; member HTML is sanitized.
+- **QnumAllocationTests**: retry after IntegrityError allocates a distinct
+  qnum (insert-only semantics under concurrency).
+- **QuestionEditViewTests**: GET fragment carries the revision token; fresh
+  token save succeeds and stamps audit fields; concurrent saves — exactly one
+  wins the stale-edit check (atomic).
+- **QuestionRetireToggleTests**: POST toggles retirement and back; plain POST
+  redirects with message; GET not allowed.
+- **QuestionBankListFilterTests**: default view hides retired; status and
+  category filters; numeric and text search with row highlighting.
+- **TestBuilderFormRetirementTests**: available counts/choices exclude
+  retired; preset above availability is clamped; weight above availability
+  fails validation.
+- **RetirementAwareGenerationTests / InstructorCreateWrittenTestRetirementTests**:
+  random pools exclude retired questions; must-include with a retired qnum
+  is handled through the existing error paths (dropped or zero-question
+  guard) in both create views.
+
+### `test_contextual_edit.py` (issue #1193, PR 3)
+
+Covers contextual editing on the completed-result report and the
+per-attempt snapshot comparison.
+
+- **CompareSnapshotWithBankTests**: identical bank produces no changes;
+  changed text/options/correct answer/explanation/media path/category
+  detected; None vs empty-string compare equal; missing question flagged.
+- **ResultPageChangeMarkerTests**: changed question gets a per-question
+  marker and the top banner **for managers only**; snapshot content and
+  score unaffected by a bank edit; students see no edit action or modal;
+  managers get the edit URL and modal; unchanged attempts have no banner.
+- **ContextualEditDoesNotMutateAttemptTests**: saving via the question-edit
+  endpoint from the report leaves attempt status/score/pass/fail/snapshot
+  intact.
+- **PerAttemptComparisonTests**: only the older attempt is flagged —
+  comparison is keyed per attempt, never on the template/student pair.
+- **LegacyAttemptRenderingTests**: legacy attempt renders with the legacy
+  banner; students see no edit action on legacy attempts.
+
+### `e2e_tests/e2e/test_knowledgetest_question_bank.py` (issue #1193, PR 3)
+
+Playwright browser tests (`DjangoPlaywrightTestCase`) covering the real
+instructor and student flows: nav link opens the bank with search/filter,
+create via the modal with a validation-error round trip, retire/reactivate
+round trip through the active-only default view, contextual edit from a
+completed student report (snapshot/score/pass unchanged; banner and marker
+appear; same report URL), and the student negative path (no edit action,
+403 on direct endpoints).
+
+> Run without `-m e2e`: like the other knowledgetest e2e files, this file
+> intentionally carries no `pytestmark` (repo convention).
+
 ---
 
 ## Test Classes
@@ -156,14 +256,19 @@ The test suite was expanded to support new UX improvements for written test resu
 
 ```bash
 # Run all knowledgetest tests
+python -m pytest knowledgetest/tests -v
 python -m pytest knowledgetest/test_quiz_flow.py -v
 
 # Run specific test class
-python -m pytest knowledgetest/test_quiz_flow.py::QuizFlowTests -v
-python -m pytest knowledgetest/test_quiz_flow.py::WrittenTestDeleteTests -v
+python -m pytest knowledgetest/tests/test_attempt_lifecycle.py::SnapshotGradingTests -v
+python -m pytest knowledgetest/tests/test_question_bank.py::QuestionBankViewAccessTests -v
+python -m pytest knowledgetest/tests/test_contextual_edit.py::CompareSnapshotWithBankTests -v
 
 # Run specific test
-python -m pytest knowledgetest/test_quiz_flow.py::WrittenTestDeleteTests::test_staff_can_delete_attempt -v
+python -m pytest knowledgetest/tests/test_attempt_lifecycle.py::AttemptLifecycleTests::test_post_start_creates_in_progress_attempt_with_snapshot -v
+
+# Run the question-bank browser (Playwright) tests — no -m e2e filter
+python -m pytest e2e_tests/e2e/test_knowledgetest_question_bank.py -v
 ```
 
 ---

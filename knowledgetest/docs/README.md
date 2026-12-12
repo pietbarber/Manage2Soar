@@ -28,6 +28,30 @@ The knowledgetest app now supports **configurable test presets** that can be man
 2. **Test Creation**: Use preset parameter in URLs: `/knowledgetest/create/?preset=ASK21`
 3. **Dynamic Loading**: Test creation forms automatically load preset weights as initial values
 
+### Question Bank Management & Historical Integrity (Issue #1193)
+The knowledgetest app now has an instructor-facing question bank and an
+explicit attempt lifecycle:
+
+- **Question bank UI** (`/question-bank/`): search, filter, and edit/create
+  questions via an AJAX editor modal (TinyMCE + student-facing preview);
+  retire/reactivate instead of hard-deleting. Access is gated by the
+  `knowledgetest.can_manage_question_bank` capability (granted to Instructor
+  Admins).
+- **Retirement-aware generation**: retired questions are excluded from new
+  test generation, must-include lists, and per-category counts.
+- **Attempt lifecycle with snapshots**: starting a test captures an immutable
+  copy of its questions (`question_snapshot`), so later edits to the bank can
+  never change what a student saw or how the attempt was graded.
+  Submissions bind to a specific in-progress attempt and are finalized
+  transactionally.
+- **Contextual editing on completed reports**: instructors can fix a question
+  from the report page itself; the historical report is never altered, and
+  per-attempt warnings mark questions whose bank content changed since the
+  attempt.
+
+See the [Question Management User Guide](../docs/knowledge-test-question-management-guide.md)
+for the instructor workflow.
+
 ---
 
 ## Contents
@@ -42,11 +66,12 @@ The knowledgetest app now supports **configurable test presets** that can be man
 
 ## Getting Started
 
-- Review [models.md](models.md) for the data model and database schema, including the new TestPreset model
-- See [forms.md](forms.md) for form logic and validation, including preset parameter handling
-- Check [views.md](views.md) for all view classes and functions, including dynamic preset loading
+- Review [models.md](models.md) for the data model and database schema, including TestPreset, the question-bank capability, and the attempt snapshot fields
+- See [forms.md](forms.md) for form logic and validation, including preset parameter handling and `QuestionForm`
+- Check [views.md](views.md) for all view classes and functions, including dynamic preset loading, the attempt lifecycle, and the question-bank views
 - Use [management.md](management.md) for import and admin scripts
 - Read [tests.md](tests.md) for comprehensive test coverage documentation
+- Read the [Question Management User Guide](../docs/knowledge-test-question-management-guide.md) for the instructor-facing workflow
 
 ---
 
@@ -56,3 +81,4 @@ The knowledgetest app now supports **configurable test presets** that can be man
 - [Views](views.md)
 - [Management Commands](management.md)
 - [Tests](tests.md)
+- [Question Management User Guide](../docs/knowledge-test-question-management-guide.md)

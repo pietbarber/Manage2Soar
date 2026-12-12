@@ -1,13 +1,25 @@
 {# Renders one question card on a completed-result page.
    Expects:
-     sq  — question content (snapshot dict or live Question object; template
-           attribute access works for both)
-     ans — the WrittenTestAnswer row, or None when unanswered
+     sq             — question content (snapshot dict or live Question object;
+                      template attribute access works for both)
+     ans            — the WrittenTestAnswer row, or None when unanswered
+     changed        — True when the bank version of this question differs
+                      from the attempt's snapshot (issue #1193)
+     changed_fields — list of changed field names (empty when unchanged)
+     edit_url       — question-editor fragment URL for viewers with question
+                      bank access, or None (no edit action is rendered)
 #}
-<div class="list-group-item {% if ans is None %}border-warning bg-light{% elif not ans.is_correct %}border-danger bg-light{% endif %}">
+<div class="list-group-item {% if ans is None %}border-warning bg-light{% elif not ans.is_correct %}border-danger bg-light{% endif %}"
+     {% if changed %}data-question-changed="true" data-changed-fields="{{ changed_fields|join:',' }}"{% endif %}>
   <div class="d-flex justify-content-between">
     <div>
       <strong>Q{{ sq.qnum }}.</strong>
+      {% if changed %}
+        <span class="badge bg-warning text-dark ms-1"
+              title="The question bank version differs from this attempt: {{ changed_fields|join:', ' }}">
+          Changed in bank since this attempt
+        </span>
+      {% endif %}
       <div class="question-text mt-1">{{ sq.question_text|safe }}</div>
     </div>
     <div class="text-end">
@@ -17,6 +29,15 @@
         <span class="badge bg-success">Correct</span>
       {% else %}
         <span class="badge bg-danger">Incorrect</span>
+      {% endif %}
+      {% if edit_url %}
+        <div class="mt-1">
+          <button type="button" class="btn btn-sm btn-outline-secondary"
+                  data-question-editor-url="{{ edit_url }}"
+                  data-question-edit-action="{{ sq.qnum }}">
+            ✏️ Edit Question
+          </button>
+        </div>
       {% endif %}
     </div>
   </div>
