@@ -117,7 +117,7 @@ use local filesystem storage regardless of these GCS variables.
 |---|---|---|---|---|
 | `EMAIL_BACKEND` | `gke_email_backend` | `m2s_email_backend` | GKE defaults to console when `DEBUG=true`, SMTP otherwise; single-host role defaults to SMTP | Django email backend. Both settings modules honor the rendered environment value. |
 | `EMAIL_HOST` | `gke_email_host` | `m2s_email_host` | `localhost` in role defaults | SMTP host. |
-| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` GKE / `25` single-host role default | SMTP port. |
+| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | Both roles default to `587` | SMTP port. |
 | `EMAIL_USE_TLS` | `gke_email_use_tls` | `m2s_email_use_tls` | true GKE / false single-host role default | Enable SMTP TLS. |
 | `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | `m2s_email_timeout` (template default `20`) | `30` in GKE settings; `20` in single-host role | SMTP connection timeout in seconds. |
 | `EMAIL_HOST_USER` | Vault | Vault or empty | unset/empty | Authenticated SMTP username. |
