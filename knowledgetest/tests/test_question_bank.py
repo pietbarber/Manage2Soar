@@ -380,6 +380,31 @@ class QuestionCreateViewTests(TestCase):
         assert question.option_a == "Alpha"
         assert question.option_b == ""
 
+    def test_create_rejects_nbsp_only_correct_option(self):
+        # Regression: strip_tags leaves "&nbsp;" as literal truthy text, so a
+        # non-breaking-space-only option (typical of pasted Word/TinyMCE
+        # content) passed validation — but the quiz renderer filters such
+        # options out, making the question unanswerable.
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(
+                self.category, correct_answer="B", option_b="<p>&nbsp;</p>"
+            ),
+        )
+        assert response.status_code == 400
+        assert "correct_answer" in response.json()["errors"]
+        assert not Question.objects.filter(option_b__contains="&nbsp;").exists()
+
+    def test_create_rejects_nbsp_only_question_text(self):
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(self.category, question_text="<p>&nbsp;</p>"),
+        )
+        assert response.status_code == 400
+        assert "question_text" in response.json()["errors"]
+
     def test_create_sanitizes_member_html(self):
         self.client.force_login(self.manager)
         response = self.client.post(
@@ -454,6 +479,16 @@ class QnumAllocationTests(TestCase):
         assert form.is_valid(), form.errors
         question = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
         assert question.qnum == 7002
+
+    def test_save_path_advances_but_never_regresses_counter(self):
+        # Question.save() syncs the counter with a conditional UPDATE
+        # (``last_allocated_qnum__lt`` guard), so saving a lower qnum after a
+        # higher one cannot move the counter backwards.
+        _make_question(7010, self.category)
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7010
+
+        _make_question(7005, self.category)
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7010
 
     def test_retry_after_integrity_error_allocates_distinct_qnum(self):
         # Simulate a concurrent creator that took qnum 12 between our first

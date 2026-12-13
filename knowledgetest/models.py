@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from django.conf import settings
-from django.db import models, transaction
+from django.db import models
 from django.db.models import Q
 from tinymce.models import HTMLField
 
@@ -85,11 +85,13 @@ class Question(models.Model):
         one.  No-op on updates and when the counter is already current.
         """
         if self._state.adding:
-            with transaction.atomic():
-                sequence, _created = QuestionIdSequence.objects.get_or_create(id=1)
-                if self.qnum > sequence.last_allocated_qnum:
-                    sequence.last_allocated_qnum = self.qnum
-                    sequence.save(update_fields=["last_allocated_qnum"])
+            QuestionIdSequence.objects.get_or_create(id=1)
+            # Single conditional UPDATE: the ``__lt`` guard keeps the counter
+            # monotonic even if two concurrent inserts commit out of order,
+            # unlike a read-modify-write in Python.
+            QuestionIdSequence.objects.filter(
+                id=1, last_allocated_qnum__lt=self.qnum
+            ).update(last_allocated_qnum=self.qnum)
         super().save(*args, **kwargs)
 
     def __str__(self):

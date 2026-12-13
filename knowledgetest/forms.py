@@ -1,3 +1,4 @@
+import html
 import json
 import re
 
@@ -52,7 +53,11 @@ def _has_renderable_content(value):
     """
     if not value:
         return False
-    if strip_tags(value).strip():
+    # Decode entities before the text test: ``strip_tags`` leaves ``&nbsp;``
+    # as a literal truthy string, but the quiz renderer (quiz.js) treats a
+    # non-breaking-space-only option as empty and filters it out — accepting
+    # it here would allow an unanswerable correct answer.
+    if html.unescape(strip_tags(value)).strip():
         return True
     return any(
         match.group(1).strip("\"'") for match in _IMG_WITH_SRC_RE.finditer(value)
@@ -133,7 +138,7 @@ class QuestionForm(forms.ModelForm):
                 cleaned[name] = sanitize_member_html(value)
 
         question_text = cleaned.get("question_text") or ""
-        if not strip_tags(question_text).strip():
+        if not html.unescape(strip_tags(question_text)).strip():
             self.add_error("question_text", "Question text is required.")
 
         answer = cleaned.get("correct_answer")
