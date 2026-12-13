@@ -25,8 +25,3 @@
   ansible.builtin.command:
     cmd: postmap {{ postfix_config_dir }}/recipient_whitelist_check
   changed_when: true
-
-- name: Postmap SASL passwords
-  ansible.builtin.command:
-    cmd: postmap {{ postfix_config_dir }}/sasl_passwd
-  changed_when: true

@@ -323,12 +323,35 @@
     force: false
   notify: Postmap recipient whitelist check
 
-- name: Create SASL password database
+- name: Write Postfix relay credentials
   ansible.builtin.template:
     src: sasl_passwd.j2
     dest: "{{ postfix_config_dir }}/sasl_passwd"
     mode: "0600"
-  notify: Postmap SASL passwords
+  register: postfix_relay_credentials
+  no_log: true
+
+- name: Check relay credential source and lookup table timestamps
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - sasl_passwd
+    - sasl_passwd.db
+  register: postfix_relay_map
+
+- name: Build the Postfix relay credential lookup table
+  ansible.builtin.command:
+    argv:
+      - postmap
+      - "hash:{{ postfix_config_dir }}/sasl_passwd"
+  when: >-
+    postfix_relay_credentials.changed or
+    not postfix_relay_map.results[1].stat.exists or
+    postfix_relay_map.results[1].stat.mtime < postfix_relay_map.results[0].stat.mtime
+  no_log: true
 
 # ============================================================
 # SASL Authentication for M2S Django App

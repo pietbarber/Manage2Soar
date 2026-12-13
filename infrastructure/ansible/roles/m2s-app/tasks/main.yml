@@ -16,7 +16,7 @@
     owner: root
     group: root
     mode: "0755"
-  tags: [mail, postfix, scheduled_jobs]
+  tags: [mail, postfix]
 
 - name: Install shared literal environment loader
   ansible.builtin.template:
@@ -25,20 +25,6 @@
     owner: root
     group: root
     mode: "0755"
-  notify: Restart gunicorn
-  register: env_loader_result
-  tags: [mail, postfix, scheduled_jobs]
-
-- name: Record pending Gunicorn restart after loader update
-  ansible.builtin.file:
-    path: "{{ m2s_gunicorn_restart_marker }}"
-    state: touch
-    owner: root
-    group: root
-    mode: "0600"
-  when:
-    - mail_server_enabled | default(false) | bool
-    - env_loader_result.changed
   tags: [mail, postfix, scheduled_jobs]
 
 - name: Create application group
@@ -281,13 +267,13 @@
 - name: Deploy Django environment file
   ansible.builtin.template:
     src: env.j2
-    dest: "{{ m2s_app_home }}/app/.env"
+    dest: "{{ m2s_app_home }}/{{ '.env.pending' if mail_server_enabled | default(false) | bool else 'app/.env' }}"
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     mode: "0600"
+  diff: false
   notify: Restart gunicorn
-  # A single-host --tags postfix run must refresh Django's SMTP 587/STARTTLS
-  # settings as well as the MTA configuration.
+  # Keep the running workers on the current environment until Postfix is ready.
   register: django_environment_result
   tags: [mail, postfix]
 
@@ -359,7 +345,7 @@
 
 - name: Run Django migrations
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if mail_server_enabled | default(false) | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
@@ -369,7 +355,7 @@
 
 - name: Collect static files
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if mail_server_enabled | default(false) | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"

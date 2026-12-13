@@ -451,6 +451,9 @@ EMAIL_HOST_PASSWORD: "<vault_email_host_password>"
 ```
 
 **Note**: With managed mail enabled, Django uses the local authenticated listener even if legacy `m2s_email_host`, port, or TLS overrides point to an external provider. SMTP connection keys in `m2s_extra_env_vars` are rejected. Deploy both the application and mail roles when migrating; an application-only deployment cannot install the new listener. Local mailing lists expand before outbound relay delivery.
+
+For a credential rotation that must keep mail available through a failed deployment, set a new `m2s_email_username` along with the new `vault_email_host_password`. Keep the previous SASL account until the new route is active. Changing the password for the same username replaces it in Postfix before Django picks up the new value, so a deployment failure can interrupt mail until the deployment succeeds.
+
 Postfix then handles:
 - DKIM signing via OpenDKIM milter (configured automatically by the opendkim role tasks)
 - TLS encryption for outbound delivery

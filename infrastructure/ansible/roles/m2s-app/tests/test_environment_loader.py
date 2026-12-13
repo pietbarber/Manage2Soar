@@ -33,6 +33,15 @@ def test_shared_loader_preserves_quotes_backslashes_and_dollar_signs(tmp_path):
     )
     assert result.stdout == '"quoted $HOME \\\\server" with spaces'
 
+    (app_home / ".env.pending").write_text("SPECIAL_VALUE=pending\n", encoding="utf-8")
+    pending = subprocess.run(
+        ["bash", str(loader_path), "--pending", "printenv", "SPECIAL_VALUE"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert pending.stdout.strip() == "pending"
+
 
 def test_all_single_host_command_services_use_shared_loader():
     for name in (
@@ -48,8 +57,13 @@ def test_all_single_host_command_services_use_shared_loader():
 
 def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
-    install = next(task for task in tasks if task.get("name") == "Install shared literal environment loader")
+    install = next(
+        task
+        for task in tasks
+        if task.get("name") == "Install shared literal environment loader"
+    )
     assert {"postfix", "scheduled_jobs"} <= set(install["tags"])
+    assert "notify" not in install
 
     migrate = next(
         task for task in tasks if task.get("name") == "Run Django migrations"
@@ -68,7 +82,6 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     assert guard["tags"] == ["mail", "postfix"]
 
     restart_markers = {
-        "Install shared literal environment loader": "Record pending Gunicorn restart after loader update",
         "Clone or update application repository": "Record pending Gunicorn restart after repository update",
         "Deploy single-host settings module": "Record pending Gunicorn restart after settings update",
         "Install Python requirements": "Record pending Gunicorn restart after requirements update",
@@ -80,8 +93,14 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     for trigger, marker in restart_markers.items():
         assert task_names[task_names.index(trigger) + 1] == marker
 
-    enable_gunicorn = next(task for task in tasks if task.get("name") == "Enable and start Gunicorn service")
-    assert enable_gunicorn["when"] == "not (mail_server_enabled | default(false) | bool)"
+    enable_gunicorn = next(
+        task
+        for task in tasks
+        if task.get("name") == "Enable and start Gunicorn service"
+    )
+    assert (
+        enable_gunicorn["when"] == "not (mail_server_enabled | default(false) | bool)"
+    )
 
 
 def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
@@ -102,24 +121,37 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
     assert restart["ansible.builtin.systemd"]["daemon_reload"] is True
     assert restart["when"] == "not (mail_server_enabled | default(false) | bool)"
 
-    playbook = yaml.safe_load((ROLE_DIR.parents[3] / "infrastructure/ansible/playbooks/single-host.yml").read_text())[0]
+    playbook = yaml.safe_load(
+        (
+            ROLE_DIR.parents[3] / "infrastructure/ansible/playbooks/single-host.yml"
+        ).read_text()
+    )[0]
     for task in playbook["pre_tasks"]:
-        if task.get("name", "").startswith("Require ") and "SMTP" in task.get("name", "") or task.get("name") == "Require mail API credentials for inbound lists":
+        if (
+            task.get("name", "").startswith("Require ")
+            and "SMTP" in task.get("name", "")
+            or task.get("name") == "Require mail API credentials for inbound lists"
+        ):
             assert {"mail", "postfix"} <= set(task["tags"])
 
     post_tasks = playbook["post_tasks"]
     names = [task["name"] for task in post_tasks]
-    assert names.index("Flush deployment handlers after all roles succeed") < names.index(
-        "Restart Postfix after a pending configuration update"
-    ) < names.index("Ensure Postfix is active before switching Django mail routing") < names.index(
-        "Verify authenticated loopback SMTP before activating Django routing"
-    ) < names.index("Activate Gunicorn only after the configured mail route is ready") < names.index(
-        "Clear pending Gunicorn restart after successful switch"
+    assert (
+        names.index("Flush deployment handlers after all roles succeed")
+        < names.index("Restart Postfix after a pending configuration update")
+        < names.index("Ensure Postfix is active before switching Django mail routing")
+        < names.index(
+            "Verify authenticated loopback SMTP before activating Django routing"
+        )
+        < names.index("Publish the verified Django environment")
+        < names.index("Activate Gunicorn only after the configured mail route is ready")
+        < names.index("Clear pending Gunicorn restart after successful switch")
     )
     assert all(
         {"app", "application", "mail", "postfix"} <= set(task["tags"])
-        for task in post_tasks[:8]
+        for task in post_tasks[:10]
     )
+    assert all("scheduled_jobs" not in task["tags"] for task in post_tasks[:10])
 
 
 def test_single_host_env_docs_describe_literal_values():

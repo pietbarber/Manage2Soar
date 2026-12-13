@@ -124,19 +124,19 @@
   post_tasks:
     - name: Flush deployment handlers after all roles succeed
       ansible.builtin.meta: flush_handlers
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Check for pending Gunicorn restart
       ansible.builtin.stat:
         path: "{{ m2s_gunicorn_restart_marker | default('/var/lib/m2s/gunicorn-restart-pending') }}"
       register: pending_gunicorn_restart
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Check for pending Postfix activation
       ansible.builtin.stat:
         path: "{{ postfix_activation_marker | default('/var/lib/m2s/postfix-activation-pending') }}"
       register: pending_postfix_activation
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Restart Postfix after a pending configuration update
       ansible.builtin.systemd:
@@ -148,7 +148,7 @@
         - >-
           not ((postfix_main_cf_result is defined and postfix_main_cf_result.changed) or
                (postfix_master_cf_result is defined and postfix_master_cf_result.changed))
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Ensure Postfix is active before switching Django mail routing
       ansible.builtin.systemd:
@@ -156,12 +156,13 @@
         state: started
       when:
         - mail_server_enabled | default(false) | bool
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Verify authenticated loopback SMTP before activating Django routing
       ansible.builtin.command:
         argv:
           - /usr/local/bin/m2s-env-exec
+          - --pending
           - "{{ m2s_venv_path }}/bin/python"
           - -c
           - |
@@ -176,25 +177,41 @@
                 )
       become: true
       become_user: "{{ m2s_app_user }}"
+      changed_when: false
       when: mail_server_enabled | default(false) | bool
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
+
+    - name: Publish the verified Django environment
+      ansible.builtin.copy:
+        src: "{{ m2s_app_home }}/.env.pending"
+        dest: "{{ m2s_app_home }}/app/.env"
+        remote_src: true
+        mode: preserve
+      become: true
+      become_user: "{{ m2s_app_user }}"
+      diff: false
+      register: published_django_environment
+      when:
+        - mail_server_enabled | default(false) | bool
+        - not ansible_check_mode
+      tags: [app, application, mail, postfix]
 
     - name: Activate Gunicorn only after the configured mail route is ready
       ansible.builtin.systemd:
         name: gunicorn
-        state: "{{ 'restarted' if pending_gunicorn_restart.stat.exists else 'started' }}"
+        state: "{{ 'restarted' if pending_gunicorn_restart.stat.exists or published_django_environment is changed else 'started' }}"
         enabled: true
         daemon_reload: true
       when:
         - (mail_server_enabled | default(false) | bool) or pending_gunicorn_restart.stat.exists
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Clear pending Gunicorn restart after successful switch
       ansible.builtin.file:
         path: "{{ m2s_gunicorn_restart_marker }}"
         state: absent
       when: pending_gunicorn_restart.stat.exists
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Clear pending Postfix activation after successful listener verification
       ansible.builtin.file:
@@ -203,7 +220,7 @@
       when:
         - mail_server_enabled | default(false) | bool
         - pending_postfix_activation.stat.exists
-      tags: [app, application, mail, postfix, scheduled_jobs]
+      tags: [app, application, mail, postfix]
 
     - name: Display DKIM DNS records (if mail enabled)
       ansible.builtin.debug:
