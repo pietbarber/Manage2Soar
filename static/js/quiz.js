@@ -59,7 +59,11 @@
             React.createElement(
               'div',
               { className: 'list-group' },
-              ['A','B','C','D'].map(opt =>
+              // Render a radio only for choices populated in the snapshot;
+              // submit validation rejects selections whose option is empty,
+              // so offering them here would create a dead-end (truthiness
+              // matches the server-side check in views.py).
+              ['A','B','C','D'].filter(opt => q[`option_${opt.toLowerCase()}`]).map(opt =>
                 React.createElement(
                   'label',
                   {
