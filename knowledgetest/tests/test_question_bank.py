@@ -626,6 +626,32 @@ class QuestionBankListFilterTests(TestCase):
         assert {q.qnum for q in response.context["questions"]} == {9002}
         assert response.context["highlight_qnum"] is None
 
+    def test_category_labels_show_code_and_description(self):
+        # QuestionCategory has no `name` field; the table and filter must
+        # render code + description instead of a silently-blank attribute.
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL)
+        self.assertContains(response, "LFA (Cat A)")
+        self.assertContains(response, "LFB (Cat B)")
+
+    def test_unparseable_digit_search_does_not_crash(self):
+        # "²".isdigit() is True but int("²") raises ValueError; likewise
+        # digit strings beyond Python's int conversion limit.  The view
+        # must fall back to a text search instead of raising a 500.
+        self.client.force_login(self.manager)
+        for q in ("²", "9" * 5000):
+            response = self.client.get(BANK_URL, {"q": q})
+            assert response.status_code == 200
+            assert response.context["highlight_qnum"] is None
+
+    def test_retired_question_deep_link_with_status_all(self):
+        # Notification deep links carry status=all so a retired question's
+        # row is visible and highlighted (issue #1193).
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "9003", "status": "all"})
+        assert {q.qnum for q in response.context["questions"]} == {9003}
+        assert response.context["highlight_qnum"] == 9003
+
 
 @pytest.mark.django_db
 class TestBuilderFormRetirementTests(TestCase):

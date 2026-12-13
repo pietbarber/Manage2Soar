@@ -227,4 +227,8 @@ class TestQuestionUpdateNotifications(TestCase):
         self.assertIsNotNone(notification.url)
         self.assertIn("/question-bank/", notification.url)
         self.assertIn("q=1001", notification.url)  # Edited question number
+        # status=all keeps the deep link working for retire/reactivate
+        # notifications, where the question is hidden from the default
+        # "active" status filter.
+        self.assertIn("status=all", notification.url)
         self.assertNotIn("/admin/", notification.url)

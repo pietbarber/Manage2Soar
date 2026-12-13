@@ -1098,6 +1098,21 @@ class QuestionBankAccessMixin:
         return super().dispatch(request, *args, **kwargs)
 
 
+def _parse_qnum(search):
+    """Return ``int(search)`` when it is a safely parseable qnum, else None.
+
+    ``str.isdigit()`` also accepts characters like "²" and digit strings
+    longer than Python's int() conversion limit, so the conversion must be
+    guarded to avoid a 500 on a malformed ``q`` query parameter.
+    """
+    if search.isdigit():
+        try:
+            return int(search)
+        except ValueError:
+            return None
+    return None
+
+
 @method_decorator(active_member_required, name="dispatch")
 class QuestionBankListView(QuestionBankAccessMixin, ListView):
     """Question-bank list with search, category/retirement filters.
@@ -1126,8 +1141,9 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
             qs = qs.filter(category__code=category)
         search = (self.request.GET.get("q") or "").strip()
         if search:
-            if search.isdigit():
-                qs = qs.filter(Q(qnum=int(search)) | Q(question_text__icontains=search))
+            qnum = _parse_qnum(search)
+            if qnum is not None:
+                qs = qs.filter(Q(qnum=qnum) | Q(question_text__icontains=search))
             else:
                 qs = qs.filter(question_text__icontains=search)
         return qs
@@ -1139,7 +1155,7 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
         context["status_filter"] = self.request.GET.get("status", "active")
         context["selected_category"] = self.request.GET.get("category") or ""
         context["search_query"] = search
-        context["highlight_qnum"] = int(search) if search.isdigit() else None
+        context["highlight_qnum"] = _parse_qnum(search)
         context["create_url"] = reverse("knowledgetest:question-create")
         return context
 
