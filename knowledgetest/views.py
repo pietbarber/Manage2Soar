@@ -1194,6 +1194,22 @@ def _isoformat_or_empty(value):
     return value.isoformat() if value else ""
 
 
+def _parse_qnum(search):
+    """Return ``int(search)`` for a plain ASCII digit string, else ``None``.
+
+    ``str.isdigit()`` is True for unicode digits (e.g. ``"²"``) and for
+    digit strings longer than ``sys.get_int_max_str_digits()``, all of
+    which make ``int()`` raise ``ValueError`` — that would surface as an
+    unhandled HTTP 500 on the question-bank search.
+    """
+    if search and search.isascii() and search.isdigit():
+        try:
+            return int(search)
+        except ValueError:
+            return None
+    return None
+
+
 class QuestionBankAccessMixin:
     """Capability gate for the question-bank views (issue #1193).
 
@@ -1238,8 +1254,9 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
             qs = qs.filter(category__code=category)
         search = (self.request.GET.get("q") or "").strip()
         if search:
-            if search.isdigit():
-                qs = qs.filter(Q(qnum=int(search)) | Q(question_text__icontains=search))
+            qnum = _parse_qnum(search)
+            if qnum is not None:
+                qs = qs.filter(Q(qnum=qnum) | Q(question_text__icontains=search))
             else:
                 qs = qs.filter(question_text__icontains=search)
         return qs
@@ -1251,7 +1268,7 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
         context["status_filter"] = self.request.GET.get("status", "active")
         context["selected_category"] = self.request.GET.get("category") or ""
         context["search_query"] = search
-        context["highlight_qnum"] = int(search) if search.isdigit() else None
+        context["highlight_qnum"] = _parse_qnum(search)
         context["create_url"] = reverse("knowledgetest:question-create")
         return context
 

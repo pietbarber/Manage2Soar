@@ -1,9 +1,7 @@
 import json
 
 from django import forms
-from django.db import models
 from django.utils.html import strip_tags
-from tinymce.widgets import TinyMCE
 
 from knowledgetest.models import Question, QuestionCategory
 from members.models import Member
@@ -73,10 +71,6 @@ class QuestionForm(forms.ModelForm):
             "explanation",
             "media",
         ]
-        # Match the TinyMCE editor configuration used by QuestionAdmin.
-        formfield_overrides = {
-            models.TextField: {"widget": TinyMCE(attrs={"cols": 80, "rows": 10})},
-        }
 
     HTML_FIELDS = [
         "question_text",

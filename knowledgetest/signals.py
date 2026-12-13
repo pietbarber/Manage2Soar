@@ -105,10 +105,14 @@ def notify_instructors_on_question_update(sender, instance, created, **kwargs):
 
         # Deep-link to the question bank, anchored on the edited qnum so the
         # row is highlighted (issue #1193). Falls back to no URL rather than
-        # breaking the save if the route is unavailable.
+        # breaking the save if the route is unavailable. Retired questions are
+        # hidden by the default view filter, so link with status=all for them
+        # to avoid landing recipients on an empty list.
         url = None
         try:
             url = reverse("knowledgetest:question-bank") + f"?q={instance.qnum}"
+            if instance.is_retired:
+                url += "&status=all"
         except NoReverseMatch:
             logger.debug(
                 "Could not create question bank URL for question %s", instance.qnum

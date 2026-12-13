@@ -470,6 +470,20 @@ class QuestionEditViewTests(TestCase):
         assert 'name="original_last_updated"' in content
         assert token in content
 
+    def test_fragment_loads_tinymce_wrapper_after_core(self):
+        """Regression: modal editors must get the project TinyMCE wrapper
+        (insertpdf button, PDF-embed sandboxing, YouTube fix), loaded after
+        the TinyMCE core so it can wrap ``tinymce.init`` beforehand."""
+        self.client.force_login(self.manager)
+        response = self.client.get(self._edit_url())
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "js/tinymce-youtube-fix.js" in content
+        # form.media renders the TinyMCE core before the wrapper: the modal
+        # loader (question-editor-modal.js) loads fragment scripts in
+        # document order, so the wrapper must appear after the core.
+        assert content.index("js/tinymce-youtube-fix.js") > content.index("tinymce")
+
     def test_fresh_token_save_succeeds_and_stamps_audit_fields(self):
         token = self._stamp_revision()
         self.client.force_login(self.manager)
@@ -625,6 +639,32 @@ class QuestionBankListFilterTests(TestCase):
         response = self.client.get(BANK_URL, {"q": "thermal"})
         assert {q.qnum for q in response.context["questions"]} == {9002}
         assert response.context["highlight_qnum"] is None
+
+    def test_unicode_digit_search_falls_back_to_text_search(self):
+        """Regression: "²".isdigit() is True but int("²") raises ValueError.
+
+        The search must not 500; it degrades to a text-only search.
+        """
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "²", "status": "all"})
+        assert response.status_code == 200
+        assert response.context["highlight_qnum"] is None
+
+    def test_oversized_digit_search_falls_back_to_text_search(self):
+        """Regression: digit strings beyond int_max_str_digits raise on int()."""
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "9" * 5000, "status": "all"})
+        assert response.status_code == 200
+        assert response.context["highlight_qnum"] is None
+
+    def test_category_labels_render_description(self):
+        """Regression: the model has no `name` field; the table column and
+        filter dropdown must render the category description, not blank."""
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL)
+        content = response.content.decode()
+        assert "Cat A" in content
+        assert "Cat B" in content
 
 
 @pytest.mark.django_db

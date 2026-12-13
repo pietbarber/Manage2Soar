@@ -42,7 +42,7 @@
             <option value="">All categories</option>
             {% for category in categories %}
               <option value="{{ category.code }}" {% if category.code == selected_category %}selected{% endif %}>
-                {{ category.name }}
+                {{ category.description|default:category.code }}
               </option>
             {% endfor %}
           </select>
@@ -82,7 +82,7 @@
           {% for question in questions %}
             <tr {% if highlight_qnum == question.qnum %}class="table-warning"{% endif %}>
               <td class="fw-semibold">Q{{ question.qnum }}</td>
-              <td>{{ question.category.name }}</td>
+              <td>{{ question.category.description|default:question.category.code }}</td>
               <td>{{ question.question_text|striptags|truncatechars:120 }}</td>
               <td><span class="badge bg-secondary">{{ question.correct_answer }}</span></td>
               <td>

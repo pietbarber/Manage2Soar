@@ -1,3 +1,4 @@
+{% load static %}
 {% comment %}
 Question editor modal content fragment (issue #1193).
 
@@ -81,3 +82,10 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
   <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
 </div>
 {{ form.media }}
+{# Project TinyMCE wrapper (insertpdf button, PDF-embed sandboxing, YouTube #}
+{# embed fix) — like every other editor surface in the repo, it must load #}
+{# after the TinyMCE core and before tinymce.init is called. The modal #}
+{# loader (js/question-editor-modal.js) loads fragment scripts in document #}
+{# order and only then initialises the injected editors, so this tag is #}
+{# enough to wrap init for the modal. #}
+<script src="{% static 'js/tinymce-youtube-fix.js' %}"></script>

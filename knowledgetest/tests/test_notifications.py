@@ -228,3 +228,27 @@ class TestQuestionUpdateNotifications(TestCase):
         self.assertIn("/question-bank/", notification.url)
         self.assertIn("q=1001", notification.url)  # Edited question number
         self.assertNotIn("/admin/", notification.url)
+        # Active questions are visible under the default view filter.
+        self.assertNotIn("status=", notification.url)
+
+    def test_retired_question_url_includes_status_all(self):
+        """Regression (issue #1193 review): the default question-bank view
+        hides retired questions, so the deep link for a retired question must
+        carry status=all or recipients land on an empty filtered list."""
+        assert Notification is not None  # Type guard for Pylance
+
+        # Retire the question, then update it
+        self.question.is_retired = True
+        self.question.save()
+        Notification.objects.all().delete()
+
+        self.question.question_text = "Updated retired question"
+        self.question.updated_by = self.instructor1
+        self.question.save()
+
+        notification = Notification.objects.filter(dismissed=False).first()
+        self.assertIsNotNone(notification)
+        assert notification is not None  # Type guard for notification
+        self.assertIn("/question-bank/", notification.url)
+        self.assertIn("q=1001", notification.url)
+        self.assertIn("status=all", notification.url)
