@@ -679,6 +679,14 @@ class TestBuilderFormRetirementTests(TestCase):
         form = BuilderForm(data={}, preset={"TBR": 5})
         assert form.fields["weight_TBR"].initial == 3
 
+    def test_malformed_preset_weight_is_coerced_to_zero(self):
+        # category_weights is unvalidated admin-editable JSON; a non-integer
+        # value must not raise TypeError in the clamping min() (or render a
+        # 500 on the create-test page).
+        for bad in (None, "3", True):
+            form = BuilderForm(data={}, preset={"TBR": bad})
+            assert form.fields["weight_TBR"].initial == 0
+
     def test_weight_above_available_fails_validation(self):
         member = Member.objects.create_user(
             username="tbr-student",
@@ -747,6 +755,16 @@ class RetirementAwareGenerationTests(TestCase):
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9201}
 
+    def test_must_include_overlong_digit_run_does_not_crash(self):
+        # Digit runs past Python's int() conversion limit (and any run
+        # longer than 10 digits, since qnum is int32) must be dropped
+        # instead of raising ValueError -> 500.
+        response = self._post_create(must_include="9" * 5000, weight_RAG="2")
+        assert response.status_code == 302
+        tmpl = WrittenTestTemplate.objects.latest("pk")
+        qnums = set(tmpl.questions.values_list("qnum", flat=True))
+        assert qnums == {9201, 9202}
+
     def test_must_include_only_retired_hits_zero_question_guard(self):
         response = self._post_create(must_include="9203")
         assert response.status_code == 200
@@ -803,3 +821,11 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301}
+
+    def test_must_include_overlong_digit_run_does_not_crash(self):
+        # Mirrors the knowledgetest view: over-long digit runs are dropped
+        # instead of raising ValueError -> 500.
+        response = self._post_create(must_include="9" * 5000, weight_ICW="2")
+        tmpl = WrittenTestTemplate.objects.latest("pk")
+        qnums = set(tmpl.questions.values_list("qnum", flat=True))
+        assert qnums == {9301, 9302}

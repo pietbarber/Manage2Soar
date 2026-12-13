@@ -396,7 +396,13 @@ class CreateWrittenTestView(FormView):
         if data["must_include"]:
             import re
 
-            raw = [int(n) for n in re.findall(r"\d+", data["must_include"])]
+            # Drop over-long digit runs before int(): qnum is an int32
+            # IntegerField (at most 10 digits), so longer runs can never be
+            # valid qnums, and runs past Python's int() conversion limit
+            # would otherwise raise ValueError -> 500.
+            raw = [
+                int(n) for n in re.findall(r"\d+", data["must_include"]) if len(n) <= 10
+            ]
             # Normalize to existing, non-retired question IDs and de-dup
             # (issue #969). Retired qnums take the same path as unknown ones:
             # dropped here, and if nothing usable remains the zero-question

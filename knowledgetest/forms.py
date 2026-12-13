@@ -164,11 +164,17 @@ class TestBuilderForm(forms.Form):
         # available count still fails max_value validation.
         for cat in QuestionCategory.objects.all():
             available = cat.question_set.filter(is_retired=False).count()
+            # category_weights is unvalidated admin-editable JSON: coerce
+            # non-integer values to 0 (the pre-clamp rendering behaviour)
+            # rather than raising TypeError in min().
+            weight = (preset or {}).get(cat.code, 0)
+            if not isinstance(weight, int) or isinstance(weight, bool):
+                weight = 0
             self.fields[f"weight_{cat.code}"] = forms.IntegerField(
                 label=f"{cat.code} ({cat.description})",
                 min_value=0,
                 max_value=available,
-                initial=min((preset or {}).get(cat.code, 0), available),
+                initial=min(weight, available),
                 widget=forms.Select(
                     choices=[(i, i) for i in range(available + 1)],
                     attrs={"class": "form-select mb-2"},
