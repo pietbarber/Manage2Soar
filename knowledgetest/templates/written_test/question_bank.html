@@ -112,6 +112,9 @@
                       class="d-inline"
                       onsubmit="return confirm('{% if question.is_retired %}Reactivate question Q{{ question.qnum }}? It will be available for new tests again.{% else %}Retire question Q{{ question.qnum }}? It will be excluded from new tests. Existing results are unaffected.{% endif %}');">
                   {% csrf_token %}
+                  {# Explicit target state, not a toggle: a stale page cannot #}
+                  {# flip the question back the wrong way. #}
+                  <input type="hidden" name="target_state" value="{% if question.is_retired %}active{% else %}retired{% endif %}">
                   {% if question.is_retired %}
                     <button type="submit" class="btn btn-sm btn-outline-success" title="Reactivate question">♻️</button>
                   {% else %}

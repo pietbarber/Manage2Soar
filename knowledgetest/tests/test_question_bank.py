@@ -250,7 +250,7 @@ class QuestionBankViewAccessTests(TestCase):
         assert edited.json()["success"] is True
 
         retire_url = reverse("knowledgetest:question-retire", args=[5001])
-        retired = self.client.post(retire_url)
+        retired = self.client.post(retire_url, {"target_state": "retired"})
         assert retired.status_code == 302
         self.question.refresh_from_db()
         assert self.question.is_retired is True
@@ -364,6 +364,21 @@ class QuestionCreateViewTests(TestCase):
         )
         assert response.status_code == 400
 
+    def test_create_accepts_question_with_two_options(self):
+        # Only option_a is required: unused slots b/c/d are optional
+        # (regression: the model's blank=False made the generated form
+        # require all four options).
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(self.category, option_b="", option_c="", option_d=""),
+        )
+        assert response.status_code == 200
+        assert response.json()["success"] is True
+        question = Question.objects.get(qnum=response.json()["qnum"])
+        assert question.option_a == "Alpha"
+        assert question.option_b == ""
+
     def test_create_sanitizes_member_html(self):
         self.client.force_login(self.manager)
         response = self.client.post(
@@ -398,6 +413,32 @@ class QnumAllocationTests(TestCase):
             password="testpass123",
             membership_status="Full Member",
         )
+
+    def test_qnum_not_reused_after_deletion(self):
+        # Deleting the highest-numbered question must not free its qnum for
+        # reuse: a persistent monotonic counter allocates the next number.
+        # (Regression: MAX(qnum)+1 reused the deleted qnum, which could rebind
+        # historical answers to the unrelated new question.)
+        #
+        # The questions are allocated through the real path (which bumps the
+        # counter) rather than created directly, so the deleted qnum is
+        # recorded in the counter the way production questions are.
+        from knowledgetest.views import QuestionCreateView
+
+        def _allocate():
+            form = QuestionForm(data=_valid_question_data(self.category))
+            assert form.is_valid(), form.errors
+            return QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+
+        first = _allocate()
+        second = _allocate()
+        assert second.qnum == first.qnum + 1
+
+        Question.objects.filter(qnum=second.qnum).delete()
+
+        third = _allocate()
+        assert third.qnum == second.qnum + 1
+        assert not Question.objects.filter(qnum=second.qnum).exists()
 
     def test_retry_after_integrity_error_allocates_distinct_qnum(self):
         # Simulate a concurrent creator that took qnum 12 between our first
@@ -543,11 +584,13 @@ class QuestionRetireToggleTests(TestCase):
     def _retire_url(self):
         return reverse("knowledgetest:question-retire", args=[8001])
 
-    def test_post_toggles_retirement_and_back(self):
+    def test_post_sets_explicit_target_state(self):
         self.client.force_login(self.manager)
 
         response = self.client.post(
-            self._retire_url(), headers={"x-requested-with": "XMLHttpRequest"}
+            self._retire_url(),
+            {"target_state": "retired"},
+            headers={"x-requested-with": "XMLHttpRequest"},
         )
         assert response.status_code == 200
         assert response.json()["is_retired"] is True
@@ -556,15 +599,46 @@ class QuestionRetireToggleTests(TestCase):
         assert self.question.updated_by == self.manager
 
         response = self.client.post(
-            self._retire_url(), headers={"x-requested-with": "XMLHttpRequest"}
+            self._retire_url(),
+            {"target_state": "active"},
+            headers={"x-requested-with": "XMLHttpRequest"},
         )
         assert response.json()["is_retired"] is False
         self.question.refresh_from_db()
         assert self.question.is_retired is False
 
+    def test_repeat_target_state_is_idempotent(self):
+        # Applying the same target twice is a no-op, not an inversion: a
+        # stale page (or a double-clicked button) cannot flip the state.
+        self.client.force_login(self.manager)
+        for _ in range(2):
+            response = self.client.post(
+                self._retire_url(),
+                {"target_state": "retired"},
+                headers={"x-requested-with": "XMLHttpRequest"},
+            )
+            assert response.status_code == 200
+            assert response.json()["is_retired"] is True
+        self.question.refresh_from_db()
+        assert self.question.is_retired is True
+
+    def test_missing_or_invalid_target_state_is_rejected(self):
+        self.client.force_login(self.manager)
+        for payload in ({}, {"target_state": "toggle"}, {"target_state": ""}):
+            response = self.client.post(
+                self._retire_url(),
+                payload,
+                headers={"x-requested-with": "XMLHttpRequest"},
+            )
+            assert response.status_code == 400
+        self.question.refresh_from_db()
+        assert self.question.is_retired is False
+
     def test_plain_post_redirects_to_bank_with_message(self):
         self.client.force_login(self.manager)
-        response = self.client.post(self._retire_url(), follow=True)
+        response = self.client.post(
+            self._retire_url(), {"target_state": "retired"}, follow=True
+        )
         assert response.status_code == 200
         assert response.redirect_chain[0][0] == BANK_URL
 

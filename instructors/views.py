@@ -2667,6 +2667,18 @@ class CreateWrittenTestView(FormView):
             for code in QuestionCategory.objects.values_list("code", flat=True)
             if data[f"weight_{code}"] > 0
         }
+        # Mirror knowledgetest.CreateWrittenTestView: refuse to build a test
+        # with no questions.  Retired-only must-include entries and/or zero
+        # weights empty both ``must`` and ``weights``; without this guard the
+        # view would happily create an empty template and assignment.
+        total = sum(weights.values())
+        if total == 0 and len(must) == 0:
+            form.add_error(
+                None,
+                "No questions selected. Set weights for at least one category "
+                "or specify must-include question numbers.",
+            )
+            return self.form_invalid(form)
         MAX_QUESTIONS = 50
 
         if sum(weights.values()) + len(must) > MAX_QUESTIONS:

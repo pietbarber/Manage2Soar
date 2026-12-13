@@ -9,6 +9,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Max, Q
 from django.http import (
     Http404,
+    HttpResponseBadRequest,
     HttpResponseForbidden,
     HttpResponseNotAllowed,
     JsonResponse,
@@ -26,6 +27,7 @@ from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionFor
 from knowledgetest.models import (
     Question,
     QuestionCategory,
+    QuestionIdSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAssignment,
@@ -1236,9 +1238,20 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
         for _attempt in range(QNUM_ALLOCATION_RETRIES):
             try:
                 with transaction.atomic():
+                    # Lock the persistent counter row so concurrent creators
+                    # cannot allocate the same qnum.  The live MAX(qnum) is
+                    # still consulted so legacy questions created before the
+                    # counter existed cannot collide with it.  If the insert
+                    # below fails, the whole transaction (including the
+                    # counter bump) rolls back and the retry starts fresh.
+                    QuestionIdSequence.objects.get_or_create(id=1)
+                    sequence = QuestionIdSequence.objects.select_for_update().get(id=1)
                     max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
+                    next_qnum = max(sequence.last_allocated_qnum, max_qnum) + 1
+                    sequence.last_allocated_qnum = next_qnum
+                    sequence.save(update_fields=["last_allocated_qnum"])
                     question = form.save(commit=False)
-                    question.qnum = max_qnum + 1
+                    question.qnum = next_qnum
                     question.updated_by = user
                     question.last_updated = timezone.now()
                     # force_insert: Django >= 5.2 save() tries UPDATE first
@@ -1331,13 +1344,31 @@ class QuestionRetireToggleView(QuestionBankAccessMixin, View):
     hard-delete action at all.
     """
 
+    RETIRE_TARGET_RETIRED = "retired"
+    RETIRE_TARGET_ACTIVE = "active"
+
     def post(self, request, qnum):
-        question = get_object_or_404(Question, pk=qnum)
-        question.is_retired = not question.is_retired
-        question.updated_by = request.user
-        question.last_updated = timezone.now()
-        question.save(update_fields=["is_retired", "updated_by", "last_updated"])
-        verb = "retired" if question.is_retired else "reactivated"
+        # An explicit target state (not a toggle) so a stale page — e.g. an
+        # editor opened before another manager changed the state — cannot
+        # flip the question back the wrong way.
+        target = request.POST.get("target_state", "")
+        if target not in (self.RETIRE_TARGET_RETIRED, self.RETIRE_TARGET_ACTIVE):
+            return HttpResponseBadRequest(
+                "Missing or invalid target_state; expected 'retired' or 'active'."
+            )
+        desired_retired = target == self.RETIRE_TARGET_RETIRED
+        with transaction.atomic():
+            question = Question.objects.select_for_update().get(pk=qnum)
+            # Idempotent: applying an already-current state is a no-op, not
+            # an inversion.
+            if question.is_retired != desired_retired:
+                question.is_retired = desired_retired
+                question.updated_by = request.user
+                question.last_updated = timezone.now()
+                question.save(
+                    update_fields=["is_retired", "updated_by", "last_updated"]
+                )
+        verb = "retired" if desired_retired else "reactivated"
         if request.headers.get("x-requested-with") == "XMLHttpRequest":
             return JsonResponse(
                 {

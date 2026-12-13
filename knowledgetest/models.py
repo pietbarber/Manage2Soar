@@ -79,6 +79,31 @@ class Question(models.Model):
         return f"Q{self.qnum}: {text[:50]}..."
 
 
+class QuestionIdSequence(models.Model):
+    """Singleton, persistent, monotonic allocator for ``Question.qnum``.
+
+    ``MAX(qnum) + 1`` would reuse identifiers whenever the highest-numbered
+    question is deleted (e.g. via Django admin), which could silently rebind
+    historical answers to an unrelated new question.  This row is locked with
+    ``select_for_update()`` during allocation and its counter never decreases,
+    so allocated qnums are never reused even if questions are deleted.  It is
+    seeded lazily and compared against the live ``MAX(qnum)`` at allocation
+    time so pre-existing questions cannot collide with it.
+    """
+
+    id = models.PositiveIntegerField(primary_key=True, default=1)
+    last_allocated_qnum = models.PositiveIntegerField(
+        default=0, help_text="Highest qnum ever allocated; never decreases."
+    )
+
+    class Meta:
+        verbose_name = "question ID sequence"
+        verbose_name_plural = "question ID sequence"
+
+    def __str__(self):
+        return f"question qnum sequence (last allocated: {self.last_allocated_qnum})"
+
+
 # Templates or ad-hoc tests
 
 

@@ -87,6 +87,18 @@ class QuestionForm(forms.ModelForm):
         "explanation",
     ]
 
+    # Option slots beyond the first are optional: questions commonly have
+    # two or three answers.  The model fields stay ``blank=False`` (admin and
+    # legacy imports keep requiring them); ``clean()`` still rejects a
+    # correct_answer that points at an empty option.
+    OPTIONAL_OPTION_FIELDS = ["option_b", "option_c", "option_d"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in self.OPTIONAL_OPTION_FIELDS:
+            if name in self.fields:
+                self.fields[name].required = False
+
     def clean(self):
         cleaned = super().clean()
         # Sanitize member-supplied HTML before validating so an XSS-only
