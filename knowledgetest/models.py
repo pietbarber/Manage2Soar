@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from tinymce.models import HTMLField
 
@@ -74,6 +74,24 @@ class Question(models.Model):
             ),
         ]
 
+    def save(self, *args, **kwargs):
+        """Keep the qnum allocator counter in step on every insert path.
+
+        The question-bank create view allocates qnums through
+        ``QuestionIdSequence`` itself; this override covers creation paths
+        that bypass the view (e.g. Django admin) so the counter never lags
+        behind the highest qnum in use.  That is what guarantees a deleted
+        question's qnum is never re-allocated, even if it was the highest
+        one.  No-op on updates and when the counter is already current.
+        """
+        if self._state.adding:
+            with transaction.atomic():
+                sequence, _created = QuestionIdSequence.objects.get_or_create(id=1)
+                if self.qnum > sequence.last_allocated_qnum:
+                    sequence.last_allocated_qnum = self.qnum
+                    sequence.save(update_fields=["last_allocated_qnum"])
+        super().save(*args, **kwargs)
+
     def __str__(self):
         text = self.question_text
         return f"Q{self.qnum}: {text[:50]}..."
@@ -87,7 +105,9 @@ class QuestionIdSequence(models.Model):
     historical answers to an unrelated new question.  This row is locked with
     ``select_for_update()`` during allocation and its counter never decreases,
     so allocated qnums are never reused even if questions are deleted.  It is
-    seeded lazily and compared against the live ``MAX(qnum)`` at allocation
+    seeded from the existing ``MAX(qnum)`` in migration 0014 and kept in step
+    by ``Question.save()`` on every insert path (including admin); the
+    allocator also compares it against the live ``MAX(qnum)`` at allocation
     time so pre-existing questions cannot collide with it.
     """
 

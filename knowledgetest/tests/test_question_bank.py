@@ -25,6 +25,7 @@ from knowledgetest.forms import TestBuilderForm as BuilderForm
 from knowledgetest.models import (
     Question,
     QuestionCategory,
+    QuestionIdSequence,
     WrittenTestTemplate,
 )
 from knowledgetest.permissions import (
@@ -440,13 +441,33 @@ class QnumAllocationTests(TestCase):
         assert third.qnum == second.qnum + 1
         assert not Question.objects.filter(qnum=second.qnum).exists()
 
+    def test_orm_insert_path_keeps_counter_in_step(self):
+        # A question created through the ORM save path (e.g. Django admin)
+        # must also record its qnum in the counter, so deleting it does not
+        # free the identifier for re-allocation.
+        from knowledgetest.views import QuestionCreateView
+
+        _make_question(7001, self.category)
+        Question.objects.filter(qnum=7001).delete()
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        question = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        assert question.qnum == 7002
+
     def test_retry_after_integrity_error_allocates_distinct_qnum(self):
         # Simulate a concurrent creator that took qnum 12 between our first
         # aggregate read and our insert: the first allocation returns a stale
         # max (11), colliding with the concurrently-inserted qnum 12; the
         # retry must re-read and take 13.
+        #
+        # Question.save() now keeps the counter in step on every insert, so
+        # a stale aggregate read only matters when the counter itself lags
+        # the live max (e.g. rows inserted bypassing save()).  Rewind the
+        # counter to recreate that situation.
         for qnum in range(11, 13):
             _make_question(qnum, self.category)
+        QuestionIdSequence.objects.filter(id=1).update(last_allocated_qnum=10)
 
         from knowledgetest.views import QuestionCreateView
 

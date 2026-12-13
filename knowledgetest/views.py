@@ -1358,7 +1358,11 @@ class QuestionRetireToggleView(QuestionBankAccessMixin, View):
             )
         desired_retired = target == self.RETIRE_TARGET_RETIRED
         with transaction.atomic():
-            question = Question.objects.select_for_update().get(pk=qnum)
+            # get_object_or_404 on the locked queryset: a stale bank page (or
+            # a question deleted via admin meanwhile) yields 404 instead of an
+            # uncaught DoesNotExist 500, while the transaction and row lock
+            # are preserved.
+            question = get_object_or_404(Question.objects.select_for_update(), pk=qnum)
             # Idempotent: applying an already-current state is a no-op, not
             # an inversion.
             if question.is_retired != desired_retired:

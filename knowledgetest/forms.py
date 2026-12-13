@@ -1,4 +1,5 @@
 import json
+import re
 
 from django import forms
 from django.db import models
@@ -33,6 +34,29 @@ class TestSubmissionForm(forms.Form):
                 raise forms.ValidationError(f"Bad choice for Q{qnum}: {v}")
             cleaned[qnum] = v
         return cleaned
+
+
+_IMG_WITH_SRC_RE = re.compile(
+    r"<img\b[^>]*\bsrc\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE
+)
+
+
+def _has_renderable_content(value):
+    """True if sanitized HTML ``value`` carries visible content.
+
+    ``strip_tags()`` alone reduces an image-only option (e.g. a diagram
+    inserted with TinyMCE) to an empty string, so an ``<img>`` with a
+    non-empty ``src`` also counts as content.  The value has already been
+    through ``sanitize_member_html`` here, so surviving ``src`` values
+    passed the bleach protocol allowlist (http/https).
+    """
+    if not value:
+        return False
+    if strip_tags(value).strip():
+        return True
+    return any(
+        match.group(1).strip("\"'") for match in _IMG_WITH_SRC_RE.finditer(value)
+    )
 
 
 class QuestionForm(forms.ModelForm):
@@ -115,7 +139,7 @@ class QuestionForm(forms.ModelForm):
         answer = cleaned.get("correct_answer")
         if answer:
             option_value = cleaned.get(f"option_{answer.lower()}") or ""
-            if not strip_tags(option_value).strip():
+            if not _has_renderable_content(option_value):
                 self.add_error(
                     "correct_answer",
                     f"Option {answer} is marked as the correct answer but is "

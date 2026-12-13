@@ -288,6 +288,12 @@
     function submitForm(form) {
         clearInlineErrors();
 
+        // Capture the token for this editor opening.  If the modal is closed
+        // or reopened for a different question while the save is in flight,
+        // the response — success, field errors, or the deferred reload —
+        // must not touch the new form; the token checks below drop it.
+        var token = openToken;
+
         // TinyMCE only syncs editor content into its textarea on a regular
         // form submission; triggerSave() keeps the FormData current.
         if (window.tinymce && typeof window.tinymce.triggerSave === 'function') {
@@ -320,6 +326,9 @@
                     });
             })
             .then(function (result) {
+                if (token !== openToken) {
+                    return;
+                }
                 if (result.ok && result.data && result.data.success) {
                     var alertDiv = document.createElement('div');
                     alertDiv.className = 'alert alert-success alert-dismissible py-2 px-3';
@@ -334,6 +343,12 @@
                     body.insertBefore(alertDiv, body.firstChild);
                     if (form.dataset.successAction === 'reload') {
                         setTimeout(function () {
+                            // The modal may have been closed or reopened in
+                            // the meantime; reloading would then discard the
+                            // wrong page's unsaved input.
+                            if (token !== openToken) {
+                                return;
+                            }
                             window.location.reload();
                         }, 800);
                         return;
@@ -363,6 +378,9 @@
                 }
             })
             .catch(function (err) {
+                if (token !== openToken) {
+                    return;
+                }
                 console.error('Question editor: save failed', err);
                 var alertDiv = document.createElement('div');
                 alertDiv.className = 'alert alert-danger py-2 px-3 ' + ERROR_CLASS;
