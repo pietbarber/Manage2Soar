@@ -56,10 +56,81 @@ class Question(models.Model):
         blank=True,
         help_text="Optional image or file attachment for the question",
     )
+    is_retired = models.BooleanField(
+        default=False,
+        help_text=(
+            "Retired questions are excluded from new test generation and "
+            "hidden from the default question-bank view.  They are never "
+            "deleted so existing templates and historical attempts remain "
+            "intact."
+        ),
+    )
+
+    class Meta:
+        permissions = [
+            (
+                "can_manage_question_bank",
+                "Can create, edit, and retire question bank questions",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        """Keep the qnum allocator counter in step on every save path.
+
+        The question-bank create view allocates qnums through
+        ``QuestionIdSequence`` itself; this override covers paths that
+        bypass the view (e.g. Django admin) so the counter never lags
+        behind the highest qnum in use.  That is what guarantees a deleted
+        question's qnum is never re-allocated, even if it was the highest
+        one.
+
+        The counter is advanced on *every* save, not only inserts: editing
+        the primary key in Django admin makes Django try an UPDATE that
+        affects no rows and fall back to an INSERT under the new pk while
+        ``_state.adding`` stays False, so an insert-gated sync would miss
+        it and could later re-issue that qnum.  The ``__lt`` guard below
+        keeps the counter monotonic, so this is a no-op for updates whose
+        qnum is already recorded.
+        """
+        QuestionIdSequence.objects.get_or_create(id=1)
+        # Single conditional UPDATE: the ``__lt`` guard keeps the counter
+        # monotonic even if two concurrent saves commit out of order,
+        # unlike a read-modify-write in Python.
+        QuestionIdSequence.objects.filter(
+            id=1, last_allocated_qnum__lt=self.qnum
+        ).update(last_allocated_qnum=self.qnum)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         text = self.question_text
         return f"Q{self.qnum}: {text[:50]}..."
+
+
+class QuestionIdSequence(models.Model):
+    """Singleton, persistent, monotonic allocator for ``Question.qnum``.
+
+    ``MAX(qnum) + 1`` would reuse identifiers whenever the highest-numbered
+    question is deleted (e.g. via Django admin), which could silently rebind
+    historical answers to an unrelated new question.  This row is locked with
+    ``select_for_update()`` during allocation and its counter never decreases,
+    so allocated qnums are never reused even if questions are deleted.  It is
+    seeded from the existing ``MAX(qnum)`` in migration 0014 and kept in step
+    by ``Question.save()`` on every save path (including admin primary-key
+    changes); the allocator also compares it against the live ``MAX(qnum)``
+    at allocation time so pre-existing questions cannot collide with it.
+    """
+
+    id = models.PositiveIntegerField(primary_key=True, default=1)
+    last_allocated_qnum = models.PositiveIntegerField(
+        default=0, help_text="Highest qnum ever allocated; never decreases."
+    )
+
+    class Meta:
+        verbose_name = "question ID sequence"
+        verbose_name_plural = "question ID sequence"
+
+    def __str__(self):
+        return f"question qnum sequence (last allocated: {self.last_allocated_qnum})"
 
 
 # Templates or ad-hoc tests

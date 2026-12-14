@@ -79,6 +79,46 @@ def test_written_test_migration_rollback_preserves_existing_grant():
         MigrationExecutor(connection).migrate(leaf_targets)
 
 
+@pytest.mark.django_db(transaction=True)
+def test_sequence_migration_seeds_counter_from_existing_questions():
+    """0014 seeds the qnum counter with the highest qnum in existence.
+
+    Regression: with an unseeded counter, deleting the highest question
+    before the first create could re-allocate its qnum (the live MAX(qnum)
+    had fallen back), letting an in-progress attempt snapshot reference a
+    different question under the same id.
+    """
+    from knowledgetest.models import QuestionIdSequence
+
+    executor = MigrationExecutor(connection)
+    leaf_targets = executor.loader.graph.leaf_nodes()
+    before = ("knowledgetest", "0013_create_and_grant_question_bank_capability")
+    after = ("knowledgetest", "0014_questionidsequence")
+
+    category = QuestionCategory.objects.create(code="SEQ", description="Seed")
+    Question.objects.create(
+        qnum=500,
+        category=category,
+        question_text="Seeded question?",
+        option_a="A",
+        option_b="B",
+        option_c="C",
+        option_d="D",
+        correct_answer="A",
+    )
+
+    try:
+        # Rolling back to 0013 drops the sequence table; re-applying 0014
+        # must recreate it seeded from the surviving MAX(qnum), not 0.
+        MigrationExecutor(connection).migrate([before])
+        MigrationExecutor(connection).migrate([after])
+
+        sequence = QuestionIdSequence.objects.get(id=1)
+        assert sequence.last_allocated_qnum == 500
+    finally:
+        MigrationExecutor(connection).migrate(leaf_targets)
+
+
 @pytest.mark.django_db
 def test_instructor_admin_can_start_unassigned_written_test_after_migration(client):
     """The migrated group grant enables the actual instructor-facing flow."""

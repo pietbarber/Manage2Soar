@@ -103,12 +103,21 @@ def notify_instructors_on_question_update(sender, instance, created, **kwargs):
             f"[{dedup_key}]"
         )
 
-        # Try to create a URL to the admin page for the question
+        # Deep-link to the question bank, anchored on the edited qnum so the
+        # row is highlighted (issue #1193).  ``status=all`` keeps the link
+        # working for retire/reactivate notifications, where the question is
+        # hidden from the default "active" filter.  Falls back to no URL
+        # rather than breaking the save if the route is unavailable.
         url = None
         try:
-            url = reverse("admin:knowledgetest_question_change", args=[instance.qnum])
+            url = (
+                reverse("knowledgetest:question-bank")
+                + f"?q={instance.qnum}&status=all"
+            )
         except NoReverseMatch:
-            logger.debug("Could not create admin URL for question %s", instance.qnum)
+            logger.debug(
+                "Could not create question bank URL for question %s", instance.qnum
+            )
             url = None
 
         # Notify all instructors

@@ -2647,12 +2647,38 @@ class CreateWrittenTestView(FormView):
         if data["must_include"]:
             import re
 
-            must = [int(n) for n in re.findall(r"\d+", data["must_include"])]
+            # Drop over-long digit runs before int(): qnum is an int32
+            # IntegerField (at most 10 digits), so longer runs can never be
+            # valid qnums, and runs past Python's int() conversion limit
+            # would otherwise raise ValueError -> 500.
+            raw = [
+                int(n) for n in re.findall(r"\d+", data["must_include"]) if len(n) <= 10
+            ]
+            # Normalize to existing, non-retired question IDs and de-dup
+            # (issue #969; mirrors CreateWrittenTestView in knowledgetest).
+            # Retired qnums take the same path as unknown ones: dropped here,
+            # and the Question.DoesNotExist guard below covers stragglers.
+            valid_qnums = set(
+                Question.objects.filter(is_retired=False).values_list("pk", flat=True)
+            )
+            must = list(dict.fromkeys(n for n in raw if n in valid_qnums))
         weights = {
             code: data[f"weight_{code}"]
             for code in QuestionCategory.objects.values_list("code", flat=True)
             if data[f"weight_{code}"] > 0
         }
+        # Mirror knowledgetest.CreateWrittenTestView: refuse to build a test
+        # with no questions.  Retired-only must-include entries and/or zero
+        # weights empty both ``must`` and ``weights``; without this guard the
+        # view would happily create an empty template and assignment.
+        total = sum(weights.values())
+        if total == 0 and len(must) == 0:
+            form.add_error(
+                None,
+                "No questions selected. Set weights for at least one category "
+                "or specify must-include question numbers.",
+            )
+            return self.form_invalid(form)
         MAX_QUESTIONS = 50
 
         if sum(weights.values()) + len(must) > MAX_QUESTIONS:
@@ -2665,9 +2691,9 @@ class CreateWrittenTestView(FormView):
                 for code, cnt in weights.items():
                     pool.extend(
                         list(
-                            Question.objects.filter(category__code=code).exclude(
-                                qnum__in=must
-                            )
+                            Question.objects.filter(
+                                category__code=code, is_retired=False
+                            ).exclude(qnum__in=must)
                         )
                         * cnt
                     )
@@ -2727,7 +2753,9 @@ class CreateWrittenTestView(FormView):
 
         for code, cnt in weights.items():
             pool = list(
-                Question.objects.filter(category__code=code).exclude(qnum__in=must)
+                Question.objects.filter(category__code=code, is_retired=False).exclude(
+                    qnum__in=must
+                )
             )
             chosen = random.sample(pool, min(cnt, len(pool)))
             for q in chosen:

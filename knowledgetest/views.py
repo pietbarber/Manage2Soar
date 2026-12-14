@@ -6,7 +6,14 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.http import Http404, HttpResponseForbidden, HttpResponseNotAllowed
+from django.db.models import Max, Q
+from django.http import (
+    Http404,
+    HttpResponseBadRequest,
+    HttpResponseForbidden,
+    HttpResponseNotAllowed,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -16,10 +23,11 @@ from django.utils.html import format_html
 from django.views.generic import DetailView, FormView, ListView, View
 
 from instructors.models import InstructionReport
-from knowledgetest.forms import TestBuilderForm, TestSubmissionForm
+from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionForm
 from knowledgetest.models import (
     Question,
     QuestionCategory,
+    QuestionIdSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAssignment,
@@ -27,6 +35,7 @@ from knowledgetest.models import (
     WrittenTestTemplate,
     WrittenTestTemplateQuestion,
 )
+from knowledgetest.permissions import has_question_bank_management_access
 from members.authorization import (
     has_webmaster_compatibility_access,
 )
@@ -417,9 +426,20 @@ class CreateWrittenTestView(FormView):
         if data["must_include"]:
             import re
 
-            raw = [int(n) for n in re.findall(r"\d+", data["must_include"])]
-            # Normalize to existing question IDs and de-dup (issue #969)
-            valid_qnums = set(Question.objects.values_list("pk", flat=True))
+            # Drop over-long digit runs before int(): qnum is an int32
+            # IntegerField (at most 10 digits), so longer runs can never be
+            # valid qnums, and runs past Python's int() conversion limit
+            # would otherwise raise ValueError -> 500.
+            raw = [
+                int(n) for n in re.findall(r"\d+", data["must_include"]) if len(n) <= 10
+            ]
+            # Normalize to existing, non-retired question IDs and de-dup
+            # (issue #969). Retired qnums take the same path as unknown ones:
+            # dropped here, and if nothing usable remains the zero-question
+            # guard below surfaces the existing validation error.
+            valid_qnums = set(
+                Question.objects.filter(is_retired=False).values_list("pk", flat=True)
+            )
             must = list(dict.fromkeys(n for n in raw if n in valid_qnums))
         weights = {
             code: data[f"weight_{code}"]
@@ -446,14 +466,14 @@ class CreateWrittenTestView(FormView):
                 must = must[:MAX_QUESTIONS]
                 weights = {}
             else:
-                # Build a pool of all possible (non-must) questions
+                # Build a pool of all possible (non-must, non-retired) questions
                 pool = []
                 for code, cnt in weights.items():
                     pool.extend(
                         list(
-                            Question.objects.filter(category__code=code).exclude(
-                                qnum__in=must
-                            )
+                            Question.objects.filter(
+                                category__code=code, is_retired=False
+                            ).exclude(qnum__in=must)
                         )
                         * cnt
                     )
@@ -500,7 +520,9 @@ class CreateWrittenTestView(FormView):
 
             for code, cnt in weights.items():
                 pool = list(
-                    Question.objects.filter(category__code=code).exclude(qnum__in=must)
+                    Question.objects.filter(
+                        category__code=code, is_retired=False
+                    ).exclude(qnum__in=must)
                 )
                 chosen = random.sample(pool, min(cnt, len(pool)))
                 for q in chosen:
@@ -1120,3 +1142,317 @@ class WrittenTestAssignmentDeleteView(View):
             f"Test assignment '{tmpl.name}' has been deleted.",
         )
         return redirect(reverse("knowledgetest:quiz-pending"))
+
+
+# ---------------------------------------------------------------------------
+# Question bank management (issue #1193)
+# ---------------------------------------------------------------------------
+
+# Bounded retry count for insert-only qnum allocation under concurrency.
+QNUM_ALLOCATION_RETRIES = 5
+
+STALE_EDIT_MESSAGE = (
+    "This question was modified by another instructor since you opened the "
+    "editor. Reload the question bank and re-apply your changes."
+)
+
+
+def _isoformat_or_empty(value):
+    """ISO-8601 round-trip helper for the stale-edit revision token."""
+    return value.isoformat() if value else ""
+
+
+class QuestionBankAccessMixin:
+    """Capability gate for the question-bank views (issue #1193).
+
+    Stricter than :func:`_has_written_test_capability`: ``is_staff`` alone
+    does **not** confer question-bank access, and CFI role-preview sessions
+    are deliberately excluded (preview is read-only).  Every new
+    GET/mutation endpoint — direct URL or forged POST alike — runs through
+    this gate; menu visibility is cosmetic.
+    """
+
+    def dispatch(self, request, *args, **kwargs):
+        if not has_question_bank_management_access(request.user):
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
+
+
+def _parse_qnum(search):
+    """Return ``int(search)`` when it is a safely parseable qnum, else None.
+
+    ``str.isdigit()`` also accepts characters like "²" and digit strings
+    longer than Python's int() conversion limit, so the conversion must be
+    guarded to avoid a 500 on a malformed ``q`` query parameter.
+    """
+    if search.isdigit():
+        try:
+            return int(search)
+        except ValueError:
+            return None
+    return None
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionBankListView(QuestionBankAccessMixin, ListView):
+    """Question-bank list with search, category/retirement filters.
+
+    The ``q`` query parameter doubles as the notification deep link: when
+    it is all digits it also matches the question number, and the matching
+    row is highlighted so instructors arriving from a notification land on
+    the edited question.
+    """
+
+    template_name = "written_test/question_bank.html"
+    context_object_name = "questions"
+    paginate_by = 25
+
+    def get_queryset(self):
+        qs = Question.objects.select_related("category", "updated_by").order_by("qnum")
+        status = self.request.GET.get("status", "active")
+        if status == "retired":
+            qs = qs.filter(is_retired=True)
+        elif status != "all":
+            # Default view hides retired questions; they remain in the bank
+            # (never deleted) and are reachable via the filter.
+            qs = qs.filter(is_retired=False)
+        category = (self.request.GET.get("category") or "").strip()
+        if category:
+            qs = qs.filter(category__code=category)
+        search = (self.request.GET.get("q") or "").strip()
+        if search:
+            qnum = _parse_qnum(search)
+            if qnum is not None:
+                qs = qs.filter(Q(qnum=qnum) | Q(question_text__icontains=search))
+            else:
+                qs = qs.filter(question_text__icontains=search)
+        return qs
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        search = (self.request.GET.get("q") or "").strip()
+        context["categories"] = QuestionCategory.objects.all()
+        context["status_filter"] = self.request.GET.get("status", "active")
+        context["selected_category"] = self.request.GET.get("category") or ""
+        context["search_query"] = search
+        context["highlight_qnum"] = _parse_qnum(search)
+        context["create_url"] = reverse("knowledgetest:question-create")
+        return context
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionCreateView(QuestionBankAccessMixin, View):
+    """Create a question-bank question (GET = editor fragment, POST = save).
+
+    ``qnum`` is allocated insert-only: aggregate-max inside a transaction
+    with a bounded retry on ``IntegrityError``, so concurrent creators never
+    collide and numbers are never reused (even after deletion).
+    """
+
+    template_name = "written_test/includes/question_edit_form.html"
+
+    def get(self, request):
+        form = QuestionForm()
+        return render(
+            request,
+            self.template_name,
+            {
+                "form": form,
+                "question": None,
+                "mode": "create",
+                "form_action_url": reverse("knowledgetest:question-create"),
+                "retire_url": None,
+            },
+        )
+
+    def post(self, request):
+        form = QuestionForm(request.POST, request.FILES)
+        if not form.is_valid():
+            return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+        try:
+            question = self._save_with_allocated_qnum(form, request.user)
+        except IntegrityError:
+            logger.exception(
+                "Question creation failed: qnum allocation retries exhausted"
+            )
+            return JsonResponse(
+                {
+                    "errors": {
+                        "__all__": [
+                            {
+                                "message": "Another question was saved at the "
+                                "same time. Please try again.",
+                                "code": "qnum-contention",
+                            }
+                        ]
+                    }
+                },
+                status=503,
+            )
+        return JsonResponse(
+            {
+                "success": True,
+                "message": f"Question Q{question.qnum} created.",
+                "qnum": question.qnum,
+            }
+        )
+
+    @staticmethod
+    def _save_with_allocated_qnum(form, user):
+        """Insert a new question with a freshly allocated qnum.
+
+        Each attempt runs in its own transaction so a failed insert rolls
+        back cleanly before the next allocation.  ``Storage.save`` resets
+        uploaded files to position zero, so re-saving media across retries
+        is safe.
+        """
+        last_error = None
+        for _attempt in range(QNUM_ALLOCATION_RETRIES):
+            try:
+                with transaction.atomic():
+                    # Lock the persistent counter row so concurrent creators
+                    # cannot allocate the same qnum.  The live MAX(qnum) is
+                    # still consulted so legacy questions created before the
+                    # counter existed cannot collide with it.  If the insert
+                    # below fails, the whole transaction (including the
+                    # counter bump) rolls back and the retry starts fresh.
+                    QuestionIdSequence.objects.get_or_create(id=1)
+                    sequence = QuestionIdSequence.objects.select_for_update().get(id=1)
+                    max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
+                    next_qnum = max(sequence.last_allocated_qnum, max_qnum) + 1
+                    sequence.last_allocated_qnum = next_qnum
+                    sequence.save(update_fields=["last_allocated_qnum"])
+                    question = form.save(commit=False)
+                    question.qnum = next_qnum
+                    question.updated_by = user
+                    question.last_updated = timezone.now()
+                    # force_insert: Django >= 5.2 save() tries UPDATE first
+                    # when the pk is already set, which would silently
+                    # overwrite a question another creator inserted with the
+                    # same qnum instead of raising IntegrityError.
+                    question.save(force_insert=True)
+                    return question
+            except IntegrityError as exc:
+                # Another creator took the same qnum concurrently; retry with
+                # a freshly allocated number.
+                last_error = exc
+                continue
+        raise last_error
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionEditView(QuestionBankAccessMixin, View):
+    """Edit an existing question (GET = editor fragment, POST = save).
+
+    The save performs an atomic stale-edit check (optimistic concurrency):
+    the row is locked with ``select_for_update()`` inside the save
+    transaction and the stored ``last_updated`` is compared against the
+    revision token the form was loaded with.  Two concurrent savers cannot
+    both win; the loser receives a 409 and is asked to reload and re-apply.
+    """
+
+    template_name = "written_test/includes/question_edit_form.html"
+
+    def get(self, request, qnum):
+        question = get_object_or_404(Question, pk=qnum)
+        form = QuestionForm(
+            instance=question,
+            initial={
+                "original_last_updated": _isoformat_or_empty(question.last_updated)
+            },
+        )
+        return render(
+            request,
+            self.template_name,
+            {
+                "form": form,
+                "question": question,
+                "mode": "edit",
+                "form_action_url": reverse("knowledgetest:question-edit", args=[qnum]),
+                "retire_url": reverse("knowledgetest:question-retire", args=[qnum]),
+            },
+        )
+
+    def post(self, request, qnum):
+        question = get_object_or_404(Question, pk=qnum)
+        form = QuestionForm(request.POST, request.FILES, instance=question)
+        if not form.is_valid():
+            return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+        original_token = form.cleaned_data.get("original_last_updated")
+        with transaction.atomic():
+            locked = Question.objects.select_for_update().get(pk=qnum)
+            if locked.last_updated != original_token:
+                return JsonResponse(
+                    {
+                        "errors": {
+                            "__all__": [
+                                {"message": STALE_EDIT_MESSAGE, "code": "stale-edit"}
+                            ]
+                        }
+                    },
+                    status=409,
+                )
+            question = form.save(commit=False)
+            question.qnum = qnum
+            question.updated_by = request.user
+            question.last_updated = timezone.now()
+            question.save()
+        return JsonResponse(
+            {
+                "success": True,
+                "message": f"Question Q{qnum} updated.",
+                "qnum": qnum,
+            }
+        )
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionRetireToggleView(QuestionBankAccessMixin, View):
+    """Retire/reactivate a question (POST only, CSRF-protected).
+
+    Retirement excludes the question from new-test generation and the
+    default bank view.  It is never deleted here, so existing templates and
+    historical attempts remain intact — the new instructor interface has no
+    hard-delete action at all.
+    """
+
+    RETIRE_TARGET_RETIRED = "retired"
+    RETIRE_TARGET_ACTIVE = "active"
+
+    def post(self, request, qnum):
+        # An explicit target state (not a toggle) so a stale page — e.g. an
+        # editor opened before another manager changed the state — cannot
+        # flip the question back the wrong way.
+        target = request.POST.get("target_state", "")
+        if target not in (self.RETIRE_TARGET_RETIRED, self.RETIRE_TARGET_ACTIVE):
+            return HttpResponseBadRequest(
+                "Missing or invalid target_state; expected 'retired' or 'active'."
+            )
+        desired_retired = target == self.RETIRE_TARGET_RETIRED
+        with transaction.atomic():
+            # get_object_or_404 on the locked queryset: a stale bank page (or
+            # a question deleted via admin meanwhile) yields 404 instead of an
+            # uncaught DoesNotExist 500, while the transaction and row lock
+            # are preserved.
+            question = get_object_or_404(Question.objects.select_for_update(), pk=qnum)
+            # Idempotent: applying an already-current state is a no-op, not
+            # an inversion.
+            if question.is_retired != desired_retired:
+                question.is_retired = desired_retired
+                question.updated_by = request.user
+                question.last_updated = timezone.now()
+                question.save(
+                    update_fields=["is_retired", "updated_by", "last_updated"]
+                )
+        verb = "retired" if desired_retired else "reactivated"
+        if request.headers.get("x-requested-with") == "XMLHttpRequest":
+            return JsonResponse(
+                {
+                    "success": True,
+                    "message": f"Question Q{qnum} {verb}.",
+                    "qnum": qnum,
+                    "is_retired": question.is_retired,
+                }
+            )
+        messages.success(request, f"Question Q{qnum} {verb}.")
+        return redirect(reverse("knowledgetest:question-bank"))

@@ -3,6 +3,24 @@
   const { useState, useEffect } = React;
   const ReactDOM = window.ReactDOM;
 
+  const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
+
+  // True when an option slot carries visible content.  Option slots beyond
+  // the first are optional (issue #1193), so a two- or three-choice question
+  // leaves blank slots that must not be rendered as selectable answers —
+  // submission rejects a choice pointing at an unpopulated option.  An
+  // image-only option (e.g. a diagram) has no text but is still valid.
+  function hasOptionContent(html) {
+    if (!html) return false;
+    const source = String(html);
+    const text = source
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/<[^>]*>/g, '')
+      .trim();
+    if (text) return true;
+    return /<img\b/i.test(source);
+  }
+
   function Quiz({ questions, initialAnswers }) {
     const [answers, setAnswers] = useState(initialAnswers || {});
     const handleChange = (qnum, choice) => {
@@ -59,30 +77,28 @@
             React.createElement(
               'div',
               { className: 'list-group' },
-              // Render a radio only for choices populated in the snapshot;
-              // submit validation rejects selections whose option is empty,
-              // so offering them here would create a dead-end (truthiness
-              // matches the server-side check in views.py).
-              ['A','B','C','D'].filter(opt => q[`option_${opt.toLowerCase()}`]).map(opt =>
-                React.createElement(
-                  'label',
-                  {
-                    key: opt,
-                    className: 'list-group-item list-group-item-action',
-                  },
-                  React.createElement('input', {
-                    type: 'radio',
-                    name: `q_${q.qnum}`,
-                    value: opt,
-                    className: 'form-check-input me-2',
-                    checked: answers[q.qnum] === opt,
-                    onChange: () => handleChange(q.qnum, opt),
-                  }),
-                  React.createElement('span', {
-                    dangerouslySetInnerHTML: { __html: q[`option_${opt.toLowerCase()}`] },
-                  })
+              OPTION_LETTERS
+                .filter(opt => hasOptionContent(q[`option_${opt.toLowerCase()}`]))
+                .map(opt =>
+                  React.createElement(
+                    'label',
+                    {
+                      key: opt,
+                      className: 'list-group-item list-group-item-action',
+                    },
+                    React.createElement('input', {
+                      type: 'radio',
+                      name: `q_${q.qnum}`,
+                      value: opt,
+                      className: 'form-check-input me-2',
+                      checked: answers[q.qnum] === opt,
+                      onChange: () => handleChange(q.qnum, opt),
+                    }),
+                    React.createElement('span', {
+                      dangerouslySetInnerHTML: { __html: q[`option_${opt.toLowerCase()}`] },
+                    })
+                  )
                 )
-              )
             ),
           )
         )

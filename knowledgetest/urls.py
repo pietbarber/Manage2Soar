@@ -7,6 +7,10 @@ from .views import (
     InstructorRecentTestsView,
     MemberWrittenTestHistoryView,
     PendingTestsView,
+    QuestionBankListView,
+    QuestionCreateView,
+    QuestionEditView,
+    QuestionRetireToggleView,
     WrittenTestAssignmentDeleteView,
     WrittenTestAttemptDeleteView,
     WrittenTestResultView,
@@ -44,5 +48,24 @@ urlpatterns = [
         "assignments/<int:pk>/delete/",
         WrittenTestAssignmentDeleteView.as_view(),
         name="assignment-delete",
+    ),
+    # Question bank management (issue #1193).  Every endpoint is guarded by
+    # has_question_bank_management_access inside the view; the fragments are
+    # loaded into the editor modal via AJAX.
+    path("question-bank/", QuestionBankListView.as_view(), name="question-bank"),
+    path(
+        "question-bank/new/",
+        QuestionCreateView.as_view(),
+        name="question-create",
+    ),
+    path(
+        "question-bank/<int:qnum>/edit/",
+        QuestionEditView.as_view(),
+        name="question-edit",
+    ),
+    path(
+        "question-bank/<int:qnum>/retire/",
+        QuestionRetireToggleView.as_view(),
+        name="question-retire",
     ),
 ]
