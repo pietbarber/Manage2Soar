@@ -201,6 +201,20 @@ class CompareSnapshotWithBankTests(ContextualEditTestCase):
         changes = compare_snapshot_with_bank(self._snapshot_of(attempt))
         assert changes == {102: ["missing"]}
 
+    def test_malformed_entries_are_skipped(self):
+        # Mirrors the guards in WrittenTestAttempt.max_qnum_in_snapshot:
+        # a corrupted snapshot must not raise KeyError/TypeError.
+        attempt = self.complete_attempt({"101": "A"})
+        snapshot = self._snapshot_of(attempt)
+        snapshot["questions"].extend(
+            ["garbage", {"no_qnum_key": 1}, {"qnum": "not-an-int"}, None]
+        )
+        assert compare_snapshot_with_bank(snapshot) == {}
+
+    def test_null_or_non_dict_snapshot_is_tolerated(self):
+        assert compare_snapshot_with_bank({"questions": None}) == {}
+        assert compare_snapshot_with_bank(None) == {}
+
 
 # ---------------------------------------------------------------------------
 # Result-page rendering: markers, banner, edit action visibility.
@@ -239,6 +253,34 @@ class ResultPageChangeMarkerTests(ContextualEditTestCase):
         assert float(attempt.score_percentage) == 100.0
         assert attempt.passed is True
         assert WrittenTestAnswer.objects.filter(attempt=attempt).count() == 2
+
+    def test_result_page_tolerates_malformed_snapshot(self):
+        # A corrupted snapshot must degrade the page, not 500 it: the
+        # well-formed entry still renders and the malformed ones are
+        # skipped (views._snapshot_question_entries).
+        attempt = self.complete_attempt({"101": "A"})
+        WrittenTestAttempt.objects.filter(pk=attempt.pk).update(
+            question_snapshot={"questions": [{"qnum": 101}, "garbage", None]}
+        )
+        attempt.refresh_from_db()
+
+        resp = self.view_as("ctx-student", attempt)
+        self.assertEqual(resp.status_code, 200)
+        rows = resp.context["result_rows"]
+        assert [row["question"]["qnum"] for row in rows] == [101]
+
+    def test_result_page_tolerates_non_dict_snapshot(self):
+        # A top-level non-dict snapshot (e.g. a hand-pasted JSON list in
+        # admin) must degrade to the legacy banner path, not 500 on .get().
+        attempt = self.complete_attempt({"101": "A"})
+        WrittenTestAttempt.objects.filter(pk=attempt.pk).update(
+            question_snapshot=[{"qnum": 101}]
+        )
+        attempt.refresh_from_db()
+
+        resp = self.view_as("ctx-student", attempt)
+        self.assertEqual(resp.status_code, 200)
+        assert resp.context["uses_snapshot"] is False
 
     def test_student_sees_no_edit_action_or_modal(self):
         attempt = self.complete_attempt({"101": "A", "102": "B"})

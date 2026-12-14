@@ -66,7 +66,9 @@ retirement-aware generation.
   backfills the counter from questions and snapshots; the legacy import
   advances the sequence and locks it before touching question rows
   (lock-order parity with the allocator); `sync_to` never moves the mark
-  backwards; snapshot writes fold their highest qnum into the sequence.
+  backwards; snapshot writes fold their highest qnum into the sequence;
+  `QuestionAdmin.save_model` advances the mark so a staff-assigned qnum is
+  never reallocated.
 - **QuestionEditViewTests**: GET fragment carries the revision token; fresh
   token save succeeds and stamps audit fields; concurrent saves — exactly one
   wins the stale-edit check (atomic).
@@ -90,11 +92,16 @@ per-attempt snapshot comparison.
 
 - **CompareSnapshotWithBankTests**: identical bank produces no changes;
   changed text/options/correct answer/explanation/media path/category
-  detected; None vs empty-string compare equal; missing question flagged.
+  detected; None vs empty-string compare equal; missing question flagged;
+  malformed entries (non-dict items, missing or non-integer `qnum`) and
+  null/non-dict snapshots are tolerated (`_snapshot_question_entries`
+  guards mirror `max_qnum_in_snapshot`).
 - **ResultPageChangeMarkerTests**: changed question gets a per-question
   marker and the top banner **for managers only**; snapshot content and
   score unaffected by a bank edit; students see no edit action or modal;
-  managers get the edit URL and modal; unchanged attempts have no banner.
+  managers get the edit URL and modal; unchanged attempts have no banner;
+  a corrupted snapshot (malformed entries or a top-level non-dict) degrades
+  to the legacy banner path instead of raising.
 - **ContextualEditDoesNotMutateAttemptTests**: saving via the question-edit
   endpoint from the report leaves attempt status/score/pass/fail/snapshot
   intact.

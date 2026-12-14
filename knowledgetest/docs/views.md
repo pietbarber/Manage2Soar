@@ -27,7 +27,12 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
   `{qnum: [changed fields]}`, or `{qnum: ["missing"]}` for a question that no
   longer exists. Keyed on the attempt's own snapshot — never on the
   template/student pair, since retakes mean a pair can map to several
-  historical attempts.
+  historical attempts. Malformed entries (non-dict items, missing or
+  non-integer `qnum`, a null `questions` list, or a non-dict snapshot) are
+  skipped via `_snapshot_question_entries`, which mirrors the guards in
+  `WrittenTestAttempt.max_qnum_in_snapshot`; the result view likewise
+  degrades a corrupted top-level snapshot to the legacy banner path instead
+  of raising.
 - **generate_test_subject_breakdown(attempt)**: Per-category score breakdown.
 
 ## Main Classes

@@ -657,6 +657,29 @@ class QnumAllocationTests(TestCase):
         assert "seq_lock" in events
         assert events.index("seq_lock") < events.index("question_upsert")
 
+    def test_admin_question_save_advances_high_water_mark(self):
+        # qnum is editable in Django admin, making admin a non-UI insert
+        # path: a staff-assigned qnum must be folded into the sequence so
+        # the UI allocator never reuses a number that question had.
+        from django.contrib.admin.sites import AdminSite
+
+        from knowledgetest.admin import QuestionAdmin
+
+        staff = Member.objects.create_user(
+            username="qal-staff",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        question = _make_question(5000, self.category)
+        request = mock.Mock(user=staff)
+
+        QuestionAdmin(Question, AdminSite()).save_model(
+            request, question, form=None, change=False
+        )
+
+        assert Question.objects.filter(qnum=5000).exists()
+        assert QuestionQnumSequence.objects.get(pk=1).last_allocated >= 5000
+
 
 @pytest.mark.django_db
 class QuestionEditViewTests(TestCase):

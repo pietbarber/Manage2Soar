@@ -12,8 +12,13 @@ from django.db.models import Max
 
 def _max_snapshot_qnum(attempt_model):
     max_qnum = 0
-    snapshots = attempt_model.objects.exclude(question_snapshot=None).values_list(
-        "question_snapshot", flat=True
+    # chunked iteration: each snapshot embeds the full question HTML, so
+    # materializing the whole attempt table at once would spike memory on
+    # large deployments during migrate.
+    snapshots = (
+        attempt_model.objects.exclude(question_snapshot=None)
+        .values_list("question_snapshot", flat=True)
+        .iterator(chunk_size=200)
     )
     for snapshot in snapshots:
         if not isinstance(snapshot, dict):

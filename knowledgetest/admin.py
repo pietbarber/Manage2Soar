@@ -12,6 +12,7 @@ from utils.admin_helpers import AdminHelperMixin
 from .models import (
     Question,
     QuestionCategory,
+    QuestionQnumSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAttempt,
@@ -84,6 +85,11 @@ class QuestionAdmin(AdminHelperMixin, admin.ModelAdmin):
         obj.updated_by = request.user
         obj.last_updated = timezone.now()
         super().save_model(request, obj, form, change)
+        # qnum is editable here, so admin is a non-UI insert path that
+        # assigns qnums directly: fold the value into the allocation
+        # high-water mark (the sync_to contract in models.py) so the UI
+        # allocator never reuses a number a staff-assigned question had.
+        QuestionQnumSequence.sync_to(obj.qnum)
 
     @admin.display(description="Question")
     def short_question(self, obj):

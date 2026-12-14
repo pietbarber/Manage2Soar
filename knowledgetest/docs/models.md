@@ -116,7 +116,9 @@ erDiagram
     reused after deletion so historical references stay stable. Allocation
     is tracked by the `QuestionQnumSequence` high-water mark (singleton
     row, `select_for_update`-locked by the allocator; non-UI insert paths
-    advance it via `QuestionQnumSequence.sync_to`).
+    advance it via `QuestionQnumSequence.sync_to` — the legacy import,
+    attempt snapshot writes via `WrittenTestAttempt.save`, and
+    `QuestionAdmin.save_model`, which keeps staff-typed qnums in the mark).
   - `category` (FK to `QuestionCategory.code`), `question_text`,
     `option_a`..`option_d`, `explanation` (all TinyMCE `HTMLField`),
     `correct_answer` (single letter A–D).
