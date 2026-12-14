@@ -925,7 +925,7 @@ def account_register(account, *, start=None, end=None):
     opening = account_balance(account, before=start) if start else ZERO
     lines = (
         JournalLine.objects.filter(account=account)
-        .select_related("entry", "member")
+        .select_related("entry__member_entry", "member")
         .order_by("entry__date", "entry__created_at", "entry_id", "id")
     )
     if start:

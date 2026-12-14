@@ -9,6 +9,7 @@ from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from billing.decorators import billing_app_required
@@ -20,7 +21,11 @@ from billing.forms import (
 )
 from billing.ledger_services import member_books_live
 from billing.models import BillingPeriod, Ledger, LedgerEntry
-from billing.periods import close_period, reopen_period
+from billing.periods import (
+    close_period,
+    reopen_period,
+    unresolved_split_requests_for_period,
+)
 from billing.permissions import has_billing_access
 from billing.services import (
     get_balance,
@@ -137,11 +142,82 @@ def reopen_billing_period(request, period_id):
 @billing_app_required
 @treasurer_required
 def billing_period_list(request):
-    periods = BillingPeriod.objects.prefetch_related("events__actor")
+    periods = list(BillingPeriod.objects.prefetch_related("events__actor"))
+    for period in periods:
+        totals = _billing_period_totals(period)
+        period.debit_total = totals["debit_total"]
+        period.credit_total = totals["credit_total"]
+    from logsheet.models import FlightSplitRequest
+
+    split_requests = (
+        FlightSplitRequest.objects.filter(
+            status__in=(
+                FlightSplitRequest.Status.PENDING,
+                FlightSplitRequest.Status.LOCKED,
+            ),
+            expires_at__gt=timezone.now(),
+        )
+        .select_related("flight__logsheet", "requester", "requested_member")
+        .order_by("flight__logsheet__log_date", "created_at")
+    )
     return render(
         request,
         "billing/period_list.html",
-        {"periods": periods, "today": date.today()},
+        {
+            "periods": periods,
+            "today": date.today(),
+            "split_requests": split_requests,
+        },
+    )
+
+
+def _billing_period_entries(period):
+    return LedgerEntry.objects.filter(
+        effective_date__year=period.year,
+        effective_date__month=period.month,
+    )
+
+
+def _billing_period_totals(period):
+    amount_field = DecimalField(max_digits=12, decimal_places=2)
+    return _billing_period_entries(period).aggregate(
+        debit_total=Coalesce(
+            Sum("amount", filter=Q(effect=LedgerEntry.Effect.DEBIT)),
+            Value(0, output_field=amount_field),
+            output_field=amount_field,
+        ),
+        credit_total=Coalesce(
+            Sum("amount", filter=Q(effect=LedgerEntry.Effect.CREDIT)),
+            Value(0, output_field=amount_field),
+            output_field=amount_field,
+        ),
+    )
+
+
+@billing_app_required
+@treasurer_required
+def billing_period_detail(request, period_id):
+    period = get_object_or_404(BillingPeriod, pk=period_id)
+    split_requests = unresolved_split_requests_for_period(period.year, period.month)
+    split_requests = split_requests.select_related(
+        "flight", "requester", "requested_member"
+    ).order_by("created_at")
+    entries = (
+        _billing_period_entries(period)
+        .select_related("ledger__member", "created_by", "flight", "flight__split_with")
+        .order_by("effective_date", "created_at", "id")
+    )
+    totals = _billing_period_totals(period)
+    return render(
+        request,
+        "billing/period_detail.html",
+        {
+            "period": period,
+            "entries": entries,
+            "split_requests": split_requests,
+            **totals,
+            "net_change": totals["debit_total"] - totals["credit_total"],
+        },
     )
 
 

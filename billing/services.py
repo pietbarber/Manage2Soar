@@ -755,11 +755,30 @@ def get_statement_rows(ledger):
     if ledger is None:
         return []
 
+    from django.db.models import OuterRef, Subquery, Sum
+
+    full_flight_cost = (
+        FlightChargeSnapshot.objects.filter(
+            flight_id=OuterRef("flight_id"),
+            allocation_version=OuterRef("flight_snapshot__allocation_version"),
+        )
+        .values("flight_id")
+        .annotate(total=Sum("total_amount"))
+        .values("total")
+    )
     balance = Decimal("0.00")
     rows = []
-    for entry in ledger.entries.select_related("created_by").order_by(
-        "effective_date", "created_at", "id"
+    for entry in (
+        ledger.entries.select_related("created_by", "flight", "flight__split_with")
+        .annotate(flight_full_cost=Subquery(full_flight_cost))
+        .order_by("effective_date", "created_at", "id")
     ):
         balance += entry.signed_amount
-        rows.append({"entry": entry, "running_balance": balance})
+        rows.append(
+            {
+                "entry": entry,
+                "running_balance": balance,
+                "flight_full_cost": entry.flight_full_cost,
+            }
+        )
     return rows

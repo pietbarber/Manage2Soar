@@ -81,6 +81,9 @@
           <td rowspan="{{ entry.lines.all|length }}" class="text-start text-nowrap align-top">{{ entry.date|date:"Y-m-d" }}</td>
           <td rowspan="{{ entry.lines.all|length }}" class="text-start align-top">
             <a href="{% url 'billing:journal_detail' entry.pk %}">{{ entry.memo }}</a>
+            {% if entry.member_entry.flight_id %}
+              <div class="small">{% include "logsheet/billing_flight_button.html" with flight_id=entry.member_entry.flight_id only %}</div>
+            {% endif %}
             <div class="small text-muted">
               #{{ entry.pk }} · {{ entry.get_source_display }}{% if entry.payee %} · {{ entry.payee }}{% endif %}{% if entry.reference %} · Ref {{ entry.reference }}{% endif %}
             </div>
@@ -110,4 +113,5 @@
   </nav>
   {% endif %}
 </div>
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}
