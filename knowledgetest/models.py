@@ -102,6 +102,22 @@ class QuestionQnumSequence(models.Model):
     def __str__(self):
         return f"Question qnum sequence (last allocated: {self.last_allocated})"
 
+    @classmethod
+    def sync_to(cls, qnum):
+        """Advance the high-water mark so it is at least ``qnum``.
+
+        Non-UI insert paths that assign qnums directly (legacy imports,
+        management commands, fixtures) must call this after inserting so
+        the UI allocator never hands out a number a question already
+        used.  Read-modify-write without a row lock is deliberate: this
+        only ever raises the mark, and the allocator re-checks surviving
+        rows and snapshots under its own lock.
+        """
+        seq, _created = cls.objects.get_or_create(pk=1)
+        if qnum > seq.last_allocated:
+            seq.last_allocated = qnum
+            seq.save(update_fields=["last_allocated"])
+
 
 # Templates or ad-hoc tests
 
@@ -234,6 +250,34 @@ class WrittenTestAttempt(models.Model):
                 name="uniq_in_progress_attempt_per_template_student",
             ),
         ]
+
+    @classmethod
+    def max_snapshot_qnum(cls):
+        """Largest qnum referenced by any retained question snapshot.
+
+        Snapshots keep qnums alive after the question row itself is
+        deleted, so qnum allocation must not reuse them even when
+        ``Max("qnum")`` over the Question table no longer sees the
+        number.  Malformed or legacy entries are skipped; returns 0
+        when no retained snapshot references a qnum.
+        """
+        max_qnum = 0
+        snapshots = cls.objects.exclude(question_snapshot=None).values_list(
+            "question_snapshot", flat=True
+        )
+        for snapshot in snapshots:
+            if not isinstance(snapshot, dict):
+                continue
+            for entry in snapshot.get("questions") or []:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    qnum = int(entry["qnum"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if qnum > max_qnum:
+                    max_qnum = qnum
+        return max_qnum
 
     @property
     def is_in_progress(self):

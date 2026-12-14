@@ -1351,14 +1351,22 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
 
         The sequence row is locked (``select_for_update``; a no-op on
         SQLite, effective on PostgreSQL) so concurrent creators serialise.
-        The max over existing rows is still consulted so qnums created
-        before the sequence existed (legacy imports, fixtures) are never
-        overtaken.
+        Three sources are consulted so a qnum is never reused:
+
+        - the persisted high-water mark (survives deletion of questions
+          created through the UI),
+        - the max over surviving rows (qnums inserted outside the UI
+          before the sequence was seeded),
+        - the max qnum in retained attempt snapshots (qnums whose
+          question row was deleted — e.g. an imported question deleted
+          before its first UI creation — but which historical reports
+          still reference).
         """
         seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
         seq = QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
         max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
-        qnum = max(seq.last_allocated, max_qnum) + 1
+        snapshot_qnum = WrittenTestAttempt.max_snapshot_qnum()
+        qnum = max(seq.last_allocated, max_qnum, snapshot_qnum) + 1
         seq.last_allocated = qnum
         seq.save(update_fields=["last_allocated"])
         return qnum

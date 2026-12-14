@@ -25,6 +25,8 @@ from knowledgetest.forms import TestBuilderForm as BuilderForm
 from knowledgetest.models import (
     Question,
     QuestionCategory,
+    QuestionQnumSequence,
+    WrittenTestAttempt,
     WrittenTestTemplate,
 )
 from knowledgetest.permissions import (
@@ -452,6 +454,122 @@ class QnumAllocationTests(TestCase):
         assert second.qnum > first_qnum
         assert not Question.objects.filter(qnum=first_qnum).exists()
         assert Question.objects.filter(qnum=second.qnum).exists()
+
+    def _snapshot_attempt_for(self, questions, username="qal-snapshot-student"):
+        """Template + completed attempt whose snapshot references questions.
+
+        Returns the attempt; the snapshot keeps the qnums alive after the
+        question rows are deleted.
+        """
+        template = WrittenTestTemplate.objects.create(
+            name=f"Snapshot attempt {username}", created_by=self.manager
+        )
+        for order, question in enumerate(questions, start=1):
+            template.questions.add(question, through_defaults={"order": order})
+        student = Member.objects.create_user(
+            username=username,
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        from knowledgetest.views import build_question_snapshot
+
+        return WrittenTestAttempt.objects.create(
+            template=template,
+            student=student,
+            status=WrittenTestAttempt.STATUS_COMPLETED,
+            question_snapshot=build_question_snapshot(template),
+        )
+
+    def _allocate(self):
+        from knowledgetest.views import QuestionCreateView
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        return QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+
+    def test_qnum_retained_only_in_snapshot_is_not_reused(self):
+        # Review scenario: a question inserted outside the allocator
+        # (direct row, e.g. fixture/legacy), referenced by a retained
+        # attempt snapshot, then deleted before the first UI creation.
+        # Max("qnum") no longer sees it — only the snapshot does.
+        deleted_qnum = 650
+        question = _make_question(deleted_qnum, self.category)
+        self._snapshot_attempt_for([question])
+        question.delete()  # through-row cascades; the snapshot survives
+        assert not Question.objects.filter(qnum=deleted_qnum).exists()
+
+        created = self._allocate()
+
+        assert created.qnum > deleted_qnum
+        assert Question.objects.filter(qnum=created.qnum).exists()
+
+    def test_seed_migration_backfills_counter_from_data(self):
+        # Migration 0015 runs once per deployment; verify it seeds the
+        # counter from surviving questions AND snapshot-retained qnums
+        # (the 0014 row is created with last_allocated=0).
+        import importlib
+
+        from django.apps import apps as global_apps
+
+        migration = importlib.import_module(
+            "knowledgetest.migrations.0015_seed_qnum_sequence"
+        )
+
+        survivor = _make_question(800, self.category)
+        deleted = _make_question(801, self.category)
+        attempt = self._snapshot_attempt_for([survivor, deleted])
+        deleted.delete()
+        # Snapshot still references 801 although no Question row does.
+        assert [q["qnum"] for q in attempt.question_snapshot["questions"]] == [
+            800,
+            801,
+        ]
+        QuestionQnumSequence.objects.update_or_create(
+            pk=1, defaults={"last_allocated": 0}
+        )
+
+        migration.seed_qnum_sequence(global_apps, None)
+
+        seq = QuestionQnumSequence.objects.get(pk=1)
+        assert seq.last_allocated == 801
+
+    def test_legacy_import_advances_sequence_and_blocks_reuse(self):
+        # The legacy import is the supported non-UI insert path: it must
+        # advance the high-water mark, and an imported question deleted
+        # before the first UI creation must not have its number reused.
+        from django.core.management import call_command
+
+        category_rows = [("QAL", "Allocation")]
+        question_rows = [
+            (
+                900,  # qnum
+                "QAL",  # code
+                "Imported legacy question?",
+                "A",
+                "B",
+                "C",
+                "D",
+                "A",  # answer
+                "Because.",  # explanation
+                None,  # lastupdated
+                None,  # updatedby
+            )
+        ]
+        with mock.patch(
+            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+        ) as fake_connect:
+            cursor = (
+                fake_connect.return_value.cursor.return_value.__enter__.return_value
+            )
+            cursor.fetchall.side_effect = [category_rows, question_rows]
+            call_command("import_legacy_tests")
+
+        assert Question.objects.filter(qnum=900).exists()
+        assert QuestionQnumSequence.objects.get(pk=1).last_allocated >= 900
+
+        Question.objects.filter(qnum=900).delete()
+        created = self._allocate()
+        assert created.qnum > 900
 
 
 @pytest.mark.django_db

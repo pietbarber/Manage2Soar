@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from knowledgetest.models import Question, QuestionCategory
+from knowledgetest.models import Question, QuestionCategory, QuestionQnumSequence
 from members.models import Member
 
 
@@ -51,6 +51,7 @@ class Command(BaseCommand):
                 rows = cursor.fetchall()
 
                 with transaction.atomic():
+                    max_imported_qnum = 0
                     for row in rows:
                         (
                             qnum,
@@ -123,7 +124,17 @@ class Command(BaseCommand):
                             q.save(update_fields=["updated_by"])
                             action = "updated"
 
+                        max_imported_qnum = max(max_imported_qnum, q.qnum)
                         self.stdout.write(f"Question {qnum}: {action}")
+
+                    if rows:
+                        # This is a supported non-UI insert path: qnums
+                        # assigned here bypass the allocator, so advance
+                        # the persistent high-water mark to cover them
+                        # (a number is never burned by a rolled-back
+                        # import because this runs in the same
+                        # transaction).
+                        QuestionQnumSequence.sync_to(max_imported_qnum)
         finally:
             conn.close()
             self.stdout.write(self.style.SUCCESS("Legacy import complete."))
