@@ -29,8 +29,7 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
   template/student pair, since retakes mean a pair can map to several
   historical attempts. Malformed entries (non-dict items, missing or
   non-integer `qnum`, a null `questions` list, or a non-dict snapshot) are
-  skipped via `_snapshot_question_entries`, which mirrors the guards in
-  `WrittenTestAttempt.max_qnum_in_snapshot`; the result view likewise
+  skipped via `_snapshot_question_entries`; the result view likewise
   degrades a corrupted top-level snapshot to the legacy banner path instead
   of raising.
 - **generate_test_subject_breakdown(attempt)**: Per-category score breakdown.
@@ -96,10 +95,10 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
   time. Supports a `?q=<qnum>` anchor used by question-update notifications.
 - **QuestionCreateView (View)**: GET renders the editor modal fragment; POST
   creates via `QuestionForm`. qnums are allocated insert-only inside a
-  transaction (persistent `QuestionQnumSequence` high-water mark locked with
+  transaction (persistent `QuestionIdSequence` high-water mark locked with
   `select_for_update` + bounded retry on IntegrityError); qnums are never
   reused after deletion, including qnums retained only in attempt snapshots
-  (folded into the sequence by `WrittenTestAttempt.save`).
+  (`Question.save()` folds every qnum into the sequence on insert).
 - **QuestionEditView (View)**: GET renders the modal fragment (including the
   student-facing preview pane) with the current bank version; POST saves via
   `QuestionForm` with **atomic stale-edit detection** — the form carries the

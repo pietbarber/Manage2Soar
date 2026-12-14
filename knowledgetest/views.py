@@ -9,6 +9,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Max, Q
 from django.http import (
     Http404,
+    HttpResponseBadRequest,
     HttpResponseForbidden,
     HttpResponseNotAllowed,
     JsonResponse,
@@ -19,14 +20,14 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.utils.html import format_html
-from django.views.generic import DetailView, FormView, ListView, TemplateView, View
+from django.views.generic import DetailView, FormView, ListView, View
 
 from instructors.models import InstructionReport
 from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionForm
 from knowledgetest.models import (
     Question,
     QuestionCategory,
-    QuestionQnumSequence,
+    QuestionIdSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAssignment,
@@ -134,12 +135,28 @@ def generate_test_subject_breakdown(attempt):
     """
     Generate a human-readable breakdown of test subjects for a WrittenTestAttempt.
 
+    Built from the attempt's snapshot when present, so the permanent report
+    describes the categories the student actually saw (later edits to the
+    question bank or its categories cannot rewrite history) and counts every
+    question in the test, including unanswered ones.  Falls back to the live
+    question bank for legacy attempts that predate snapshots.
+
     Args:
         attempt: WrittenTestAttempt instance
 
     Returns:
         str: Formatted breakdown like "Soaring Technique (5), Ground Fundamentals (10)"
     """
+    snapshot_questions = (attempt.question_snapshot or {}).get("questions") or []
+    if snapshot_questions:
+        counts = {}
+        for q in snapshot_questions:
+            key = (q.get("category_code"), q.get("category_description"))
+            counts[key] = counts.get(key, 0) + 1
+        return ", ".join(
+            f"{description} ({num})" for (_, description), num in counts.items()
+        )
+
     from django.db.models import Count
 
     breakdown_qs = attempt.answers.values(
@@ -313,10 +330,22 @@ class WrittenTestStartView(View):
             return redirect("knowledgetest:quiz-start", tmpl.pk)
         try:
             with transaction.atomic():
+                snapshot = build_question_snapshot(tmpl)
+                if not snapshot.get("questions"):
+                    # Refuse to start a question-less test: such an attempt
+                    # could never be graded and would trap the student.  A
+                    # template can end up empty when its questions are
+                    # deleted from the bank (CASCADE on the link table).
+                    messages.warning(
+                        request,
+                        "This test has no questions yet. "
+                        "Please contact an instructor.",
+                    )
+                    return redirect("knowledgetest:quiz-start", tmpl.pk)
                 WrittenTestAttempt.objects.create(
                     template=tmpl,
                     student=request.user,
-                    question_snapshot=build_question_snapshot(tmpl),
+                    question_snapshot=snapshot,
                 )
         except IntegrityError:
             # A concurrent start won the partial-unique-constraint race;
@@ -397,7 +426,13 @@ class CreateWrittenTestView(FormView):
         if data["must_include"]:
             import re
 
-            raw = [int(n) for n in re.findall(r"\d+", data["must_include"])]
+            # Drop over-long digit runs before int(): qnum is an int32
+            # IntegerField (at most 10 digits), so longer runs can never be
+            # valid qnums, and runs past Python's int() conversion limit
+            # would otherwise raise ValueError -> 500.
+            raw = [
+                int(n) for n in re.findall(r"\d+", data["must_include"]) if len(n) <= 10
+            ]
             # Normalize to existing, non-retired question IDs and de-dup
             # (issue #969). Retired qnums take the same path as unknown ones:
             # dropped here, and if nothing usable remains the zero-question
@@ -564,20 +599,38 @@ class WrittenTestSubmitView(View):
         if attempt is None:
             return None
         if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
-            # Reject without revealing whether the id exists.
-            raise PermissionDenied(
-                "This submission does not match your in-progress test."
+            # Reject without revealing whether the id exists: respond exactly
+            # as for a nonexistent attempt (friendly restart redirect) and log
+            # the violation server-side, so attempt ids cannot be enumerated
+            # by probing response codes.
+            logger.warning(
+                "Submission rejected for user %s: attempt_pk=%s does not "
+                "belong to them or to template %s.",
+                request.user.pk,
+                attempt_pk,
+                tmpl.pk,
             )
+            return None
         return attempt
 
     def _render_invalid(self, request, tmpl, attempt, form):
         """Re-render the quiz from the attempt's own snapshot, preserving
         any answers the client already entered."""
+        snapshot_qnums = {
+            str(q["qnum"])
+            for q in (attempt.question_snapshot or {}).get("questions", [])
+        }
         entered = {}
         try:
             raw = json.loads(request.POST.get("answers") or "")
             if isinstance(raw, dict):
-                entered = {str(k): str(v) for k, v in raw.items()}
+                # Only echo back keys belonging to this attempt's snapshot:
+                # quiz.js seeds its React state from this payload, so a key
+                # for a question outside the test has no control that could
+                # clear it and would fail validation on every resubmission.
+                entered = {
+                    str(k): str(v) for k, v in raw.items() if str(k) in snapshot_qnums
+                }
         except (json.JSONDecodeError, TypeError, ValueError):
             entered = {}
         return WrittenTestStartView()._render_quiz_mode(
@@ -603,7 +656,21 @@ class WrittenTestSubmitView(View):
 
         with transaction.atomic():
             # Lock the attempt so concurrent submissions cannot double-finalize.
-            attempt = WrittenTestAttempt.objects.select_for_update().get(pk=attempt.pk)
+            # filter().first() (not .get()): the attempt may have been deleted
+            # (e.g. by the student in another tab) between resolving and
+            # locking it — route that into the friendly restart path, not a 500.
+            attempt = (
+                WrittenTestAttempt.objects.select_for_update()
+                .filter(pk=attempt.pk)
+                .first()
+            )
+            if attempt is None:
+                messages.warning(
+                    request,
+                    "Your test session is no longer active. "
+                    "Please start the test again.",
+                )
+                return redirect("knowledgetest:quiz-start", tmpl.pk)
             if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
                 raise PermissionDenied(
                     "This submission does not match your in-progress test."
@@ -612,20 +679,32 @@ class WrittenTestSubmitView(View):
                 messages.error(request, "This test has already been submitted.")
                 return redirect("knowledgetest:quiz-result", attempt.pk)
 
-            if not form.is_valid():
-                form.add_error(None, "Invalid answer payload")
-                return self._render_invalid(request, tmpl, attempt, form)
-            answers = form.cleaned_data["answers"]
-
             snapshot = attempt.question_snapshot or {}
             snapshot_questions = {q["qnum"]: q for q in snapshot.get("questions", [])}
             if not snapshot_questions:
+                # The snapshot captured no questions (e.g. every question was
+                # deleted from the bank between start and submit).  Such an
+                # attempt can never be graded, and leaving it in progress
+                # would trap the student in a start/submit loop, so discard
+                # it and let the next page load offer a fresh start.  Checked
+                # before payload validation so recovery works for any POST.
+                logger.warning(
+                    "Attempt %s has an empty question snapshot; deleting it "
+                    "so the student can start the test again.",
+                    attempt.pk,
+                )
+                attempt.delete()
                 messages.warning(
                     request,
                     "This test session has no recorded questions. "
                     "Please start the test again.",
                 )
                 return redirect("knowledgetest:quiz-start", tmpl.pk)
+
+            if not form.is_valid():
+                form.add_error(None, "Invalid answer payload")
+                return self._render_invalid(request, tmpl, attempt, form)
+            answers = form.cleaned_data["answers"]
 
             # Validate against the snapshot: every question must belong to
             # this test and every choice must be a populated option.
@@ -791,10 +870,10 @@ def _comparison_value(value):
 def _snapshot_question_entries(snapshot):
     """Parse one snapshot into ``(qnum, entry)`` pairs, skipping malformed ones.
 
-    Mirrors the defensive guards in ``WrittenTestAttempt.max_qnum_in_snapshot``
-    so a corrupted or legacy ``question_snapshot`` (non-dict entries, missing
-    or non-integer ``qnum`` keys, a null ``questions`` list) degrades to the
-    entries it can interpret instead of raising a 500 on the result page.
+    A corrupted or legacy ``question_snapshot`` (non-dict entries, missing
+    or non-integer ``qnum`` keys, a null ``questions`` list) degrades to
+    the entries it can interpret instead of raising a 500 on the result
+    page.
     """
     if not isinstance(snapshot, dict):
         return []
@@ -1263,6 +1342,21 @@ class QuestionBankAccessMixin:
         return super().dispatch(request, *args, **kwargs)
 
 
+def _parse_qnum(search):
+    """Return ``int(search)`` when it is a safely parseable qnum, else None.
+
+    ``str.isdigit()`` also accepts characters like "²" and digit strings
+    longer than Python's int() conversion limit, so the conversion must be
+    guarded to avoid a 500 on a malformed ``q`` query parameter.
+    """
+    if search.isdigit():
+        try:
+            return int(search)
+        except ValueError:
+            return None
+    return None
+
+
 @method_decorator(active_member_required, name="dispatch")
 class QuestionBankListView(QuestionBankAccessMixin, ListView):
     """Question-bank list with search, category/retirement filters.
@@ -1315,10 +1409,10 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
     """Create a question-bank question (GET = editor fragment, POST = save).
 
     ``qnum`` is allocated insert-only: a persistent high-water mark
-    (``QuestionQnumSequence``) inside a transaction with a bounded retry on
+    (``QuestionIdSequence``) inside a transaction with a bounded retry on
     ``IntegrityError``, so concurrent creators never collide and numbers
     are never reused — not even after the highest-numbered question is
-    deleted (see ``QuestionQnumSequence``).
+    deleted (see ``QuestionIdSequence``).
     """
 
     template_name = "written_test/includes/question_edit_form.html"
@@ -1374,33 +1468,8 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
             }
         )
 
-    @classmethod
-    def _allocate_qnum(cls):
-        """Return the next free qnum and advance the high-water mark.
-
-        The sequence row is locked (``select_for_update``; a no-op on
-        SQLite, effective on PostgreSQL) so concurrent creators serialise.
-        Two sources are consulted so a qnum is never reused:
-
-        - the persisted high-water mark (``QuestionQnumSequence``),
-          which survives deletion of questions and of qnums retained
-          only in attempt snapshots: every attempt write folds its
-          snapshot's highest qnum into the sequence
-          (``WrittenTestAttempt.save`` -> ``QuestionQnumSequence.sync_to``),
-          and migration 0015 backfilled pre-existing snapshots,
-        - the max over surviving rows (qnums inserted by paths that
-          bypassed both before the sequence was seeded).
-        """
-        seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
-        seq = QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
-        max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
-        qnum = max(seq.last_allocated, max_qnum) + 1
-        seq.last_allocated = qnum
-        seq.save(update_fields=["last_allocated"])
-        return qnum
-
-    @classmethod
-    def _save_with_allocated_qnum(cls, form, user):
+    @staticmethod
+    def _save_with_allocated_qnum(form, user):
         """Insert a new question with a freshly allocated qnum.
 
         Each attempt runs in its own transaction so a failed insert rolls
@@ -1413,20 +1482,32 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
         for _attempt in range(QNUM_ALLOCATION_RETRIES):
             try:
                 with transaction.atomic():
+                    # Lock the persistent counter row so concurrent creators
+                    # cannot allocate the same qnum.  The live MAX(qnum) is
+                    # still consulted so legacy questions created before the
+                    # counter existed cannot collide with it.  If the insert
+                    # below fails, the whole transaction (including the
+                    # counter bump) rolls back and the retry starts fresh.
+                    QuestionIdSequence.objects.get_or_create(id=1)
+                    sequence = QuestionIdSequence.objects.select_for_update().get(id=1)
+                    max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
+                    next_qnum = max(sequence.last_allocated_qnum, max_qnum) + 1
+                    sequence.last_allocated_qnum = next_qnum
+                    sequence.save(update_fields=["last_allocated_qnum"])
                     question = form.save(commit=False)
-                    question.qnum = cls._allocate_qnum()
+                    question.qnum = next_qnum
                     question.updated_by = user
                     question.last_updated = timezone.now()
                     # force_insert: Django >= 5.2 save() tries UPDATE first
                     # when the pk is already set, which would silently
                     # overwrite a question another creator inserted with the
                     # same qnum instead of raising IntegrityError.
-                    # Trade-off: the sequence lock taken by _allocate_qnum
-                    # is held while save() writes any attachment to storage.
+                    # Trade-off: the sequence lock taken above is held
+                    # while save() writes any attachment to storage.
                     # Question creation is rare, so the brief serialisation
-                    # (attempt saves wait on sync_to's UPDATE of the same
-                    # row) is accepted rather than splitting the transaction
-                    # and widening the allocation race.
+                    # (attempt saves wait on Question.save()'s UPDATE of
+                    # the same row) is accepted rather than splitting the
+                    # transaction and widening the allocation race.
                     question.save(force_insert=True)
                     return question
             except IntegrityError as exc:
@@ -1521,13 +1602,35 @@ class QuestionRetireToggleView(QuestionBankAccessMixin, View):
     hard-delete action at all.
     """
 
+    RETIRE_TARGET_RETIRED = "retired"
+    RETIRE_TARGET_ACTIVE = "active"
+
     def post(self, request, qnum):
-        question = get_object_or_404(Question, pk=qnum)
-        question.is_retired = not question.is_retired
-        question.updated_by = request.user
-        question.last_updated = timezone.now()
-        question.save(update_fields=["is_retired", "updated_by", "last_updated"])
-        verb = "retired" if question.is_retired else "reactivated"
+        # An explicit target state (not a toggle) so a stale page — e.g. an
+        # editor opened before another manager changed the state — cannot
+        # flip the question back the wrong way.
+        target = request.POST.get("target_state", "")
+        if target not in (self.RETIRE_TARGET_RETIRED, self.RETIRE_TARGET_ACTIVE):
+            return HttpResponseBadRequest(
+                "Missing or invalid target_state; expected 'retired' or 'active'."
+            )
+        desired_retired = target == self.RETIRE_TARGET_RETIRED
+        with transaction.atomic():
+            # get_object_or_404 on the locked queryset: a stale bank page (or
+            # a question deleted via admin meanwhile) yields 404 instead of an
+            # uncaught DoesNotExist 500, while the transaction and row lock
+            # are preserved.
+            question = get_object_or_404(Question.objects.select_for_update(), pk=qnum)
+            # Idempotent: applying an already-current state is a no-op, not
+            # an inversion.
+            if question.is_retired != desired_retired:
+                question.is_retired = desired_retired
+                question.updated_by = request.user
+                question.last_updated = timezone.now()
+                question.save(
+                    update_fields=["is_retired", "updated_by", "last_updated"]
+                )
+        verb = "retired" if desired_retired else "reactivated"
         if request.headers.get("x-requested-with") == "XMLHttpRequest":
             return JsonResponse(
                 {

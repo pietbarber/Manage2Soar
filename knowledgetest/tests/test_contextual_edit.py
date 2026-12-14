@@ -202,8 +202,8 @@ class CompareSnapshotWithBankTests(ContextualEditTestCase):
         assert changes == {102: ["missing"]}
 
     def test_malformed_entries_are_skipped(self):
-        # Mirrors the guards in WrittenTestAttempt.max_qnum_in_snapshot:
-        # a corrupted snapshot must not raise KeyError/TypeError.
+        # A corrupted snapshot must not raise KeyError/TypeError:
+        # uninterpretable entries are skipped, not fatal.
         attempt = self.complete_attempt({"101": "A"})
         snapshot = self._snapshot_of(attempt)
         snapshot["questions"].extend(

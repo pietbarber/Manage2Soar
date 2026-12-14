@@ -12,7 +12,6 @@ from utils.admin_helpers import AdminHelperMixin
 from .models import (
     Question,
     QuestionCategory,
-    QuestionQnumSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAttempt,
@@ -85,11 +84,6 @@ class QuestionAdmin(AdminHelperMixin, admin.ModelAdmin):
         obj.updated_by = request.user
         obj.last_updated = timezone.now()
         super().save_model(request, obj, form, change)
-        # qnum is editable here, so admin is a non-UI insert path that
-        # assigns qnums directly: fold the value into the allocation
-        # high-water mark (the sync_to contract in models.py) so the UI
-        # allocator never reuses a number a staff-assigned question had.
-        QuestionQnumSequence.sync_to(obj.qnum)
 
     @admin.display(description="Question")
     def short_question(self, obj):
@@ -116,16 +110,30 @@ class AnswerInline(admin.TabularInline):
 
 @admin.register(WrittenTestAttempt)
 class WrittenTestAttemptAdmin(AdminHelperMixin, admin.ModelAdmin):
-    list_display = ["student", "template", "date_taken", "score_percentage", "passed"]
-    list_filter = ["template", "passed"]
+    list_display = [
+        "student",
+        "template",
+        "date_taken",
+        "status",
+        "score_percentage",
+        "passed",
+    ]
+    # Without a status column/filter, in-progress attempts (blank score,
+    # passed=False by default) read as failures in grading audits.
+    list_filter = ["template", "status", "passed"]
     search_fields = ["student__username"]
     readonly_fields = [
         "student",
         "template",
         "date_taken",
+        "status",
         "score_percentage",
         "passed",
         "time_taken",
+        # The snapshot is the grading key captured at test start; letting
+        # anyone with change permission edit it would defeat the immutability
+        # invariant (tampered score/answers on a completed attempt).
+        "question_snapshot",
     ]
     inlines = [AnswerInline]
 

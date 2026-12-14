@@ -30,6 +30,12 @@
     var content = null;
     var originalContentHTML = null;
     var bound = false;
+    // Monotonic token identifying the current editor opening.  Fragment
+    // fetches, their error paths, and the deferred script-initialisation
+    // callback all check it, so a response that lands after the modal was
+    // closed or reopened for a different question is ignored instead of
+    // being injected into the wrong question's form.
+    var openToken = 0;
 
     function getModal() {
         return document.getElementById(MODAL_ID);
@@ -201,7 +207,7 @@
     // Fragment injection
     // ------------------------------------------------------------------
 
-    function injectFragment(html, done) {
+    function injectFragment(html, token) {
         var template = document.createElement('template');
         template.innerHTML = html;
 
@@ -225,10 +231,12 @@
         content.appendChild(template.content.cloneNode(true));
 
         loadScriptsSequentially(scriptSrcs, function () {
-            initEditorsIn(content);
-            if (typeof done === 'function') {
-                done();
+            // Script loading is asynchronous: the modal may have been
+            // closed or reopened for another question in the meantime.
+            if (token !== openToken) {
+                return;
             }
+            initEditorsIn(content);
         });
     }
 
@@ -240,6 +248,8 @@
         if (!modal || !content) {
             return;
         }
+        // Claim this opening: any earlier in-flight fetch becomes stale.
+        var token = ++openToken;
         content.innerHTML = originalContentHTML;
         var modalInstance = window.bootstrap.Modal.getOrCreateInstance(modal);
         modalInstance.show();
@@ -254,9 +264,17 @@
                 return response.text();
             })
             .then(function (html) {
-                injectFragment(html);
+                // Ignore stale responses: the modal was closed or reopened
+                // for a different question while this fetch was in flight.
+                if (token !== openToken) {
+                    return;
+                }
+                injectFragment(html, token);
             })
             .catch(function (err) {
+                if (token !== openToken) {
+                    return;
+                }
                 console.error('Question editor: fragment load failed', err);
                 content.innerHTML = '';
                 var alertDiv = document.createElement('div');
@@ -269,6 +287,12 @@
 
     function submitForm(form) {
         clearInlineErrors();
+
+        // Capture the token for this editor opening.  If the modal is closed
+        // or reopened for a different question while the save is in flight,
+        // the response — success, field errors, or the deferred reload —
+        // must not touch the new form; the token checks below drop it.
+        var token = openToken;
 
         // TinyMCE only syncs editor content into its textarea on a regular
         // form submission; triggerSave() keeps the FormData current.
@@ -298,10 +322,13 @@
                         return {};
                     })
                     .then(function (data) {
-                        return { ok: response.ok, data: data };
+                        return { ok: response.ok, status: response.status, data: data };
                     });
             })
             .then(function (result) {
+                if (token !== openToken) {
+                    return;
+                }
                 if (result.ok && result.data && result.data.success) {
                     var alertDiv = document.createElement('div');
                     alertDiv.className = 'alert alert-success alert-dismissible py-2 px-3';
@@ -316,12 +343,34 @@
                     body.insertBefore(alertDiv, body.firstChild);
                     if (form.dataset.successAction === 'reload') {
                         setTimeout(function () {
+                            // The modal may have been closed or reopened in
+                            // the meantime; reloading would then discard the
+                            // wrong page's unsaved input.
+                            if (token !== openToken) {
+                                return;
+                            }
                             window.location.reload();
                         }, 800);
                         return;
                     }
                 } else {
-                    renderErrors((result.data && result.data.errors) || {});
+                    var fieldErrors = (result.data && result.data.errors) || {};
+                    if (Object.keys(fieldErrors).length) {
+                        renderErrors(fieldErrors);
+                    } else {
+                        // Non-JSON failure body (e.g. an HTML CSRF 403 page
+                        // parses to {}): show a generic failure instead of
+                        // silently re-enabling Save with nothing displayed.
+                        var failDiv = document.createElement('div');
+                        failDiv.className = 'alert alert-danger py-2 px-3 ' + ERROR_CLASS;
+                        failDiv.setAttribute('role', 'alert');
+                        failDiv.textContent =
+                            'Saving failed' +
+                            (result.status ? ' (HTTP ' + result.status + ')' : '') +
+                            '. The server returned an unexpected response. ' +
+                            'Please reload the page and try again.';
+                        body.insertBefore(failDiv, body.firstChild);
+                    }
                 }
                 if (submitBtn) {
                     submitBtn.disabled = false;
@@ -329,6 +378,9 @@
                 }
             })
             .catch(function (err) {
+                if (token !== openToken) {
+                    return;
+                }
                 console.error('Question editor: save failed', err);
                 var alertDiv = document.createElement('div');
                 alertDiv.className = 'alert alert-danger py-2 px-3 ' + ERROR_CLASS;
@@ -399,7 +451,10 @@
         });
 
         // Tear down editors and restore the loading shell for the next open.
+        // Bump the open token so any in-flight fragment fetch (and its
+        // deferred script callbacks) is ignored.
         modal.addEventListener('hidden.bs.modal', function () {
+            openToken++;
             destroyEditorsIn(content);
             content.innerHTML = originalContentHTML;
         });

@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from knowledgetest.models import Question, QuestionCategory, QuestionQnumSequence
+from knowledgetest.models import Question, QuestionCategory, QuestionIdSequence
 from members.models import Member
 
 
@@ -55,13 +55,14 @@ class Command(BaseCommand):
                     # question rows, so this import and the UI allocator
                     # always take locks in the same order (sequence ->
                     # question).  Taking the sequence lock only at the
-                    # end (via sync_to) could deadlock against a
-                    # concurrent question creation: the allocator holds
-                    # the sequence lock while inserting a question row
-                    # this import waits to upsert, while the import
-                    # waits for the sequence lock the allocator holds.
-                    seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
-                    QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
+                    # end (via the conditional update below) could
+                    # deadlock against a concurrent question creation:
+                    # the allocator holds the sequence lock while
+                    # inserting a question row this import waits to
+                    # upsert, while the import waits for the sequence
+                    # lock the allocator holds.
+                    QuestionIdSequence.objects.get_or_create(id=1)
+                    QuestionIdSequence.objects.select_for_update().get(id=1)
 
                     max_imported_qnum = 0
                     for row in rows:
@@ -145,8 +146,11 @@ class Command(BaseCommand):
                         # the persistent high-water mark to cover them
                         # (a number is never burned by a rolled-back
                         # import because this runs in the same
-                        # transaction).
-                        QuestionQnumSequence.sync_to(max_imported_qnum)
+                        # transaction).  The __lt guard keeps the mark
+                        # monotonic, matching Question.save()'s contract.
+                        QuestionIdSequence.objects.filter(
+                            id=1, last_allocated_qnum__lt=max_imported_qnum
+                        ).update(last_allocated_qnum=max_imported_qnum)
         finally:
             conn.close()
             self.stdout.write(self.style.SUCCESS("Legacy import complete."))

@@ -21,7 +21,9 @@ This fragment replaces the whole .modal-content of the shell in
 includes/question_edit_modal.html, so it provides its own header/body/footer.
 {% endcomment %}
 <div class="modal-header">
-  <h5 class="modal-title">
+  {# Same id the shell header uses: the shell's aria-labelledby points at it, #}
+  {# and this fragment replaces the whole .modal-content. #}
+  <h5 class="modal-title" id="questionEditorModalLabel">
     {% if mode == "edit" %}✏️ Edit Question Q{{ question.qnum }}{% else %}➕ New Question{% endif %}
     {% if mode == "edit" and question.is_retired %}<span class="badge bg-warning text-dark align-middle">Retired</span>{% endif %}
   </h5>
@@ -29,10 +31,13 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
 </div>
 {# novalidate: the modal submits via AJAX and renders server-side #}
 {# QuestionForm errors inline; native bubbles would block that flow. #}
+{# Flex-column chain so .modal-body can scroll inside .modal-dialog-scrollable: #}
+{# the form must shrink (min-height:0) and the body must own the overflow. #}
 <form method="post" action="{{ form_action_url }}" enctype="multipart/form-data"
-      id="questionEditorForm" data-question-form data-success-action="reload" novalidate>
+      id="questionEditorForm" data-question-form data-success-action="reload" novalidate
+      style="display:flex; flex-direction:column; flex:1 1 auto; min-height:0; overflow:hidden;">
   {% csrf_token %}
-  <div class="modal-body">
+  <div class="modal-body" style="flex:1 1 auto; min-height:0; overflow-y:auto;">
     <div class="alert alert-info py-2 px-3 small" role="note">
       Edits affect <strong>future</strong> tests only. Completed attempts keep
       their original snapshot — nothing about past results changes.
@@ -73,6 +78,9 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
           data-question-retire-form
           onsubmit="return confirm('{% if question.is_retired %}Reactivate question Q{{ question.qnum }}? It will be available for new tests again.{% else %}Retire question Q{{ question.qnum }}? It will be excluded from new tests. Existing results are unaffected.{% endif %}');">
       {% csrf_token %}
+      {# Explicit target state, not a toggle: a stale modal cannot flip the #}
+      {# question back the wrong way (the view applies it idempotently). #}
+      <input type="hidden" name="target_state" value="{% if question.is_retired %}active{% else %}retired{% endif %}">
       {% if question.is_retired %}
         <button type="submit" class="btn btn-outline-success">♻️ Reactivate question</button>
       {% else %}

@@ -74,51 +74,63 @@ class Question(models.Model):
             ),
         ]
 
+    def save(self, *args, **kwargs):
+        """Keep the qnum allocator counter in step on every save path.
+
+        The question-bank create view allocates qnums through
+        ``QuestionIdSequence`` itself; this override covers paths that
+        bypass the view (e.g. Django admin) so the counter never lags
+        behind the highest qnum in use.  That is what guarantees a deleted
+        question's qnum is never re-allocated, even if it was the highest
+        one.
+
+        The counter is advanced on *every* save, not only inserts: editing
+        the primary key in Django admin makes Django try an UPDATE that
+        affects no rows and fall back to an INSERT under the new pk while
+        ``_state.adding`` stays False, so an insert-gated sync would miss
+        it and could later re-issue that qnum.  The ``__lt`` guard below
+        keeps the counter monotonic, so this is a no-op for updates whose
+        qnum is already recorded.
+        """
+        QuestionIdSequence.objects.get_or_create(id=1)
+        # Single conditional UPDATE: the ``__lt`` guard keeps the counter
+        # monotonic even if two concurrent saves commit out of order,
+        # unlike a read-modify-write in Python.
+        QuestionIdSequence.objects.filter(
+            id=1, last_allocated_qnum__lt=self.qnum
+        ).update(last_allocated_qnum=self.qnum)
+        super().save(*args, **kwargs)
+
     def __str__(self):
         text = self.question_text
         return f"Q{self.qnum}: {text[:50]}..."
 
 
-class QuestionQnumSequence(models.Model):
-    """Persistent high-water mark for ``Question.qnum`` allocation.
+class QuestionIdSequence(models.Model):
+    """Singleton, persistent, monotonic allocator for ``Question.qnum``.
 
-    ``Question.qnum`` is a primary key, so the naive "max + 1" allocation
-    would happily reuse the number of the highest question after it was
-    deleted (deletion is possible outside the UI — e.g. legacy imports or
-    management commands).  A historical attempt snapshot referencing the
-    deleted number would then silently point at an unrelated question.
-    The sequence row records the highest qnum ever allocated so a new
-    question always gets a number no deleted question ever had.
+    ``MAX(qnum) + 1`` would reuse identifiers whenever the highest-numbered
+    question is deleted (e.g. via Django admin), which could silently rebind
+    historical answers to an unrelated new question.  This row is locked with
+    ``select_for_update()`` during allocation and its counter never decreases,
+    so allocated qnums are never reused even if questions are deleted.  It is
+    seeded from the existing ``MAX(qnum)`` in migration 0014 and kept in step
+    by ``Question.save()`` on every save path (including admin primary-key
+    changes); the allocator also compares it against the live ``MAX(qnum)``
+    at allocation time so pre-existing questions cannot collide with it.
     """
 
-    # Singleton: always accessed/created as pk=1 (see views allocation).
-    last_allocated = models.IntegerField(
-        default=0, help_text="Highest Question.qnum ever allocated."
+    id = models.PositiveIntegerField(primary_key=True, default=1)
+    last_allocated_qnum = models.PositiveIntegerField(
+        default=0, help_text="Highest qnum ever allocated; never decreases."
     )
 
     class Meta:
-        verbose_name = "question qnum sequence"
+        verbose_name = "question ID sequence"
+        verbose_name_plural = "question ID sequence"
 
     def __str__(self):
-        return f"Question qnum sequence (last allocated: {self.last_allocated})"
-
-    @classmethod
-    def sync_to(cls, qnum):
-        """Advance the high-water mark so it is at least ``qnum``.
-
-        Non-UI insert paths that assign qnums directly (legacy imports,
-        management commands, fixtures) must call this after inserting so
-        the UI allocator never hands out a number a question already
-        used.  The advance is a single conditional UPDATE whose WHERE
-        clause re-checks the stored value under the row lock, so the
-        mark only ever moves forward even when callers race: a Python
-        read-modify-write could let a stale reader overwrite a higher
-        value and move the mark backwards.
-        """
-        seq, _created = cls.objects.get_or_create(pk=1)
-        cls.objects.filter(pk=seq.pk, last_allocated__lt=qnum).update(
-            last_allocated=qnum
-        )
+        return f"question qnum sequence (last allocated: {self.last_allocated_qnum})"
 
 
 # Templates or ad-hoc tests
@@ -252,42 +264,6 @@ class WrittenTestAttempt(models.Model):
                 name="uniq_in_progress_attempt_per_template_student",
             ),
         ]
-
-    def save(self, *args, **kwargs):
-        super().save(*args, **kwargs)
-        if self.question_snapshot is not None:
-            # Snapshots keep qnums alive after the question row itself
-            # is deleted, so fold the snapshot's highest qnum into the
-            # persistent high-water mark on every attempt write.  This
-            # runs in the same transaction as the attempt row, so a
-            # rolled-back attempt burns no number, and it makes the
-            # sequence the single source of truth for snapshot-retained
-            # qnums — question allocation never has to rescan the
-            # retained snapshot history.
-            QuestionQnumSequence.sync_to(
-                self.max_qnum_in_snapshot(self.question_snapshot)
-            )
-
-    @staticmethod
-    def max_qnum_in_snapshot(snapshot):
-        """Largest qnum referenced by one retained question snapshot.
-
-        Malformed or legacy entries are skipped; returns 0 when the
-        snapshot references no qnum.
-        """
-        max_qnum = 0
-        if not isinstance(snapshot, dict):
-            return max_qnum
-        for entry in snapshot.get("questions") or []:
-            if not isinstance(entry, dict):
-                continue
-            try:
-                qnum = int(entry["qnum"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if qnum > max_qnum:
-                max_qnum = qnum
-        return max_qnum
 
     @property
     def is_in_progress(self):

@@ -114,11 +114,11 @@ erDiagram
 - **Fields:**
   - `qnum` (IntegerField, **primary key**) — allocated insert-only; never
     reused after deletion so historical references stay stable. Allocation
-    is tracked by the `QuestionQnumSequence` high-water mark (singleton
-    row, `select_for_update`-locked by the allocator; non-UI insert paths
-    advance it via `QuestionQnumSequence.sync_to` — the legacy import,
-    attempt snapshot writes via `WrittenTestAttempt.save`, and
-    `QuestionAdmin.save_model`, which keeps staff-typed qnums in the mark).
+    is tracked by the `QuestionIdSequence` high-water mark (singleton row
+    `id=1`, `select_for_update`-locked by the allocator). `Question.save()`
+    advances it on **every** save via a conditional UPDATE guarded by
+    `last_allocated_qnum__lt` (monotonic), covering non-UI paths such as
+    admin primary-key edits and the legacy import.
   - `category` (FK to `QuestionCategory.code`), `question_text`,
     `option_a`..`option_d`, `explanation` (all TinyMCE `HTMLField`),
     `correct_answer` (single letter A–D).
@@ -137,6 +137,21 @@ erDiagram
   retire question bank questions"), granted to the canonical **Instructor
   Admins** role via migrations 0012/0013. Test-preset permissions are
   untouched and stay a separate explicit delegation.
+
+## QuestionIdSequence
+- **Purpose:** Singleton, persistent, monotonic high-water mark for
+  `Question.qnum` (row `id=1`). `MAX(qnum) + 1` alone would reuse
+  identifiers whenever the highest-numbered question is deleted; this row
+  makes allocated qnums permanent.
+- **Fields:** `id` (PositiveIntegerField, **primary key**, default 1),
+  `last_allocated_qnum` (PositiveIntegerField — highest qnum ever
+  allocated; never decreases).
+- **Maintenance:** seeded from the existing `MAX(qnum)` in migration 0014;
+  advanced by `Question.save()` on every save path via a conditional UPDATE
+  with a `last_allocated_qnum__lt` guard (monotonic, no read-modify-write
+  race); the question-bank allocator additionally locks the row with
+  `select_for_update()` and takes `max(last_allocated_qnum, MAX(qnum)) + 1`
+  so pre-existing questions cannot collide with a lagging counter.
 
 ## WrittenTestTemplate
 - **Purpose:** Defines a written test (an ordered set of bank questions).
@@ -169,10 +184,10 @@ erDiagram
   `passed`, `time_taken` (nullable DurationField), `status`
   (choices `in_progress`/`completed`, default `in_progress`),
   `question_snapshot` (JSONField, null — immutable copy of the test's
-  questions captured **at start time**). Every save carrying a snapshot
-  folds its highest qnum into the `QuestionQnumSequence` high-water mark,
-  so snapshot-retained qnums are never reused even after the question row
-  is deleted.
+  questions captured **at start time**). Snapshot-retained qnums are never
+  reused even after the question row is deleted: `Question.save()` already
+  folded each qnum into the `QuestionIdSequence` high-water mark when the
+  question was saved.
 - **Constraints:** partial unique constraint
   `uniq_in_progress_attempt_per_template_student`
   (`UniqueConstraint(fields=["template", "student"], condition=Q(status="in_progress"))`)

@@ -61,14 +61,12 @@ retirement-aware generation.
   invalid data returns 400 with JSON errors; the correct option must be
   populated; member HTML is sanitized.
 - **QnumAllocationTests**: retry after IntegrityError allocates a distinct
-  qnum (insert-only semantics under concurrency); high-water mark survives
-  deletion; snapshot-retained qnums are never reused; the seed migration
-  backfills the counter from questions and snapshots; the legacy import
+  qnum (insert-only semantics under concurrency); the `Question.save()`
+  path advances the counter but never regresses it; admin primary-key
+  changes still advance the counter; deleting the highest question does not
+  free its qnum; snapshot-retained qnums are never reused; the legacy import
   advances the sequence and locks it before touching question rows
-  (lock-order parity with the allocator); `sync_to` never moves the mark
-  backwards; snapshot writes fold their highest qnum into the sequence;
-  `QuestionAdmin.save_model` advances the mark so a staff-assigned qnum is
-  never reallocated.
+  (lock-order parity with the allocator).
 - **QuestionEditViewTests**: GET fragment carries the revision token; fresh
   token save succeeds and stamps audit fields; concurrent saves — exactly one
   wins the stale-edit check (atomic).
@@ -95,7 +93,7 @@ per-attempt snapshot comparison.
   detected; None vs empty-string compare equal; missing question flagged;
   malformed entries (non-dict items, missing or non-integer `qnum`) and
   null/non-dict snapshots are tolerated (`_snapshot_question_entries`
-  guards mirror `max_qnum_in_snapshot`).
+  skips them instead of raising).
 - **ResultPageChangeMarkerTests**: changed question gets a per-question
   marker and the top banner **for managers only**; snapshot content and
   score unaffected by a bank edit; students see no edit action or modal;

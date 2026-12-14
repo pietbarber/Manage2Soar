@@ -124,3 +124,41 @@ class TestCreateWrittenTestView(TestCase):
             reverse("knowledgetest:quiz-start", args=[template.pk]) in msg
             for msg in messages
         )
+
+    def test_post_without_weights_or_must_include_is_rejected(self):
+        """A zero-question selection must re-render the form, not create a test.
+
+        A retired-only must_include list can make the selector end up with an
+        empty pool, and all-zero weights make the weight draw select nothing;
+        either way the view must reject the submission instead of saving an
+        empty written test.
+        """
+        category = QuestionCategory.objects.create(code="GF", description="Ground")
+        Question.objects.create(
+            qnum=9101,
+            category=category,
+            question_text="Only question?",
+            option_a="A",
+            option_b="B",
+            option_c="C",
+            option_d="D",
+            correct_answer="A",
+            is_retired=True,
+        )
+        templates_before = WrittenTestTemplate.objects.count()
+
+        self.client.force_login(self.instructor)
+        response = self.client.post(
+            self.url,
+            {
+                "student": self.student.pk,
+                "pass_percentage": "80",
+                "description": "Empty test?",
+                "must_include": "9101",
+                "weight_GF": "0",
+            },
+        )
+
+        assert response.status_code == 200  # re-rendered form, not a redirect
+        assert WrittenTestTemplate.objects.count() == templates_before
+        assert b"No questions selected" in response.content

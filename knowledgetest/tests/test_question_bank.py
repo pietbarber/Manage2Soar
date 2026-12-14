@@ -25,7 +25,7 @@ from knowledgetest.forms import TestBuilderForm as BuilderForm
 from knowledgetest.models import (
     Question,
     QuestionCategory,
-    QuestionQnumSequence,
+    QuestionIdSequence,
     WrittenTestAttempt,
     WrittenTestTemplate,
 )
@@ -252,7 +252,7 @@ class QuestionBankViewAccessTests(TestCase):
         assert edited.json()["success"] is True
 
         retire_url = reverse("knowledgetest:question-retire", args=[5001])
-        retired = self.client.post(retire_url)
+        retired = self.client.post(retire_url, {"target_state": "retired"})
         assert retired.status_code == 302
         self.question.refresh_from_db()
         assert self.question.is_retired is True
@@ -366,6 +366,46 @@ class QuestionCreateViewTests(TestCase):
         )
         assert response.status_code == 400
 
+    def test_create_accepts_question_with_two_options(self):
+        # Only option_a is required: unused slots b/c/d are optional
+        # (regression: the model's blank=False made the generated form
+        # require all four options).
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(self.category, option_b="", option_c="", option_d=""),
+        )
+        assert response.status_code == 200
+        assert response.json()["success"] is True
+        question = Question.objects.get(qnum=response.json()["qnum"])
+        assert question.option_a == "Alpha"
+        assert question.option_b == ""
+
+    def test_create_rejects_nbsp_only_correct_option(self):
+        # Regression: strip_tags leaves "&nbsp;" as literal truthy text, so a
+        # non-breaking-space-only option (typical of pasted Word/TinyMCE
+        # content) passed validation — but the quiz renderer filters such
+        # options out, making the question unanswerable.
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(
+                self.category, correct_answer="B", option_b="<p>&nbsp;</p>"
+            ),
+        )
+        assert response.status_code == 400
+        assert "correct_answer" in response.json()["errors"]
+        assert not Question.objects.filter(option_b__contains="&nbsp;").exists()
+
+    def test_create_rejects_nbsp_only_question_text(self):
+        self.client.force_login(self.manager)
+        response = self.client.post(
+            CREATE_URL,
+            _valid_question_data(self.category, question_text="<p>&nbsp;</p>"),
+        )
+        assert response.status_code == 400
+        assert "question_text" in response.json()["errors"]
+
     def test_create_sanitizes_member_html(self):
         self.client.force_login(self.manager)
         response = self.client.post(
@@ -401,13 +441,94 @@ class QnumAllocationTests(TestCase):
             membership_status="Full Member",
         )
 
+    def test_qnum_not_reused_after_deletion(self):
+        # Deleting the highest-numbered question must not free its qnum for
+        # reuse: a persistent monotonic counter allocates the next number.
+        # (Regression: MAX(qnum)+1 reused the deleted qnum, which could rebind
+        # historical answers to the unrelated new question.)
+        #
+        # The questions are allocated through the real path (which bumps the
+        # counter) rather than created directly, so the deleted qnum is
+        # recorded in the counter the way production questions are.
+        from knowledgetest.views import QuestionCreateView
+
+        def _allocate():
+            form = QuestionForm(data=_valid_question_data(self.category))
+            assert form.is_valid(), form.errors
+            return QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+
+        first = _allocate()
+        second = _allocate()
+        assert second.qnum == first.qnum + 1
+
+        Question.objects.filter(qnum=second.qnum).delete()
+
+        third = _allocate()
+        assert third.qnum == second.qnum + 1
+        assert not Question.objects.filter(qnum=second.qnum).exists()
+
+    def test_orm_insert_path_keeps_counter_in_step(self):
+        # A question created through the ORM save path (e.g. Django admin)
+        # must also record its qnum in the counter, so deleting it does not
+        # free the identifier for re-allocation.
+        from knowledgetest.views import QuestionCreateView
+
+        _make_question(7001, self.category)
+        Question.objects.filter(qnum=7001).delete()
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        question = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        assert question.qnum == 7002
+
+    def test_save_path_advances_but_never_regresses_counter(self):
+        # Question.save() syncs the counter with a conditional UPDATE
+        # (``last_allocated_qnum__lt`` guard), so saving a lower qnum after a
+        # higher one cannot move the counter backwards.
+        _make_question(7010, self.category)
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7010
+
+        _make_question(7005, self.category)
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7010
+
+    def test_primary_key_change_still_advances_counter(self):
+        # Editing an existing question's qnum in Django admin makes Django
+        # try an UPDATE that affects no rows and fall back to an INSERT
+        # under the new pk while ``_state.adding`` stays False.  The counter
+        # sync must not be gated on inserts, or the new qnum would go
+        # unrecorded and be re-allocated after the renamed question is
+        # deleted (rebinding snapshot-only answer references to it).
+        from knowledgetest.views import QuestionCreateView
+
+        _make_question(7020, self.category)
+        question = Question.objects.get(qnum=7020)
+        question.qnum = 7021  # simulate the admin pk change
+        question.save()
+
+        assert Question.objects.filter(qnum=7021).exists()
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7021
+
+        # Deleting the renamed question must not free 7021 for reuse.
+        Question.objects.filter(qnum=7021).delete()
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        allocated = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        assert allocated.qnum == 7022
+        assert not Question.objects.filter(qnum=7021).exists()
+
     def test_retry_after_integrity_error_allocates_distinct_qnum(self):
         # Simulate a concurrent creator that took qnum 12 between our first
         # aggregate read and our insert: the first allocation returns a stale
         # max (11), colliding with the concurrently-inserted qnum 12; the
         # retry must re-read and take 13.
+        #
+        # Question.save() now keeps the counter in step on every insert, so
+        # a stale aggregate read only matters when the counter itself lags
+        # the live max (e.g. rows inserted bypassing save()).  Rewind the
+        # counter to recreate that situation.
         for qnum in range(11, 13):
             _make_question(qnum, self.category)
+        QuestionIdSequence.objects.filter(id=1).update(last_allocated_qnum=10)
 
         from knowledgetest.views import QuestionCreateView
 
@@ -491,7 +612,8 @@ class QnumAllocationTests(TestCase):
         # Review scenario: a question inserted outside the allocator
         # (direct row, e.g. fixture/legacy), referenced by a retained
         # attempt snapshot, then deleted before the first UI creation.
-        # Max("qnum") no longer sees it — only the snapshot does.
+        # Question.save() folds its qnum into QuestionIdSequence on
+        # insert, so deleting the row does not free the number.
         deleted_qnum = 650
         question = _make_question(deleted_qnum, self.category)
         self._snapshot_attempt_for([question])
@@ -502,36 +624,6 @@ class QnumAllocationTests(TestCase):
 
         assert created.qnum > deleted_qnum
         assert Question.objects.filter(qnum=created.qnum).exists()
-
-    def test_seed_migration_backfills_counter_from_data(self):
-        # Migration 0015 runs once per deployment; verify it seeds the
-        # counter from surviving questions AND snapshot-retained qnums
-        # (the 0014 row is created with last_allocated=0).
-        import importlib
-
-        from django.apps import apps as global_apps
-
-        migration = importlib.import_module(
-            "knowledgetest.migrations.0015_seed_qnum_sequence"
-        )
-
-        survivor = _make_question(800, self.category)
-        deleted = _make_question(801, self.category)
-        attempt = self._snapshot_attempt_for([survivor, deleted])
-        deleted.delete()
-        # Snapshot still references 801 although no Question row does.
-        assert [q["qnum"] for q in attempt.question_snapshot["questions"]] == [
-            800,
-            801,
-        ]
-        QuestionQnumSequence.objects.update_or_create(
-            pk=1, defaults={"last_allocated": 0}
-        )
-
-        migration.seed_qnum_sequence(global_apps, None)
-
-        seq = QuestionQnumSequence.objects.get(pk=1)
-        assert seq.last_allocated == 801
 
     def test_legacy_import_advances_sequence_and_blocks_reuse(self):
         # The legacy import is the supported non-UI insert path: it must
@@ -565,45 +657,11 @@ class QnumAllocationTests(TestCase):
             call_command("import_legacy_tests")
 
         assert Question.objects.filter(qnum=900).exists()
-        assert QuestionQnumSequence.objects.get(pk=1).last_allocated >= 900
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum >= 900
 
         Question.objects.filter(qnum=900).delete()
         created = self._allocate()
         assert created.qnum > 900
-
-    def test_sync_to_never_moves_high_water_mark_backwards(self):
-        # sync_to must be a conditional advance: a lower value can never
-        # move the mark backwards (a plain Python read-modify-write
-        # could, when a stale caller overwrites a higher value).
-        QuestionQnumSequence.sync_to(10)
-        QuestionQnumSequence.sync_to(5)
-        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 10
-        QuestionQnumSequence.sync_to(12)
-        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 12
-
-    def test_snapshot_write_folds_high_water_into_sequence(self):
-        # Incremental maintenance: writing an attempt snapshot folds its
-        # highest qnum into the persistent sequence at write time, so
-        # allocation never needs to rescan retained snapshot history.
-        # Malformed/legacy snapshot entries are skipped.
-        template = WrittenTestTemplate.objects.create(name="Fold-at-start")
-        student = Member.objects.create_user(
-            username="qal-fold-student",
-            password="testpass123",
-            membership_status="Full Member",
-        )
-        WrittenTestAttempt.objects.create(
-            template=template,
-            student=student,
-            question_snapshot={
-                "questions": [{"qnum": 950}, "garbage", {"qnum": "bad"}, {}],
-            },
-        )
-        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 950
-
-        # The number stays burned even though no Question row holds it.
-        created = self._allocate()
-        assert created.qnum > 950
 
     def test_legacy_import_locks_sequence_before_touching_questions(self):
         # Deadlock avoidance: the import and the UI allocator must take
@@ -630,7 +688,7 @@ class QnumAllocationTests(TestCase):
         ]
 
         events = []
-        real_lock = QuestionQnumSequence.objects.select_for_update
+        real_lock = QuestionIdSequence.objects.select_for_update
         real_question_get_or_create = Question.objects.get_or_create
 
         def spy_lock(*args, **kwargs):
@@ -644,7 +702,7 @@ class QnumAllocationTests(TestCase):
         with mock.patch(
             "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
         ) as fake_connect, mock.patch.object(
-            QuestionQnumSequence.objects, "select_for_update", side_effect=spy_lock
+            QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
         ), mock.patch.object(
             Question.objects, "get_or_create", side_effect=spy_question_get_or_create
         ):
@@ -656,29 +714,6 @@ class QnumAllocationTests(TestCase):
 
         assert "seq_lock" in events
         assert events.index("seq_lock") < events.index("question_upsert")
-
-    def test_admin_question_save_advances_high_water_mark(self):
-        # qnum is editable in Django admin, making admin a non-UI insert
-        # path: a staff-assigned qnum must be folded into the sequence so
-        # the UI allocator never reuses a number that question had.
-        from django.contrib.admin.sites import AdminSite
-
-        from knowledgetest.admin import QuestionAdmin
-
-        staff = Member.objects.create_user(
-            username="qal-staff",
-            password="testpass123",
-            membership_status="Full Member",
-        )
-        question = _make_question(5000, self.category)
-        request = mock.Mock(user=staff)
-
-        QuestionAdmin(Question, AdminSite()).save_model(
-            request, question, form=None, change=False
-        )
-
-        assert Question.objects.filter(qnum=5000).exists()
-        assert QuestionQnumSequence.objects.get(pk=1).last_allocated >= 5000
 
 
 @pytest.mark.django_db
@@ -806,11 +841,13 @@ class QuestionRetireToggleTests(TestCase):
     def _retire_url(self):
         return reverse("knowledgetest:question-retire", args=[8001])
 
-    def test_post_toggles_retirement_and_back(self):
+    def test_post_sets_explicit_target_state(self):
         self.client.force_login(self.manager)
 
         response = self.client.post(
-            self._retire_url(), headers={"x-requested-with": "XMLHttpRequest"}
+            self._retire_url(),
+            {"target_state": "retired"},
+            headers={"x-requested-with": "XMLHttpRequest"},
         )
         assert response.status_code == 200
         assert response.json()["is_retired"] is True
@@ -819,15 +856,46 @@ class QuestionRetireToggleTests(TestCase):
         assert self.question.updated_by == self.manager
 
         response = self.client.post(
-            self._retire_url(), headers={"x-requested-with": "XMLHttpRequest"}
+            self._retire_url(),
+            {"target_state": "active"},
+            headers={"x-requested-with": "XMLHttpRequest"},
         )
         assert response.json()["is_retired"] is False
         self.question.refresh_from_db()
         assert self.question.is_retired is False
 
+    def test_repeat_target_state_is_idempotent(self):
+        # Applying the same target twice is a no-op, not an inversion: a
+        # stale page (or a double-clicked button) cannot flip the state.
+        self.client.force_login(self.manager)
+        for _ in range(2):
+            response = self.client.post(
+                self._retire_url(),
+                {"target_state": "retired"},
+                headers={"x-requested-with": "XMLHttpRequest"},
+            )
+            assert response.status_code == 200
+            assert response.json()["is_retired"] is True
+        self.question.refresh_from_db()
+        assert self.question.is_retired is True
+
+    def test_missing_or_invalid_target_state_is_rejected(self):
+        self.client.force_login(self.manager)
+        for payload in ({}, {"target_state": "toggle"}, {"target_state": ""}):
+            response = self.client.post(
+                self._retire_url(),
+                payload,
+                headers={"x-requested-with": "XMLHttpRequest"},
+            )
+            assert response.status_code == 400
+        self.question.refresh_from_db()
+        assert self.question.is_retired is False
+
     def test_plain_post_redirects_to_bank_with_message(self):
         self.client.force_login(self.manager)
-        response = self.client.post(self._retire_url(), follow=True)
+        response = self.client.post(
+            self._retire_url(), {"target_state": "retired"}, follow=True
+        )
         assert response.status_code == 200
         assert response.redirect_chain[0][0] == BANK_URL
 
@@ -889,31 +957,31 @@ class QuestionBankListFilterTests(TestCase):
         assert {q.qnum for q in response.context["questions"]} == {9002}
         assert response.context["highlight_qnum"] is None
 
-    def test_unicode_digit_search_falls_back_to_text_search(self):
-        """Regression: "²".isdigit() is True but int("²") raises ValueError.
-
-        The search must not 500; it degrades to a text-only search.
-        """
-        self.client.force_login(self.manager)
-        response = self.client.get(BANK_URL, {"q": "²", "status": "all"})
-        assert response.status_code == 200
-        assert response.context["highlight_qnum"] is None
-
-    def test_oversized_digit_search_falls_back_to_text_search(self):
-        """Regression: digit strings beyond int_max_str_digits raise on int()."""
-        self.client.force_login(self.manager)
-        response = self.client.get(BANK_URL, {"q": "9" * 5000, "status": "all"})
-        assert response.status_code == 200
-        assert response.context["highlight_qnum"] is None
-
-    def test_category_labels_render_description(self):
-        """Regression: the model has no `name` field; the table column and
-        filter dropdown must render the category description, not blank."""
+    def test_category_labels_show_code_and_description(self):
+        # QuestionCategory has no `name` field; the table and filter must
+        # render code + description instead of a silently-blank attribute.
         self.client.force_login(self.manager)
         response = self.client.get(BANK_URL)
-        content = response.content.decode()
-        assert "Cat A" in content
-        assert "Cat B" in content
+        self.assertContains(response, "LFA (Cat A)")
+        self.assertContains(response, "LFB (Cat B)")
+
+    def test_unparseable_digit_search_does_not_crash(self):
+        # "²".isdigit() is True but int("²") raises ValueError; likewise
+        # digit strings beyond Python's int conversion limit.  The view
+        # must fall back to a text search instead of raising a 500.
+        self.client.force_login(self.manager)
+        for q in ("²", "9" * 5000):
+            response = self.client.get(BANK_URL, {"q": q})
+            assert response.status_code == 200
+            assert response.context["highlight_qnum"] is None
+
+    def test_retired_question_deep_link_with_status_all(self):
+        # Notification deep links carry status=all so a retired question's
+        # row is visible and highlighted (issue #1193).
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "9003", "status": "all"})
+        assert {q.qnum for q in response.context["questions"]} == {9003}
+        assert response.context["highlight_qnum"] == 9003
 
 
 @pytest.mark.django_db
@@ -941,6 +1009,14 @@ class TestBuilderFormRetirementTests(TestCase):
     def test_preset_above_available_is_clamped(self):
         form = BuilderForm(data={}, preset={"TBR": 5})
         assert form.fields["weight_TBR"].initial == 3
+
+    def test_malformed_preset_weight_is_coerced_to_zero(self):
+        # category_weights is unvalidated admin-editable JSON; a non-integer
+        # value must not raise TypeError in the clamping min() (or render a
+        # 500 on the create-test page).
+        for bad in (None, "3", True):
+            form = BuilderForm(data={}, preset={"TBR": bad})
+            assert form.fields["weight_TBR"].initial == 0
 
     def test_weight_above_available_fails_validation(self):
         member = Member.objects.create_user(
@@ -1010,6 +1086,16 @@ class RetirementAwareGenerationTests(TestCase):
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9201}
 
+    def test_must_include_overlong_digit_run_does_not_crash(self):
+        # Digit runs past Python's int() conversion limit (and any run
+        # longer than 10 digits, since qnum is int32) must be dropped
+        # instead of raising ValueError -> 500.
+        response = self._post_create(must_include="9" * 5000, weight_RAG="2")
+        assert response.status_code == 302
+        tmpl = WrittenTestTemplate.objects.latest("pk")
+        qnums = set(tmpl.questions.values_list("qnum", flat=True))
+        assert qnums == {9201, 9202}
+
     def test_must_include_only_retired_hits_zero_question_guard(self):
         response = self._post_create(must_include="9203")
         assert response.status_code == 200
@@ -1066,3 +1152,11 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301}
+
+    def test_must_include_overlong_digit_run_does_not_crash(self):
+        # Mirrors the knowledgetest view: over-long digit runs are dropped
+        # instead of raising ValueError -> 500.
+        response = self._post_create(must_include="9" * 5000, weight_ICW="2")
+        tmpl = WrittenTestTemplate.objects.latest("pk")
+        qnums = set(tmpl.questions.values_list("qnum", flat=True))
+        assert qnums == {9301, 9302}
