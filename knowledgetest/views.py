@@ -721,6 +721,9 @@ class WrittenTestSubmitView(View):
 
     def _notify_completion(self, request, tmpl, attempt, asn):
         """Notify the assigning instructor and the test creator (best-effort)."""
+        if Notification is None:
+            # Notifications app not installed; nothing to notify.
+            return
         try:
             student_name = getattr(request.user, "full_display_name", str(request.user))
             score_pct = (
@@ -1400,6 +1403,11 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
                 # a freshly allocated number.
                 last_error = exc
                 continue
+        # The loop body either returns or records an IntegrityError on every
+        # pass, so last_error is always set here; the fallback only guards a
+        # hypothetical zero-retry configuration.
+        if last_error is None:  # pragma: no cover
+            last_error = IntegrityError("qnum allocation exhausted retries")
         raise last_error
 
 
