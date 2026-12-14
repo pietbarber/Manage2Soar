@@ -17,7 +17,13 @@ from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 
 from billing.exceptions import ClubAccountingDisabledError
-from billing.models import Account, JournalEntry, JournalLine, LedgerEntry
+from billing.models import (
+    Account,
+    BillingPeriod,
+    JournalEntry,
+    JournalLine,
+    LedgerEntry,
+)
 from billing.periods import lock_period_for_date
 from billing.permissions import require_audit_text, require_manual_transaction_access
 from billing.services import _club_today, _money, member_label
@@ -103,7 +109,7 @@ def get_role_account(role):
         ) from exc
 
 
-def _validate_date(entry_date, *, source, reverses=None):
+def _validate_date(entry_date, *, source, reverses=None, allow_automatic_cutoff=False):
     if entry_date > _club_today():
         raise ValidationError("Future dates are not allowed.")
     start = books_start_date()
@@ -123,7 +129,12 @@ def _validate_date(entry_date, *, source, reverses=None):
                 "Entries must be dated on or after the books' start date "
                 f"({start:%Y-%m-%d})."
             )
-    if lock_period_for_date(entry_date):
+    if lock_period_for_date(entry_date) and not (
+        allow_automatic_cutoff
+        and not BillingPeriod.objects.filter(
+            year=entry_date.year, month=entry_date.month, is_closed=True
+        ).exists()
+    ):
         raise ValidationError(
             f"The {entry_date:%B %Y} billing period is closed. Reopen it to post "
             "entries dated in that month."
@@ -230,6 +241,7 @@ def post_journal_entry(
     member_entry=None,
     reverses=None,
     allow_receivables=False,
+    allow_automatic_cutoff=False,
 ):
     """Post one balanced, immutable journal entry and return it."""
     _require_club_accounting()
@@ -260,7 +272,12 @@ def post_journal_entry(
     # Anything posted before the opening entry would lock Finances Setup out.
     if source != JournalEntry.Source.OPENING and not active_opening_entry():
         raise ValidationError(BOOKS_NOT_STARTED)
-    _validate_date(date, source=source, reverses=reverses)
+    _validate_date(
+        date,
+        source=source,
+        reverses=reverses,
+        allow_automatic_cutoff=allow_automatic_cutoff,
+    )
     if source == JournalEntry.Source.OPENING and active_opening_entry():
         raise ValidationError("The books already have an opening entry.")
 
@@ -462,7 +479,9 @@ def member_entry_lines(entry, account=None):
 
 
 @transaction.atomic
-def post_member_entry(entry, *, actor, account=None, reference=""):
+def post_member_entry(
+    entry, *, actor, account=None, reference="", allow_automatic_cutoff=False
+):
     """Post the club-books side of a member-ledger entry.
 
     Does nothing until Finances Setup. An entry dated before the books' start date
@@ -496,6 +515,7 @@ def post_member_entry(entry, *, actor, account=None, reference=""):
                 date=max(date, original.date),
                 reason=note or "Reversed on the member's ledger.",
                 member_entry=entry,
+                allow_automatic_cutoff=allow_automatic_cutoff,
             )
         lines = [
             Line(
@@ -524,6 +544,7 @@ def post_member_entry(entry, *, actor, account=None, reference=""):
         source_key=f"member-entry:{entry.pk}",
         member_entry=entry,
         allow_receivables=True,
+        allow_automatic_cutoff=allow_automatic_cutoff,
     )
 
 
@@ -635,7 +656,15 @@ def reverse_journal_entry(*, entry, actor, date, reason):
     return _post_reversal(original, actor=actor, date=date, reason=reason)
 
 
-def _post_reversal(original, *, actor, date, reason, member_entry=None):
+def _post_reversal(
+    original,
+    *,
+    actor,
+    date,
+    reason,
+    member_entry=None,
+    allow_automatic_cutoff=False,
+):
     if hasattr(original, "reversal"):
         raise ValidationError("This journal entry has already been reversed.")
     if date < original.date:
@@ -663,6 +692,7 @@ def _post_reversal(original, *, actor, date, reason, member_entry=None):
         source_key=f"journal-reversal:{original.pk}",
         member_entry=member_entry,
         allow_receivables=True,
+        allow_automatic_cutoff=allow_automatic_cutoff,
     )
 
 

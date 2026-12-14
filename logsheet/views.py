@@ -1273,7 +1273,11 @@ def flight_split_request_list(request):
 @active_member_required
 def flight_split_request_detail(request, token):
     from billing.ledger_services import lock_books
-    from billing.periods import is_period_closed, lock_period_for_date
+    from billing.periods import (
+        can_member_resolve_split_request,
+        is_period_closed,
+        lock_period_for_date,
+    )
 
     split_request = get_object_or_404(
         FlightSplitRequest.objects.select_related(
@@ -1288,6 +1292,7 @@ def flight_split_request_detail(request, token):
         return HttpResponseForbidden("You cannot view this split request.")
 
     period_closed = is_period_closed(split_request.flight.logsheet.log_date)
+    can_member_resolve = can_member_resolve_split_request(split_request)
     is_treasurer = has_logsheet_finance_access(request.user)
     treasurer_can_act = is_treasurer and (
         split_request.status
@@ -1300,6 +1305,7 @@ def flight_split_request_detail(request, token):
             {
                 "split_request": split_request,
                 "period_closed": period_closed,
+                "can_member_resolve": can_member_resolve,
                 "is_treasurer": is_treasurer,
                 "treasurer_can_act": treasurer_can_act,
             },
@@ -1332,11 +1338,6 @@ def flight_split_request_detail(request, token):
             "logsheet:flight_split_request_detail", token=split_request.token
         )
     treasurer_reason = request.POST.get("treasurer_reason", "").strip()
-    if period_closed and not treasurer_override:
-        messages.error(request, "This billing period is closed. Contact a treasurer.")
-        return redirect(
-            "logsheet:flight_split_request_detail", token=split_request.token
-        )
     if treasurer_override and not treasurer_reason:
         messages.error(request, "A treasurer override reason is required.")
         return redirect(
@@ -1364,7 +1365,8 @@ def flight_split_request_detail(request, token):
             return redirect(
                 "logsheet:flight_split_request_detail", token=split_request.token
             )
-        if period_closed and not treasurer_override:
+        can_member_resolve = can_member_resolve_split_request(split_request)
+        if period_closed and not treasurer_override and not can_member_resolve:
             messages.error(
                 request, "This billing period is closed. Contact a treasurer."
             )

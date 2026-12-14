@@ -293,6 +293,42 @@ def test_member_can_accept_a_split_once_books_are_live(
     assert verify_books() == []
 
 
+def test_split_correction_rejects_persistently_closed_period_with_live_books(
+    treasurer, member, other_member, live
+):
+    logsheet = Logsheet.objects.create(
+        log_date=TODAY(),
+        airfield=Airfield.objects.create(identifier="KMB3", name="Closed Split Field"),
+        created_by=treasurer,
+    )
+    flight = Flight.objects.create(logsheet=logsheet, pilot=member, flight_type="solo")
+    post_flight_charges(
+        flight=flight,
+        actor=treasurer,
+        allocations=[flight_allocation(flight, member, 1, "40.00")],
+    )
+    BillingPeriod.objects.update_or_create(
+        year=TODAY().year,
+        month=TODAY().month,
+        defaults={"is_closed": True},
+    )
+
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        correct_flight_charges(
+            flight=flight,
+            actor=other_member,
+            allocations=[
+                flight_allocation(flight, member, 2, "20.00"),
+                flight_allocation(flight, other_member, 2, "20.00"),
+            ],
+            effective_date=TODAY(),
+            reason="Approved split request #1",
+        )
+
+    assert LedgerEntry.objects.filter(flight=flight).count() == 1
+    assert JournalEntry.objects.filter(member_entry__flight=flight).count() == 1
+
+
 def test_reversal_mirrors_the_posted_entry(treasurer, member, live):
     entry = payment(member, treasurer, "100", book_account=account("110"))
     reversal = reverse_manual_entry(

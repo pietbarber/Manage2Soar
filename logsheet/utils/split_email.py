@@ -127,13 +127,23 @@ def _send_split_request_email(split_request):
 
 def _send_split_request_resolution_email(split_request):
     recipient = split_request.requester
-    if not recipient.email:
+    status = split_request.get_status_display()
+    treasurer_approval = (
+        split_request.status == FlightSplitRequest.Status.ACCEPTED
+        and split_request.resolution_reason.startswith("Treasurer override by ")
+    )
+    recipients = [recipient]
+    if treasurer_approval:
+        recipients.append(split_request.requested_member)
+    recipient_list = list(
+        dict.fromkeys(member.email for member in recipients if member.email)
+    )
+    if not recipient_list:
         raise RuntimeError("Split request requester has no email address.")
     config = SiteConfiguration.objects.first()
     site_url = get_canonical_url(config)
     request_url = f"{site_url.rstrip('/')}{reverse('logsheet:flight_split_request_detail', args=[split_request.token])}"
     flight_url = f"{site_url.rstrip('/')}{reverse('logsheet:flight_view', args=[split_request.flight_id])}"
-    status = split_request.get_status_display()
     context = _split_request_email_context(
         split_request,
         config=config,
@@ -141,7 +151,11 @@ def _send_split_request_resolution_email(split_request):
         request_url=request_url,
         flight_url=flight_url,
         title=f"Flight split request {status.lower()}",
-        intro=f"Your flight split request was {status.lower()}.",
+        intro=(
+            "A treasurer approved this flight split request and updated the flight charges."
+            if treasurer_approval
+            else f"Your flight split request was {status.lower()}."
+        ),
         action_label="View split request",
         resolution_reason=split_request.resolution_reason,
     )
@@ -151,7 +165,7 @@ def _send_split_request_resolution_email(split_request):
             "logsheet/emails/flight_split_resolution.txt", context
         ),
         from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[recipient.email],
+        recipient_list=recipient_list,
         fail_silently=False,
         connection=get_connection(timeout=SMTP_TIMEOUT_SECONDS),
         html_message=render_to_string(

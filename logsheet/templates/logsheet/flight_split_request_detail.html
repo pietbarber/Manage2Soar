@@ -10,7 +10,7 @@
   <p><strong>Status:</strong> {{ split_request.get_status_display }}</p>
   {% if split_request.reason %}<p><strong>Reason:</strong> {{ split_request.reason }}</p>{% endif %}
   {% if split_request.resolution_reason %}<p><strong>Decision note:</strong> {{ split_request.resolution_reason }}</p>{% endif %}
-  {% if not is_treasurer and not period_closed and split_request.status == "pending" and user == split_request.requested_member %}
+  {% if not is_treasurer and can_member_resolve and user == split_request.requested_member %}
     <form method="post">
       {% csrf_token %}
       <button class="btn btn-success" name="decision" value="accept">Accept split</button>

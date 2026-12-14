@@ -29,6 +29,22 @@ def unresolved_split_requests_for_period(year, month, now=None):
     )
 
 
+def can_member_resolve_split_request(split_request, now=None):
+    """Allow an existing request through the automatic cutoff, but not a closed book."""
+    from logsheet.models import FlightSplitRequest
+
+    current_time = now or timezone.now()
+    if (
+        split_request.status != FlightSplitRequest.Status.PENDING
+        or split_request.expires_at <= current_time
+    ):
+        return False
+    log_date = split_request.flight.logsheet.log_date
+    return not BillingPeriod.objects.filter(
+        year=log_date.year, month=log_date.month, is_closed=True
+    ).exists()
+
+
 def close_month(year, month, offset):
     absolute_month = month + offset
     return year + (absolute_month - 1) // 12, (absolute_month - 1) % 12 + 1
@@ -95,9 +111,7 @@ def is_period_closed(period_date, now=None):
     close_at = automatic_close_at(period_date.year, period_date.month)
     if close_at is None or current_time < close_at:
         return False
-    return not unresolved_split_requests_for_period(
-        period_date.year, period_date.month, now=current_time
-    ).exists()
+    return True
 
 
 def lock_period_for_date(period_date):
@@ -107,6 +121,20 @@ def lock_period_for_date(period_date):
         year=period_date.year, month=period_date.month
     )
     return is_period_closed(period_date)
+
+
+def lock_period_for_correction(period_date):
+    """Reject corrections to an explicitly closed period, regardless of books."""
+    period, _ = BillingPeriod.objects.get_or_create(
+        year=period_date.year, month=period_date.month
+    )
+    period = BillingPeriod.objects.select_for_update().get(pk=period.pk)
+    if period.is_closed:
+        raise ValidationError(
+            f"The {period_date:%B %Y} billing period is closed. Reopen it before "
+            "correcting charges."
+        )
+    return period
 
 
 @transaction.atomic

@@ -39,6 +39,7 @@ from billing.services import (
     remit_guest_payment,
     reverse_manual_entry,
 )
+from logsheet.permissions import has_logsheet_finance_access
 from members.models import Member
 from utils.csv import sanitize_csv_cell
 
@@ -147,19 +148,22 @@ def billing_period_list(request):
         totals = _billing_period_totals(period)
         period.debit_total = totals["debit_total"]
         period.credit_total = totals["credit_total"]
-    from logsheet.models import FlightSplitRequest
+    can_review_split_requests = has_logsheet_finance_access(request.user)
+    split_requests = []
+    if can_review_split_requests:
+        from logsheet.models import FlightSplitRequest
 
-    split_requests = (
-        FlightSplitRequest.objects.filter(
-            status__in=(
-                FlightSplitRequest.Status.PENDING,
-                FlightSplitRequest.Status.LOCKED,
-            ),
-            expires_at__gt=timezone.now(),
+        split_requests = (
+            FlightSplitRequest.objects.filter(
+                status__in=(
+                    FlightSplitRequest.Status.PENDING,
+                    FlightSplitRequest.Status.LOCKED,
+                ),
+                expires_at__gt=timezone.now(),
+            )
+            .select_related("flight__logsheet", "requester", "requested_member")
+            .order_by("flight__logsheet__log_date", "created_at")
         )
-        .select_related("flight__logsheet", "requester", "requested_member")
-        .order_by("flight__logsheet__log_date", "created_at")
-    )
     return render(
         request,
         "billing/period_list.html",
@@ -167,6 +171,7 @@ def billing_period_list(request):
             "periods": periods,
             "today": date.today(),
             "split_requests": split_requests,
+            "can_review_split_requests": can_review_split_requests,
         },
     )
 
@@ -198,10 +203,14 @@ def _billing_period_totals(period):
 @treasurer_required
 def billing_period_detail(request, period_id):
     period = get_object_or_404(BillingPeriod, pk=period_id)
-    split_requests = unresolved_split_requests_for_period(period.year, period.month)
-    split_requests = split_requests.select_related(
-        "flight", "requester", "requested_member"
-    ).order_by("created_at")
+    can_review_split_requests = has_logsheet_finance_access(request.user)
+    split_requests = []
+    if can_review_split_requests:
+        split_requests = (
+            unresolved_split_requests_for_period(period.year, period.month)
+            .select_related("flight", "requester", "requested_member")
+            .order_by("created_at")
+        )
     entries = (
         _billing_period_entries(period)
         .select_related("ledger__member", "created_by", "flight", "flight__split_with")
@@ -215,6 +224,7 @@ def billing_period_detail(request, period_id):
             "period": period,
             "entries": entries,
             "split_requests": split_requests,
+            "can_review_split_requests": can_review_split_requests,
             **totals,
             "net_change": totals["debit_total"] - totals["credit_total"],
         },

@@ -19,7 +19,7 @@
     </div>
   </div>
 
-  {% if split_requests %}
+  {% if can_review_split_requests and split_requests %}
   <div class="card border-warning shadow-sm mb-4">
     <div class="card-header bg-warning-subtle"><h2 class="h5 mb-0">Split requests awaiting resolution</h2></div>
     <div class="list-group list-group-flush">
