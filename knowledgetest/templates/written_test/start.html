@@ -39,8 +39,10 @@
     <input type="hidden" name="attempt_pk" value="{{ attempt.pk }}" />
     <input type="hidden" id="answers-input" name="answers" />
 
-    {# Student-visible projection of the attempt snapshot — never includes
-       correct answers or explanations. #}
+    {% comment %}
+    Student-visible projection of the attempt snapshot — never includes
+    correct answers or explanations.
+    {% endcomment %}
     {{ questions|json_script:"questions-data" }}
     {% if answers %}{{ answers|json_script:"answers-data" }}{% endif %}
     <div id="quiz-root"></div>

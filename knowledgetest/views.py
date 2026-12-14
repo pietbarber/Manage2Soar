@@ -20,7 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.utils.html import format_html
-from django.views.generic import DetailView, FormView, ListView, TemplateView, View
+from django.views.generic import DetailView, FormView, ListView, View
 
 from instructors.models import InstructionReport
 from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionForm
@@ -135,12 +135,28 @@ def generate_test_subject_breakdown(attempt):
     """
     Generate a human-readable breakdown of test subjects for a WrittenTestAttempt.
 
+    Built from the attempt's snapshot when present, so the permanent report
+    describes the categories the student actually saw (later edits to the
+    question bank or its categories cannot rewrite history) and counts every
+    question in the test, including unanswered ones.  Falls back to the live
+    question bank for legacy attempts that predate snapshots.
+
     Args:
         attempt: WrittenTestAttempt instance
 
     Returns:
         str: Formatted breakdown like "Soaring Technique (5), Ground Fundamentals (10)"
     """
+    snapshot_questions = (attempt.question_snapshot or {}).get("questions") or []
+    if snapshot_questions:
+        counts = {}
+        for q in snapshot_questions:
+            key = (q.get("category_code"), q.get("category_description"))
+            counts[key] = counts.get(key, 0) + 1
+        return ", ".join(
+            f"{description} ({num})" for (_, description), num in counts.items()
+        )
+
     from django.db.models import Count
 
     breakdown_qs = attempt.answers.values(
@@ -314,10 +330,22 @@ class WrittenTestStartView(View):
             return redirect("knowledgetest:quiz-start", tmpl.pk)
         try:
             with transaction.atomic():
+                snapshot = build_question_snapshot(tmpl)
+                if not snapshot.get("questions"):
+                    # Refuse to start a question-less test: such an attempt
+                    # could never be graded and would trap the student.  A
+                    # template can end up empty when its questions are
+                    # deleted from the bank (CASCADE on the link table).
+                    messages.warning(
+                        request,
+                        "This test has no questions yet. "
+                        "Please contact an instructor.",
+                    )
+                    return redirect("knowledgetest:quiz-start", tmpl.pk)
                 WrittenTestAttempt.objects.create(
                     template=tmpl,
                     student=request.user,
-                    question_snapshot=build_question_snapshot(tmpl),
+                    question_snapshot=snapshot,
                 )
         except IntegrityError:
             # A concurrent start won the partial-unique-constraint race;
@@ -571,20 +599,38 @@ class WrittenTestSubmitView(View):
         if attempt is None:
             return None
         if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
-            # Reject without revealing whether the id exists.
-            raise PermissionDenied(
-                "This submission does not match your in-progress test."
+            # Reject without revealing whether the id exists: respond exactly
+            # as for a nonexistent attempt (friendly restart redirect) and log
+            # the violation server-side, so attempt ids cannot be enumerated
+            # by probing response codes.
+            logger.warning(
+                "Submission rejected for user %s: attempt_pk=%s does not "
+                "belong to them or to template %s.",
+                request.user.pk,
+                attempt_pk,
+                tmpl.pk,
             )
+            return None
         return attempt
 
     def _render_invalid(self, request, tmpl, attempt, form):
         """Re-render the quiz from the attempt's own snapshot, preserving
         any answers the client already entered."""
+        snapshot_qnums = {
+            str(q["qnum"])
+            for q in (attempt.question_snapshot or {}).get("questions", [])
+        }
         entered = {}
         try:
             raw = json.loads(request.POST.get("answers") or "")
             if isinstance(raw, dict):
-                entered = {str(k): str(v) for k, v in raw.items()}
+                # Only echo back keys belonging to this attempt's snapshot:
+                # quiz.js seeds its React state from this payload, so a key
+                # for a question outside the test has no control that could
+                # clear it and would fail validation on every resubmission.
+                entered = {
+                    str(k): str(v) for k, v in raw.items() if str(k) in snapshot_qnums
+                }
         except (json.JSONDecodeError, TypeError, ValueError):
             entered = {}
         return WrittenTestStartView()._render_quiz_mode(
@@ -610,7 +656,21 @@ class WrittenTestSubmitView(View):
 
         with transaction.atomic():
             # Lock the attempt so concurrent submissions cannot double-finalize.
-            attempt = WrittenTestAttempt.objects.select_for_update().get(pk=attempt.pk)
+            # filter().first() (not .get()): the attempt may have been deleted
+            # (e.g. by the student in another tab) between resolving and
+            # locking it — route that into the friendly restart path, not a 500.
+            attempt = (
+                WrittenTestAttempt.objects.select_for_update()
+                .filter(pk=attempt.pk)
+                .first()
+            )
+            if attempt is None:
+                messages.warning(
+                    request,
+                    "Your test session is no longer active. "
+                    "Please start the test again.",
+                )
+                return redirect("knowledgetest:quiz-start", tmpl.pk)
             if attempt.student_id != request.user.id or attempt.template_id != tmpl.pk:
                 raise PermissionDenied(
                     "This submission does not match your in-progress test."
@@ -619,20 +679,32 @@ class WrittenTestSubmitView(View):
                 messages.error(request, "This test has already been submitted.")
                 return redirect("knowledgetest:quiz-result", attempt.pk)
 
-            if not form.is_valid():
-                form.add_error(None, "Invalid answer payload")
-                return self._render_invalid(request, tmpl, attempt, form)
-            answers = form.cleaned_data["answers"]
-
             snapshot = attempt.question_snapshot or {}
             snapshot_questions = {q["qnum"]: q for q in snapshot.get("questions", [])}
             if not snapshot_questions:
+                # The snapshot captured no questions (e.g. every question was
+                # deleted from the bank between start and submit).  Such an
+                # attempt can never be graded, and leaving it in progress
+                # would trap the student in a start/submit loop, so discard
+                # it and let the next page load offer a fresh start.  Checked
+                # before payload validation so recovery works for any POST.
+                logger.warning(
+                    "Attempt %s has an empty question snapshot; deleting it "
+                    "so the student can start the test again.",
+                    attempt.pk,
+                )
+                attempt.delete()
                 messages.warning(
                     request,
                     "This test session has no recorded questions. "
                     "Please start the test again.",
                 )
                 return redirect("knowledgetest:quiz-start", tmpl.pk)
+
+            if not form.is_valid():
+                form.add_error(None, "Invalid answer payload")
+                return self._render_invalid(request, tmpl, attempt, form)
+            answers = form.cleaned_data["answers"]
 
             # Validate against the snapshot: every question must belong to
             # this test and every choice must be a populated option.
