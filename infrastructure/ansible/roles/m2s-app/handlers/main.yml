@@ -6,11 +6,11 @@
     name: gunicorn
     state: restarted
     daemon_reload: true
-  when: not (mail_server_enabled | default(false) | bool)
+  when: not (m2s_stage_mail_environment | bool)
 
 - name: Collect static files
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if mail_server_enabled | default(false) | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if m2s_stage_mail_environment | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"

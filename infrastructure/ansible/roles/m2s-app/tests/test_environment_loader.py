@@ -1,9 +1,11 @@
 """The app and systemd entry points share literal .env parsing."""
 
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 
 import yaml
+from ansible.plugins.filter.core import to_bool
 from jinja2 import Environment
 
 ROLE_DIR = Path(__file__).parents[1]
@@ -85,7 +87,7 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         "Clone or update application repository": "Record pending Gunicorn restart after repository update",
         "Deploy single-host settings module": "Record pending Gunicorn restart after settings update",
         "Install Python requirements": "Record pending Gunicorn restart after requirements update",
-        "Deploy Django environment file": "Record pending Gunicorn restart after environment update",
+        "Compare staged and active Django environments": "Record pending Gunicorn restart after environment update",
         "Deploy Gunicorn configuration": "Record pending Gunicorn restart after Gunicorn config update",
         "Deploy Gunicorn systemd service": "Record pending Gunicorn restart after unit update",
     }
@@ -98,9 +100,7 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         for task in tasks
         if task.get("name") == "Enable and start Gunicorn service"
     )
-    assert (
-        enable_gunicorn["when"] == "not (mail_server_enabled | default(false) | bool)"
-    )
+    assert enable_gunicorn["when"] == "not (m2s_stage_mail_environment | bool)"
 
 
 def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
@@ -119,7 +119,7 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
     handlers = yaml.safe_load((ROLE_DIR / "handlers/main.yml").read_text())
     restart = next(task for task in handlers if task.get("name") == "Restart gunicorn")
     assert restart["ansible.builtin.systemd"]["daemon_reload"] is True
-    assert restart["when"] == "not (mail_server_enabled | default(false) | bool)"
+    assert restart["when"] == "not (m2s_stage_mail_environment | bool)"
 
     playbook = yaml.safe_load(
         (
@@ -204,6 +204,77 @@ def test_staged_environment_pending_file_is_cleaned_up_after_publish():
     # is later disabled, a stale .env.pending on disk still has to be removed.
     assert not any("mail_server_enabled" in clause for clause in clauses)
     assert {"app", "application", "mail", "postfix"} <= set(cleanup["tags"])
+
+
+def test_environment_staging_is_opt_in_for_the_coordinating_playbook():
+    defaults = yaml.safe_load((ROLE_DIR / "defaults/main.yml").read_text())
+    playbooks = ROLE_DIR.parents[1] / "playbooks"
+    single_host = yaml.safe_load((playbooks / "single-host.yml").read_text())[0]
+    test_app = yaml.safe_load((playbooks / "test-m2s-app.yml").read_text())[0]
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    deploy = next(
+        task for task in tasks if task.get("name") == "Deploy Django environment file"
+    )
+    env = Environment()
+    env.filters["bool"] = to_bool
+    destination = env.from_string(deploy["ansible.builtin.template"]["dest"])
+
+    assert "m2s_stage_mail_environment" not in test_app.get("vars", {})
+    assert defaults["m2s_stage_mail_environment"] is False
+    assert (
+        destination.render(
+            m2s_app_home="/opt/m2s",
+            mail_server_enabled=True,
+            m2s_stage_mail_environment=defaults["m2s_stage_mail_environment"],
+        )
+        == "/opt/m2s/app/.env"
+    )
+    assert (
+        destination.render(m2s_app_home="/opt/m2s", m2s_stage_mail_environment=True)
+        == "/opt/m2s/.env.pending"
+    )
+
+    opt_in = env.from_string(single_host["vars"]["m2s_stage_mail_environment"])
+    assert opt_in.render(mail_server_enabled=True) == "True"
+    assert opt_in.render(mail_server_enabled=False) == "False"
+
+
+def test_identical_second_deploy_does_not_request_gunicorn_restart(tmp_path):
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    marker = next(
+        task
+        for task in tasks
+        if task.get("name")
+        == "Record pending Gunicorn restart after environment update"
+    )
+    compare = Environment().compile_expression(marker["when"][-1])
+    pending = tmp_path / ".env.pending"
+    active = tmp_path / ".env"
+
+    def needs_restart():
+        def stat(path):
+            return (
+                {"checksum": sha256(path.read_bytes()).hexdigest()}
+                if path.exists()
+                else {}
+            )
+
+        return compare(
+            django_environment_files={
+                "results": [{"stat": stat(path)} for path in (pending, active)]
+            }
+        )
+
+    candidate = "EMAIL_HOST=127.0.0.1\n"
+    pending.write_text(candidate)
+    assert needs_restart()
+    active.write_text(candidate)
+    pending.unlink()
+
+    pending.write_text(candidate)
+    assert not needs_restart()
+    pending.write_text("EMAIL_HOST=smtp.example.invalid\n")
+    assert needs_restart()
 
 
 def test_loopback_smtp_verification_does_not_force_check_mode():

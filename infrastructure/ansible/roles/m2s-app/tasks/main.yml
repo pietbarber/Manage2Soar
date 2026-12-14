@@ -170,7 +170,7 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
+    - m2s_stage_mail_environment | bool
     # git_result is untagged: a --tags mail/postfix run skips the repository
     # task, so guard against the undefined register (same pattern as the
     # playbook's post_tasks).
@@ -196,7 +196,7 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
+    - m2s_stage_mail_environment | bool
     - settings_module_result.changed
   tags: [mail, postfix]
 
@@ -235,7 +235,7 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
+    - m2s_stage_mail_environment | bool
     # app_requirements_result is untagged: a --tags mail/postfix run skips the
     # requirements task, so guard against the undefined register.
     - app_requirements_result is defined and app_requirements_result.changed
@@ -272,14 +272,30 @@
 - name: Deploy Django environment file
   ansible.builtin.template:
     src: env.j2
-    dest: "{{ m2s_app_home }}/{{ '.env.pending' if mail_server_enabled | default(false) | bool else 'app/.env' }}"
+    dest: "{{ m2s_app_home }}/{{ '.env.pending' if m2s_stage_mail_environment | bool else 'app/.env' }}"
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     mode: "0600"
   diff: false
   notify: Restart gunicorn
   # Keep the running workers on the current environment until Postfix is ready.
-  register: django_environment_result
+  tags: [mail, postfix]
+
+- name: Compare staged and active Django environments
+  ansible.builtin.stat:
+    path: "{{ m2s_app_home }}/{{ item }}"
+    checksum_algorithm: sha256
+    get_attributes: false
+    get_mime: false
+  loop:
+    - .env.pending
+    - app/.env
+  register: django_environment_files
+  become: true
+  become_user: "{{ m2s_app_user }}"
+  when:
+    - m2s_stage_mail_environment | bool
+    - not ansible_check_mode
   tags: [mail, postfix]
 
 - name: Record pending Gunicorn restart after environment update
@@ -290,8 +306,11 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
-    - django_environment_result.changed
+    - m2s_stage_mail_environment | bool
+    - not ansible_check_mode
+    - >-
+      django_environment_files.results[0].stat.checksum !=
+      (django_environment_files.results[1].stat.checksum | default(''))
   tags: [mail, postfix]
 
 - name: Deploy Gunicorn configuration
@@ -312,7 +331,7 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
+    - m2s_stage_mail_environment | bool
     # gunicorn_config_result is untagged: a --tags mail/postfix run skips the
     # gunicorn config task, so guard against the undefined register.
     - gunicorn_config_result is defined and gunicorn_config_result.changed
@@ -346,13 +365,13 @@
     group: root
     mode: "0600"
   when:
-    - mail_server_enabled | default(false) | bool
+    - m2s_stage_mail_environment | bool
     - gunicorn_unit_result.changed
   tags: [mail, postfix]
 
 - name: Run Django migrations
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if mail_server_enabled | default(false) | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if m2s_stage_mail_environment | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
@@ -362,7 +381,7 @@
 
 - name: Collect static files
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if mail_server_enabled | default(false) | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if m2s_stage_mail_environment | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
@@ -385,7 +404,7 @@
     state: started
     enabled: true
     daemon_reload: true
-  when: not (mail_server_enabled | default(false) | bool)
+  when: not (m2s_stage_mail_environment | bool)
 
 - name: Configure Django scheduled jobs
   ansible.builtin.import_tasks: scheduled_jobs.yml

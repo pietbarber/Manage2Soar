@@ -116,6 +116,9 @@ m2s_email_timeout: 20
 m2s_db_conn_max_age: 300
 # Optional PostgreSQL SSL mode override. When unset, libpq uses its default
 # and honors PGSSLMODE from the process environment.
+
+# Only a playbook that verifies and publishes the staged environment opts in.
+m2s_stage_mail_environment: false
 m2s_gunicorn_restart_marker_dir: /var/lib/m2s
 m2s_gunicorn_restart_marker: "{{ m2s_gunicorn_restart_marker_dir }}/gunicorn-restart-pending"
 
