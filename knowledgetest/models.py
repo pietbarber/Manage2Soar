@@ -75,23 +75,30 @@ class Question(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        """Keep the qnum allocator counter in step on every insert path.
+        """Keep the qnum allocator counter in step on every save path.
 
         The question-bank create view allocates qnums through
-        ``QuestionIdSequence`` itself; this override covers creation paths
-        that bypass the view (e.g. Django admin) so the counter never lags
+        ``QuestionIdSequence`` itself; this override covers paths that
+        bypass the view (e.g. Django admin) so the counter never lags
         behind the highest qnum in use.  That is what guarantees a deleted
         question's qnum is never re-allocated, even if it was the highest
-        one.  No-op on updates and when the counter is already current.
+        one.
+
+        The counter is advanced on *every* save, not only inserts: editing
+        the primary key in Django admin makes Django try an UPDATE that
+        affects no rows and fall back to an INSERT under the new pk while
+        ``_state.adding`` stays False, so an insert-gated sync would miss
+        it and could later re-issue that qnum.  The ``__lt`` guard below
+        keeps the counter monotonic, so this is a no-op for updates whose
+        qnum is already recorded.
         """
-        if self._state.adding:
-            QuestionIdSequence.objects.get_or_create(id=1)
-            # Single conditional UPDATE: the ``__lt`` guard keeps the counter
-            # monotonic even if two concurrent inserts commit out of order,
-            # unlike a read-modify-write in Python.
-            QuestionIdSequence.objects.filter(
-                id=1, last_allocated_qnum__lt=self.qnum
-            ).update(last_allocated_qnum=self.qnum)
+        QuestionIdSequence.objects.get_or_create(id=1)
+        # Single conditional UPDATE: the ``__lt`` guard keeps the counter
+        # monotonic even if two concurrent saves commit out of order,
+        # unlike a read-modify-write in Python.
+        QuestionIdSequence.objects.filter(
+            id=1, last_allocated_qnum__lt=self.qnum
+        ).update(last_allocated_qnum=self.qnum)
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -108,9 +115,9 @@ class QuestionIdSequence(models.Model):
     ``select_for_update()`` during allocation and its counter never decreases,
     so allocated qnums are never reused even if questions are deleted.  It is
     seeded from the existing ``MAX(qnum)`` in migration 0014 and kept in step
-    by ``Question.save()`` on every insert path (including admin); the
-    allocator also compares it against the live ``MAX(qnum)`` at allocation
-    time so pre-existing questions cannot collide with it.
+    by ``Question.save()`` on every save path (including admin primary-key
+    changes); the allocator also compares it against the live ``MAX(qnum)``
+    at allocation time so pre-existing questions cannot collide with it.
     """
 
     id = models.PositiveIntegerField(primary_key=True, default=1)

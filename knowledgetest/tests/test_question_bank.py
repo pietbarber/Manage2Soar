@@ -490,6 +490,31 @@ class QnumAllocationTests(TestCase):
         _make_question(7005, self.category)
         assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7010
 
+    def test_primary_key_change_still_advances_counter(self):
+        # Editing an existing question's qnum in Django admin makes Django
+        # try an UPDATE that affects no rows and fall back to an INSERT
+        # under the new pk while ``_state.adding`` stays False.  The counter
+        # sync must not be gated on inserts, or the new qnum would go
+        # unrecorded and be re-allocated after the renamed question is
+        # deleted (rebinding snapshot-only answer references to it).
+        from knowledgetest.views import QuestionCreateView
+
+        _make_question(7020, self.category)
+        question = Question.objects.get(qnum=7020)
+        question.qnum = 7021  # simulate the admin pk change
+        question.save()
+
+        assert Question.objects.filter(qnum=7021).exists()
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum == 7021
+
+        # Deleting the renamed question must not free 7021 for reuse.
+        Question.objects.filter(qnum=7021).delete()
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        allocated = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        assert allocated.qnum == 7022
+        assert not Question.objects.filter(qnum=7021).exists()
+
     def test_retry_after_integrity_error_allocates_distinct_qnum(self):
         # Simulate a concurrent creator that took qnum 12 between our first
         # aggregate read and our insert: the first allocation returns a stale
