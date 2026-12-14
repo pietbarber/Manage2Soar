@@ -3,8 +3,8 @@
   const { useState, useEffect } = React;
   const ReactDOM = window.ReactDOM;
 
-  function Quiz({ questions }) {
-    const [answers, setAnswers] = useState({});
+  function Quiz({ questions, initialAnswers }) {
+    const [answers, setAnswers] = useState(initialAnswers || {});
     const handleChange = (qnum, choice) => {
       setAnswers(prev => ({ ...prev, [qnum]: choice }));
     };
@@ -59,7 +59,11 @@
             React.createElement(
               'div',
               { className: 'list-group' },
-              ['A','B','C','D'].map(opt =>
+              // Render a radio only for choices populated in the snapshot;
+              // submit validation rejects selections whose option is empty,
+              // so offering them here would create a dead-end (truthiness
+              // matches the server-side check in views.py).
+              ['A','B','C','D'].filter(opt => q[`option_${opt.toLowerCase()}`]).map(opt =>
                 React.createElement(
                   'label',
                   {
@@ -97,14 +101,28 @@
       return;
     }
 
-    // 2) Find the container
+    // 2) Optional previously-entered answers (invalid-submit re-render)
+    let initialAnswers = {};
+    const answersScript = document.getElementById('answers-data');
+    if (answersScript) {
+      try {
+        const raw = JSON.parse(answersScript.textContent);
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          initialAnswers = raw;
+        }
+      } catch (e) {
+        console.error('Could not parse answers JSON:', answersScript.textContent, e);
+      }
+    }
+
+    // 3) Find the container
     const rootEl = document.getElementById('quiz-root');
     if (!rootEl) return;
 
-    // 3) Use React 18 createRoot API
+    // 4) Use React 18 createRoot API
     const root = ReactDOM.createRoot(rootEl);
     root.render(
-      React.createElement(Quiz, { questions })
+      React.createElement(Quiz, { questions, initialAnswers })
     );
   });
 
