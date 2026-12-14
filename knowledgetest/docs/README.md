@@ -49,7 +49,7 @@ explicit attempt lifecycle:
   per-attempt warnings mark questions whose bank content changed since the
   attempt.
 
-See the [Question Management User Guide](../docs/knowledge-test-question-management-guide.md)
+See the [Question Management User Guide](../../docs/knowledge-test-question-management-guide.md)
 for the instructor workflow.
 
 ---
@@ -71,7 +71,7 @@ for the instructor workflow.
 - Check [views.md](views.md) for all view classes and functions, including dynamic preset loading, the attempt lifecycle, and the question-bank views
 - Use [management.md](management.md) for import and admin scripts
 - Read [tests.md](tests.md) for comprehensive test coverage documentation
-- Read the [Question Management User Guide](../docs/knowledge-test-question-management-guide.md) for the instructor-facing workflow
+- Read the [Question Management User Guide](../../docs/knowledge-test-question-management-guide.md) for the instructor-facing workflow
 
 ---
 
@@ -81,4 +81,4 @@ for the instructor workflow.
 - [Views](views.md)
 - [Management Commands](management.md)
 - [Tests](tests.md)
-- [Question Management User Guide](../docs/knowledge-test-question-management-guide.md)
+- [Question Management User Guide](../../docs/knowledge-test-question-management-guide.md)

@@ -33,12 +33,13 @@
       The questions below are the version this student saw and was graded on;
       they will never change.
       {% if can_manage_bank %}
-        The question bank has since been modified for:
+        The question bank has since changed for:
         {% for qnum, fields in snapshot_changes.items %}
-          <strong>Q{{ qnum }}</strong>{% if not forloop.last %}, {% endif %}
+          <strong>Q{{ qnum }}</strong>{% if "missing" in fields %} (deleted from the bank){% endif %}{% if not forloop.last %}, {% endif %}
         {% endfor %}
-        — edit those questions if needed. Edits affect future tests only;
-        this report, its answers, score, and pass/fail never change.
+        — edit the surviving questions if needed; deleted questions can no
+        longer be edited. Edits affect future tests only; this report, its
+        answers, score, and pass/fail never change.
       {% else %}
         Affected question{% if snapshot_changes|length > 1 %}s{% else %}{% endif %}:
         {% for qnum, fields in snapshot_changes.items %}

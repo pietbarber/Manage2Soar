@@ -121,8 +121,9 @@ erDiagram
     `upload_written_test_media`, which produces unique filenames so
     replacing an attachment cannot invalidate retained snapshots).
   - `last_updated` (DateTimeField, nullable) and `updated_by` (FK to Member,
-    SET_NULL) — stamped by both `QuestionAdmin.save_model` and
-    `QuestionForm`.
+    SET_NULL) — stamped by `QuestionAdmin.save_model` and by the
+    question-bank views (`QuestionCreateView` / `QuestionEditView` /
+    `QuestionRetireToggleView`).
   - `is_retired` (BooleanField, default False) — issue #1193. Retired
     questions are excluded from new test generation and hidden from the
     default question-bank view, but are **never deleted** so existing

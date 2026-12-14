@@ -288,6 +288,24 @@ class ResultPageChangeMarkerTests(ContextualEditTestCase):
         content = resp.content.decode()
         assert content.count("data-question-editor-url") == 1
 
+    def test_manager_banner_marks_deleted_questions_as_uneditable(self):
+        # q102 stays unanswered so the question can be deleted (answers are
+        # PROTECT-referenced), mirroring test_missing_question_flagged.
+        attempt = self.complete_attempt({"101": "A"})
+        Question.objects.filter(qnum=102).delete()
+        Question.objects.filter(qnum=101).update(question_text="Q1 — revised?")
+
+        resp = self.view_as("ctx-instructor", attempt)
+        self.assertEqual(resp.status_code, 200)
+        content = resp.content.decode()
+        assert "data-snapshot-changed-banner" in content
+        # The deleted qnum is listed but flagged as deleted, and the banner
+        # no longer tells managers to edit a question that has no edit action.
+        assert "Q102</strong> (deleted from the bank)" in content
+        assert "Q101</strong>," in content
+        assert "(deleted from the bank)" not in content.split("Q101</strong>")[0]
+        assert "deleted questions can no" in content
+
     def test_unchanged_attempt_has_no_banner(self):
         attempt = self.complete_attempt({"101": "A", "102": "B"})
         resp = self.view_as("ctx-instructor", attempt)

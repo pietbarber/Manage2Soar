@@ -38,7 +38,8 @@ You can also bookmark it: `/question-bank/`
 The bank lists questions 25 per page with:
 
 - **Search**: type a question number (e.g. `3001`) or words from the question
-  text, then click **Filter**. Matching text is highlighted.
+  text, then click **Filter**. A question-number search also highlights the
+  matching row — this is how notification deep links (`?q=<qnum>`) work.
 - **Category filter**: narrow to one question category.
 - **Status filter**:
   - **Active** (default) — only questions available for new tests
@@ -65,7 +66,7 @@ a notification whose link opens the bank **with that question highlighted**
 - **Category**: required
 - **Question text**: required (bold text, images, etc. are allowed)
 - **Options A–D**: at least the one you mark correct must be filled in
-- **Correct answer**: A, B, or D
+- **Correct answer**: A, B, C, or D
 - **Explanation**: shown to students after submission (optional but encouraged)
 - **Attachment**: optional image/file (e.g. a diagram)
 
@@ -224,8 +225,9 @@ since the attempt.
 ### For Instructors Building Tests
 - Retired questions are excluded automatically; you don't need to avoid them
   by hand
-- If a must-include question number is retired, the test builder tells you
-  instead of silently generating a short test
+- Retired or unknown must-include question numbers are dropped; if nothing
+  usable remains and no category weights are set, the builder shows a
+  "No questions selected" error rather than creating an empty test
 
 ### For Everyone
 - When a student flags a badly-worded question, fix it from their report —

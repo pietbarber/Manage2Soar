@@ -30,8 +30,8 @@ This document describes all forms in `knowledgetest/forms.py`.
   concurrency) before writing.
 - **Excluded:** `qnum` (allocated insert-only at insert time, never reused),
   `is_retired`, `last_updated`, `updated_by` (managed by the views/admin).
-- **Widgets:** TinyMCE on the HTML fields, matching `QuestionAdmin`'s
-  configuration (`formfield_overrides`).
+- **Widgets:** TinyMCE on the HTML fields, supplied by the
+  `tinymce.models.HTMLField` default widget (matching `QuestionAdmin`).
 - **Key Methods:**
   - `clean(self)`: Sanitizes all member-supplied HTML fields with the
     club-wide `sanitize_member_html` bleach allowlist **before** validation

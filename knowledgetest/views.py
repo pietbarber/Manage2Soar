@@ -1364,6 +1364,13 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
           question row was deleted — e.g. an imported question deleted
           before its first UI creation — but which historical reports
           still reference).
+
+        Cost note: ``max_snapshot_qnum()`` scans and JSON-parses every
+        retained attempt snapshot, so question creation slows linearly
+        with the total attempt count.  The scan is a deliberate
+        correctness backstop; folding the snapshot high-water mark into
+        the sequence row at attempt finalisation would remove it, at
+        the price of touching the finalisation path.
         """
         seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
         seq = QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)

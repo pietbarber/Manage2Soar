@@ -68,7 +68,8 @@ retirement-aware generation.
 - **QuestionRetireToggleTests**: POST toggles retirement and back; plain POST
   redirects with message; GET not allowed.
 - **QuestionBankListFilterTests**: default view hides retired; status and
-  category filters; numeric and text search with row highlighting.
+  category filters; numeric search highlights the matching row, text search
+  does not (`highlight_qnum` is None for word queries).
 - **TestBuilderFormRetirementTests**: available counts/choices exclude
   retired; preset above availability is clamped; weight above availability
   fails validation.

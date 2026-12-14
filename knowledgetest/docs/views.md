@@ -84,7 +84,8 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
   requiring active membership — explicitly **not** `is_staff` and **not**
   CFI role-preview). Applied on every GET and mutation.
 - **QuestionBankListView (ListView)**: `/question-bank/`, paginate 25;
-  search on qnum + question text (with highlighting); filters: category and
+  search on qnum + question text (qnum searches highlight the matching
+  row); filters: category and
   status (default **active** — retired questions only appear under
   `?status=retired` or `?status=all`); columns include last editor + update
   time. Supports a `?q=<qnum>` anchor used by question-update notifications.
