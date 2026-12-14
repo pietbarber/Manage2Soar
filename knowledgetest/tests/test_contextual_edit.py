@@ -13,6 +13,9 @@ Covers:
   answers, score, or pass/fail
 * per-attempt comparison: two attempts of the same student+template where
   only the older one differs → only the older report is flagged
+* qnum high-water mark: deletion of the highest-numbered question followed
+  by a new creation never reuses the number, so a historical report keeps
+  marking the original as missing instead of pointing at the replacement
 * legacy attempts (NULL snapshot) still render, with the legacy banner and
   no comparison banner
 """
@@ -290,6 +293,73 @@ class ResultPageChangeMarkerTests(ContextualEditTestCase):
         resp = self.view_as("ctx-instructor", attempt)
         self.assertEqual(resp.context["snapshot_changes"], {})
         assert "data-snapshot-changed-banner" not in resp.content.decode()
+
+
+# ---------------------------------------------------------------------------
+# qnum high-water mark: deletion followed by creation must not reuse numbers.
+# ---------------------------------------------------------------------------
+
+
+class DeletedQnumReuseHistoricalReportTests(ContextualEditTestCase):
+    """Historical-report regression for qnum reuse (PR review comment).
+
+    If the highest-numbered question of a retained attempt is unanswered it
+    can be deleted (answers are PROTECT-referenced, unanswered ones are
+    not).  A naive ``max(qnum) + 1`` allocation would then hand its number
+    to a new, unrelated question, and the historical report would offer to
+    edit that replacement instead of marking the original as missing.
+    """
+
+    def _create_via_endpoint(self, text):
+        self.client.login(username="ctx-instructor", password="pass")
+        resp = self.client.post(
+            reverse("knowledgetest:question-create"),
+            {
+                "category": str(self.cat.pk),
+                "question_text": text,
+                "option_a": "A",
+                "option_b": "B",
+                "option_c": "C",
+                "option_d": "D",
+                "correct_answer": "A",
+                "explanation": "Because.",
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.content[:500])
+        return resp.json()["qnum"]
+
+    def test_delete_then_create_keeps_report_marking_original_missing(self):
+        # A question created through the bank UI joins the template.
+        original_qnum = self._create_via_endpoint("Original high-water question?")
+        original = Question.objects.get(qnum=original_qnum)
+        self.tmpl.questions.add(original, through_defaults={"order": 3})
+
+        # The student completes the attempt leaving it UNANSWERED, so the
+        # question is deletable while the attempt is retained.
+        attempt = self.complete_attempt({"101": "A", "102": "B"})
+        Question.objects.filter(qnum=original_qnum).delete()
+        self.assertFalse(Question.objects.filter(qnum=original_qnum).exists())
+
+        # A later creation must NOT reuse the deleted qnum.
+        new_qnum = self._create_via_endpoint("Unrelated replacement question?")
+        self.assertGreater(new_qnum, original_qnum)
+
+        # The historical report still marks the ORIGINAL qnum as missing
+        # with no edit action — it does not silently resolve to the new,
+        # unrelated question that happens to sit at a different qnum.
+        resp = self.view_as("ctx-instructor", attempt)
+        self.assertEqual(resp.status_code, 200)
+        rows = {row["question"]["qnum"]: row for row in resp.context["result_rows"]}
+        assert rows[original_qnum]["changed_fields"] == ["missing"]
+        assert rows[original_qnum]["edit_url"] is None
+        # The untouched questions keep their edit actions.
+        assert rows[101]["edit_url"] == reverse(
+            "knowledgetest:question-edit", args=[101]
+        )
+        content = resp.content.decode()
+        assert "Unrelated replacement question?" not in content
+        # Only the two surviving questions offer edit actions.
+        assert content.count("data-question-editor-url") == 2
 
 
 # ---------------------------------------------------------------------------

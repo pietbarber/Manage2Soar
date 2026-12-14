@@ -26,6 +26,7 @@ from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionFor
 from knowledgetest.models import (
     Question,
     QuestionCategory,
+    QuestionQnumSequence,
     TestPreset,
     WrittenTestAnswer,
     WrittenTestAssignment,
@@ -1284,9 +1285,11 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
 class QuestionCreateView(QuestionBankAccessMixin, View):
     """Create a question-bank question (GET = editor fragment, POST = save).
 
-    ``qnum`` is allocated insert-only: aggregate-max inside a transaction
-    with a bounded retry on ``IntegrityError``, so concurrent creators never
-    collide and numbers are never reused (even after deletion).
+    ``qnum`` is allocated insert-only: a persistent high-water mark
+    (``QuestionQnumSequence``) inside a transaction with a bounded retry on
+    ``IntegrityError``, so concurrent creators never collide and numbers
+    are never reused — not even after the highest-numbered question is
+    deleted (see ``QuestionQnumSequence``).
     """
 
     template_name = "written_test/includes/question_edit_form.html"
@@ -1342,22 +1345,40 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
             }
         )
 
-    @staticmethod
-    def _save_with_allocated_qnum(form, user):
+    @classmethod
+    def _allocate_qnum(cls):
+        """Return the next free qnum and advance the high-water mark.
+
+        The sequence row is locked (``select_for_update``; a no-op on
+        SQLite, effective on PostgreSQL) so concurrent creators serialise.
+        The max over existing rows is still consulted so qnums created
+        before the sequence existed (legacy imports, fixtures) are never
+        overtaken.
+        """
+        seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
+        seq = QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
+        max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
+        qnum = max(seq.last_allocated, max_qnum) + 1
+        seq.last_allocated = qnum
+        seq.save(update_fields=["last_allocated"])
+        return qnum
+
+    @classmethod
+    def _save_with_allocated_qnum(cls, form, user):
         """Insert a new question with a freshly allocated qnum.
 
         Each attempt runs in its own transaction so a failed insert rolls
-        back cleanly before the next allocation.  ``Storage.save`` resets
-        uploaded files to position zero, so re-saving media across retries
-        is safe.
+        back cleanly before the next allocation (the sequence advance is
+        part of the same transaction, so a rolled-back attempt does not
+        burn a number).  ``Storage.save`` resets uploaded files to
+        position zero, so re-saving media across retries is safe.
         """
         last_error = None
         for _attempt in range(QNUM_ALLOCATION_RETRIES):
             try:
                 with transaction.atomic():
-                    max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
                     question = form.save(commit=False)
-                    question.qnum = max_qnum + 1
+                    question.qnum = cls._allocate_qnum()
                     question.updated_by = user
                     question.last_updated = timezone.now()
                     # force_insert: Django >= 5.2 save() tries UPDATE first

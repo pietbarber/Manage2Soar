@@ -357,6 +357,26 @@
         originalContentHTML = content.innerHTML;
         bound = true;
 
+        // Let TinyMCE dialogs work inside the Bootstrap modal.
+        // Bootstrap's FocusTrap listens for focusin on `document` and pulls
+        // focus back to the modal whenever the target falls outside it —
+        // including TinyMCE's Link/Image/Media/Code dialogs, which mount
+        // under `.tox-tinymce-aux` appended to document.body.  Stopping
+        // propagation here (our listener is registered at page load, before
+        // the trap's listener registers when the modal opens) is the
+        // documented TinyMCE/Bootstrap integration:
+        // https://www.tiny.cloud/docs/tinymce/latest/bootstrap-zip/
+        document.addEventListener('focusin', function (event) {
+            if (
+                event.target.closest &&
+                event.target.closest(
+                    '.tox-tinymce, .tox-tinymce-aux, .moxman-window, .tam-assetmanager-root'
+                ) !== null
+            ) {
+                event.stopImmediatePropagation();
+            }
+        });
+
         // Openers: any element with data-question-editor-url.
         document.addEventListener('click', function (event) {
             var trigger = event.target.closest('[data-question-editor-url]');

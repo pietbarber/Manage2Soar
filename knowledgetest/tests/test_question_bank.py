@@ -431,6 +431,28 @@ class QnumAllocationTests(TestCase):
         assert Question.objects.filter(qnum=13).exists()
         assert Question.objects.filter(qnum=12).count() == 1
 
+    def test_deleting_highest_question_does_not_free_its_qnum(self):
+        # The high-water mark must survive deletion: if the highest
+        # allocated question is deleted, the next creation must NOT reuse
+        # its number (historical snapshots reference qnums).
+        from knowledgetest.views import QuestionCreateView
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+
+        first = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        first_qnum = first.qnum
+        Question.objects.filter(qnum=first_qnum).delete()
+        # Fresh form: BaseModelForm.save(commit=False) returns the same
+        # cached instance on subsequent calls.
+        second_form = QuestionForm(data=_valid_question_data(self.category))
+        assert second_form.is_valid(), second_form.errors
+        second = QuestionCreateView._save_with_allocated_qnum(second_form, self.manager)
+
+        assert second.qnum > first_qnum
+        assert not Question.objects.filter(qnum=first_qnum).exists()
+        assert Question.objects.filter(qnum=second.qnum).exists()
+
 
 @pytest.mark.django_db
 class QuestionEditViewTests(TestCase):

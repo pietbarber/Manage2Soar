@@ -12,6 +12,8 @@ Covers the acceptance flow from the plan:
   unchanged, plus the changed-since-attempt banner and per-question marker
 * negative: a student sees no edit action and gets 403 on the direct
   question-bank endpoints
+* TinyMCE dialogs (mounted outside the modal under `.tox-tinymce-aux`)
+  keep focus and accept real keyboard typing inside the Bootstrap modal
 """
 
 from django.urls import reverse
@@ -348,3 +350,45 @@ class TestQuestionBankE2E(DjangoPlaywrightTestCase):
         assert edit_resp.status == 403
         bank_resp = self.context.request.get(f"{self.live_server_url}{BANK_URL_PATH}")
         assert bank_resp.status == 403
+
+    # -- 6. TinyMCE dialogs inside the Bootstrap modal ----------------------
+
+    def test_link_dialog_input_keeps_focus_and_accepts_typing(self):
+        self.login(username="bankinstructor")
+        self.open_bank()
+        self.page.click(f'a[data-question-editor-url="{CREATE_URL_PATH}"]')
+        self.wait_modal_open()
+        self.wait_editor("question_text")
+
+        # Open the Link dialog through the editor API — the same command the
+        # toolbar button fires (TinyMCE 7 renamed it from mceInsertLink to
+        # mceLink; the legacy name resolves to a core command stub that no
+        # longer opens a dialog).  TinyMCE mounts dialogs under
+        # ``.tox-tinymce-aux`` appended to document.body, OUTSIDE the
+        # Bootstrap modal, so Bootstrap's focus trap must not fight them
+        # (see the focusin exception in question-editor-modal.js).
+        self.page.evaluate(
+            """() => {
+                const el = document.querySelector(
+                    'form[data-question-form] [name="question_text"]');
+                const editor = window.tinymce.get(el.id);
+                editor.focus();
+                editor.execCommand('mceLink');
+            }"""
+        )
+        url_input = self.page.locator(".tox-dialog input.tox-textfield").first
+        url_input.wait_for(state="visible", timeout=10000)
+
+        # Real keyboard input: without the focusin exception, Bootstrap's
+        # trap drags focus back to the modal on the first keystroke and the
+        # dialog input never receives any of it.
+        url_input.click()
+        self.page.keyboard.type("https://example.com")
+        assert url_input.input_value() == "https://example.com"
+        # Focus is still inside the dialog, not pulled back to the modal.
+        assert self.page.evaluate(
+            """() => {
+                const dialog = document.querySelector(".tox-dialog");
+                return !!(dialog && dialog.contains(document.activeElement));
+            }"""
+        )

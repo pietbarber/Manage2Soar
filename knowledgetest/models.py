@@ -79,6 +79,30 @@ class Question(models.Model):
         return f"Q{self.qnum}: {text[:50]}..."
 
 
+class QuestionQnumSequence(models.Model):
+    """Persistent high-water mark for ``Question.qnum`` allocation.
+
+    ``Question.qnum`` is a primary key, so the naive "max + 1" allocation
+    would happily reuse the number of the highest question after it was
+    deleted (deletion is possible outside the UI — e.g. legacy imports or
+    management commands).  A historical attempt snapshot referencing the
+    deleted number would then silently point at an unrelated question.
+    The sequence row records the highest qnum ever allocated so a new
+    question always gets a number no deleted question ever had.
+    """
+
+    # Singleton: always accessed/created as pk=1 (see views allocation).
+    last_allocated = models.IntegerField(
+        default=0, help_text="Highest Question.qnum ever allocated."
+    )
+
+    class Meta:
+        verbose_name = "question qnum sequence"
+
+    def __str__(self):
+        return f"Question qnum sequence (last allocated: {self.last_allocated})"
+
+
 # Templates or ad-hoc tests
 
 
