@@ -178,6 +178,9 @@
       become: true
       become_user: "{{ m2s_app_user }}"
       changed_when: false
+      # Do NOT add check_mode: false here: in check mode the environment
+      # template task never stages .env.pending, so the loader would exit
+      # non-zero on the missing file and fail every dry run.
       when: mail_server_enabled | default(false) | bool
       tags: [app, application, mail, postfix]
 
@@ -220,6 +223,18 @@
       when:
         - mail_server_enabled | default(false) | bool
         - pending_postfix_activation.stat.exists
+      tags: [app, application, mail, postfix]
+
+    - name: Remove staged Django environment pending file
+      # Do not leave a second copy of the production secrets on disk.  Runs
+      # unconditionally (state: absent is a no-op when the file is missing)
+      # so a stale staged file is also removed if mail staging is later
+      # disabled.  m2s_app_home comes from the always-listed m2s-app role
+      # defaults, which load even when the role's tasks are tag-skipped.
+      ansible.builtin.file:
+        path: "{{ m2s_app_home }}/.env.pending"
+        state: absent
+      when: not ansible_check_mode
       tags: [app, application, mail, postfix]
 
     - name: Display DKIM DNS records (if mail enabled)

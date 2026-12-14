@@ -154,6 +154,76 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
     assert all("scheduled_jobs" not in task["tags"] for task in post_tasks[:10])
 
 
+def test_restart_markers_guard_registers_skipped_under_mail_tags():
+    # A --tags mail/postfix run selects the tagged marker tasks but skips
+    # untagged register sources (the role is invoked with [app, application]
+    # tags).  Markers referencing such registers must guard with `is defined`
+    # instead of aborting the play on an undefined variable.
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    registers = {task["register"]: task for task in tasks if "register" in task}
+    markers = [
+        task
+        for task in tasks
+        if str(task.get("name", "")).startswith("Record pending Gunicorn restart")
+    ]
+    assert len(markers) == 6
+    for marker in markers:
+        when = marker["when"]
+        clauses = when if isinstance(when, list) else [when]
+        for register, source in registers.items():
+            if not any(register in clause for clause in clauses):
+                continue
+            marker_tags = set(marker.get("tags", []))
+            source_tags = set(source.get("tags", []))
+            if not marker_tags <= source_tags:
+                assert any(
+                    f"{register} is defined" in clause for clause in clauses
+                ), f"{marker['name']} must guard {register}"
+
+
+def test_staged_environment_pending_file_is_cleaned_up_after_publish():
+    playbook = yaml.safe_load(
+        (
+            ROLE_DIR.parents[3] / "infrastructure/ansible/playbooks/single-host.yml"
+        ).read_text()
+    )[0]
+    post_tasks = playbook["post_tasks"]
+    names = [task["name"] for task in post_tasks]
+    cleanup_name = "Remove staged Django environment pending file"
+    assert cleanup_name in names
+    assert names.index("Publish the verified Django environment") < names.index(
+        cleanup_name
+    )
+    cleanup = post_tasks[names.index(cleanup_name)]
+    assert cleanup["ansible.builtin.file"]["path"] == "{{ m2s_app_home }}/.env.pending"
+    assert cleanup["ansible.builtin.file"]["state"] == "absent"
+    when = cleanup["when"]
+    clauses = when if isinstance(when, list) else [when]
+    assert "not ansible_check_mode" in clauses
+    # The cleanup must not be gated on mail_server_enabled: if mail staging
+    # is later disabled, a stale .env.pending on disk still has to be removed.
+    assert not any("mail_server_enabled" in clause for clause in clauses)
+    assert {"app", "application", "mail", "postfix"} <= set(cleanup["tags"])
+
+
+def test_loopback_smtp_verification_does_not_force_check_mode():
+    # Forcing check_mode: false here would run the loopback SASL login in
+    # every --check run, but check mode never stages .env.pending and the
+    # loader exits non-zero on a missing file, failing all dry runs.
+    playbook = yaml.safe_load(
+        (
+            ROLE_DIR.parents[3] / "infrastructure/ansible/playbooks/single-host.yml"
+        ).read_text()
+    )[0]
+    verify = next(
+        task
+        for task in playbook["post_tasks"]
+        if task["name"]
+        == "Verify authenticated loopback SMTP before activating Django routing"
+    )
+    assert verify.get("check_mode") is not False
+
+
 def test_single_host_env_docs_describe_literal_values():
     docs = (
         ROLE_DIR.parents[3] / "docs/deployment-configuration-reference.md"

@@ -171,7 +171,10 @@
     mode: "0600"
   when:
     - mail_server_enabled | default(false) | bool
-    - git_result.changed
+    # git_result is untagged: a --tags mail/postfix run skips the repository
+    # task, so guard against the undefined register (same pattern as the
+    # playbook's post_tasks).
+    - git_result is defined and git_result.changed
   tags: [mail, postfix]
 
 - name: Deploy single-host settings module
@@ -233,7 +236,9 @@
     mode: "0600"
   when:
     - mail_server_enabled | default(false) | bool
-    - app_requirements_result.changed
+    # app_requirements_result is untagged: a --tags mail/postfix run skips the
+    # requirements task, so guard against the undefined register.
+    - app_requirements_result is defined and app_requirements_result.changed
   tags: [mail, postfix]
 
 - name: Install Gunicorn
@@ -308,7 +313,9 @@
     mode: "0600"
   when:
     - mail_server_enabled | default(false) | bool
-    - gunicorn_config_result.changed
+    # gunicorn_config_result is untagged: a --tags mail/postfix run skips the
+    # gunicorn config task, so guard against the undefined register.
+    - gunicorn_config_result is defined and gunicorn_config_result.changed
   tags: [mail, postfix]
 
 - name: Deploy manage.sh wrapper script
@@ -396,8 +403,8 @@
   # Mirrors the ``cleanup-login-attempts`` CronJob in k8s-cronjobs.yaml so
   # single-host deployments enforce the same 24-hour retention window on
   # axes_accessattempt / axes_accessfailurelog rows. Runs the cleanup command
-  # as the unprivileged app user (via the virtualenv Python + EnvironmentFile,
-  # see the service template).
+  # as the unprivileged app user (via the shared literal environment loader
+  # m2s-env-exec, see the service template).
   ansible.builtin.template:
     src: m2s-cleanup-login-attempts.service.j2
     dest: /etc/systemd/system/m2s-cleanup-login-attempts.service
