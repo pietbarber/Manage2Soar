@@ -883,20 +883,27 @@ class WrittenTestResultView(DetailView):
             context["snapshot_changes"] = snapshot_changes
             # Combine every snapshot question with its answer (None = not
             # answered) so the template can render unanswered questions too.
-            context["result_rows"] = [
-                {
-                    "question": q,
-                    "answer": answers_by_qnum.get(q["qnum"]),
-                    "question_changed": q["qnum"] in snapshot_changes,
-                    "changed_fields": snapshot_changes.get(q["qnum"], []),
-                    "edit_url": (
-                        reverse("knowledgetest:question-edit", args=[q["qnum"]])
-                        if can_manage_bank
-                        else None
-                    ),
-                }
-                for q in snapshot.get("questions", [])
-            ]
+            result_rows = []
+            for q in snapshot.get("questions", []):
+                changed_fields = snapshot_changes.get(q["qnum"], [])
+                # A question that no longer exists in the bank cannot be
+                # edited — QuestionEditView would 404 — so no edit action
+                # is offered for it (the snapshot row still renders).
+                question_missing = _MISSING_QUESTION_MARKER in changed_fields
+                result_rows.append(
+                    {
+                        "question": q,
+                        "answer": answers_by_qnum.get(q["qnum"]),
+                        "question_changed": q["qnum"] in snapshot_changes,
+                        "changed_fields": changed_fields,
+                        "edit_url": (
+                            reverse("knowledgetest:question-edit", args=[q["qnum"]])
+                            if can_manage_bank and not question_missing
+                            else None
+                        ),
+                    }
+                )
+            context["result_rows"] = result_rows
             context["snapshot_pass_percentage"] = snapshot.get(
                 "pass_percentage", float(attempt.template.pass_percentage)
             )
@@ -1291,6 +1298,11 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
             self.template_name,
             {
                 "form": form,
+                # The form has a model field named "media" (Question.media
+                # FileField), which shadows form.media (the asset bundle)
+                # in template variable lookup, so the bundle is passed
+                # explicitly.
+                "form_media": form.media,
                 "question": None,
                 "mode": "create",
                 "form_action_url": reverse("knowledgetest:question-create"),
@@ -1388,6 +1400,9 @@ class QuestionEditView(QuestionBankAccessMixin, View):
             self.template_name,
             {
                 "form": form,
+                # See QuestionCreateView.get — form.media is shadowed by
+                # the form's "media" file field, so it is passed explicitly.
+                "form_media": form.media,
                 "question": question,
                 "mode": "edit",
                 "form_action_url": reverse("knowledgetest:question-edit", args=[qnum]),

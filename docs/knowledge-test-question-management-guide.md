@@ -134,8 +134,10 @@ The test-taking flow changed to protect historical results:
    order
 3. The student answers and submits; grading uses the **snapshot**, not the
    live bank
-4. If the student closes the tab and returns, their in-progress test is
-   waiting exactly where they left it
+4. If the student closes the tab and returns, the in-progress test resumes
+   from its snapshot — same questions, same order — but **unsubmitted
+   selections are not saved**: the student must re-enter their answers
+   before submitting
 5. A student may **retake** a test after completing one; each attempt is kept
    separately
 

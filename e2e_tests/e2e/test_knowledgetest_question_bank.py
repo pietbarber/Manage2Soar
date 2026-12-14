@@ -72,33 +72,48 @@ class TestQuestionBankE2E(DjangoPlaywrightTestCase):
         self.page.goto(f"{self.live_server_url}{BANK_URL_PATH}")
         self.page.wait_for_load_state("networkidle")
 
+    def wait_editor(self, name):
+        """Wait until the TinyMCE editor backing ``name`` is initialised and
+        visible.  Times out (failing the test) rather than silently falling
+        back to the raw textarea: a broken editor or script loader must not
+        let the browser tests pass.  The modal's save path calls
+        ``tinymce.triggerSave()`` before serialising, so editor content is
+        what the server receives."""
+        self.page.wait_for_function(
+            """(name) => {
+                const el = document.querySelector(`form[data-question-form] [name="${name}"]`);
+                if (!el || !window.tinymce) return false;
+                const editor = window.tinymce.get(el.id);
+                if (!editor) return false;
+                // Use the public getContainer() API: the old editor.container
+                // property is unreliable under TinyMCE 7 (undefined until a
+                // later re-render), which would time out spuriously.
+                if (typeof editor.getContainer !== 'function') return false;
+                const container = editor.getContainer();
+                return !!(container && container.offsetParent !== null);
+            }""",
+            arg=name,
+            timeout=10000,
+        )
+
     def set_html_field(self, name, value):
-        """Fill a TinyMCE-backed field, falling back to the raw textarea if
-        the editor failed to initialise (headless environment variance)."""
+        """Fill a TinyMCE-backed field via the live editor."""
+        self.wait_editor(name)
         self.page.evaluate(
             """([name, value]) => {
                 const el = document.querySelector(`form[data-question-form] [name="${name}"]`);
-                if (!el) throw new Error(`field not found: ${name}`);
-                if (window.tinymce) {
-                    const editor = tinymce.get(el.id);
-                    if (editor) { editor.setContent(value); return; }
-                }
-                el.value = value;
+                window.tinymce.get(el.id).setContent(value);
             }""",
             [name, value],
         )
 
     def get_html_field(self, name):
-        """Read a TinyMCE-backed field's content (textarea fallback)."""
+        """Read a TinyMCE-backed field's content via the live editor."""
+        self.wait_editor(name)
         return self.page.evaluate(
             """(name) => {
                 const el = document.querySelector(`form[data-question-form] [name="${name}"]`);
-                if (!el) return null;
-                if (window.tinymce) {
-                    const editor = tinymce.get(el.id);
-                    if (editor) return editor.getContent();
-                }
-                return el.value;
+                return window.tinymce.get(el.id).getContent();
             }""",
             name,
         )

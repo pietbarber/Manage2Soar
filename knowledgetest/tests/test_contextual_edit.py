@@ -264,6 +264,27 @@ class ResultPageChangeMarkerTests(ContextualEditTestCase):
         assert "data-question-editor-url" in content
         assert "question-editor-modal.js" in content
 
+    def test_missing_question_offers_no_edit_action(self):
+        # q102 stays unanswered so the question can be deleted (answers are
+        # PROTECT-referenced), mirroring test_missing_question_flagged.
+        attempt = self.complete_attempt({"101": "A"})
+        Question.objects.filter(qnum=102).delete()
+
+        resp = self.view_as("ctx-instructor", attempt)
+        self.assertEqual(resp.status_code, 200)
+        rows = {row["question"]["qnum"]: row for row in resp.context["result_rows"]}
+        # The missing question still renders, flagged as changed...
+        assert rows[102]["question_changed"] is True
+        assert rows[102]["changed_fields"] == ["missing"]
+        # ...but offers no edit action: QuestionEditView would 404.
+        assert rows[102]["edit_url"] is None
+        # The surviving question keeps its edit action.
+        assert rows[101]["edit_url"] == reverse(
+            "knowledgetest:question-edit", args=[101]
+        )
+        content = resp.content.decode()
+        assert content.count("data-question-editor-url") == 1
+
     def test_unchanged_attempt_has_no_banner(self):
         attempt = self.complete_attempt({"101": "A", "102": "B"})
         resp = self.view_as("ctx-instructor", attempt)
@@ -396,3 +417,33 @@ class LegacyAttemptRenderingTests(ContextualEditTestCase):
         self.assertEqual(resp.status_code, 200)
         assert all(row["edit_url"] is None for row in resp.context["result_rows"])
         assert "data-question-editor-url" not in resp.content.decode()
+
+
+class EditorFragmentAssetTests(ContextualEditTestCase):
+    """The editor fragment must carry the TinyMCE asset bundle.
+
+    Regression guard: QuestionForm has a model field named ``media``
+    (Question.media FileField), and template lookup resolves
+    ``form.media`` to that *field* via ``__getitem__`` before the
+    attribute — so ``{{ form.media }}`` in the fragment silently
+    rendered a bare file input instead of the asset bundle, and the
+    modal never loaded TinyMCE. The views pass the bundle as
+    ``form_media`` instead.
+    """
+
+    def _assert_assets_present(self, content):
+        assert "tinymce.min.js" in content, "TinyMCE core script missing"
+        assert "init_tinymce" in content, "TinyMCE init script missing"
+        assert "tinymce-youtube-fix.js" in content
+
+    def test_create_fragment_includes_tinymce_assets(self):
+        self.client.login(username="ctx-instructor", password="pass")
+        resp = self.client.get(reverse("knowledgetest:question-create"))
+        self.assertEqual(resp.status_code, 200)
+        self._assert_assets_present(resp.content.decode())
+
+    def test_edit_fragment_includes_tinymce_assets(self):
+        self.client.login(username="ctx-instructor", password="pass")
+        resp = self.client.get(reverse("knowledgetest:question-edit", args=[101]))
+        self.assertEqual(resp.status_code, 200)
+        self._assert_assets_present(resp.content.decode())
