@@ -155,9 +155,13 @@ DATABASES = {
         "PORT": os.getenv("DB_PORT", "5432"),
         "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300")),
         "CONN_HEALTH_CHECKS": True,
-        "OPTIONS": {"sslmode": os.getenv("DB_SSLMODE", "prefer")},
     },
 }
+
+# Leave sslmode to libpq unless the deployment explicitly sets DB_SSLMODE.
+# This preserves libpq's default and honors PGSSLMODE for existing installs.
+if os.getenv("DB_SSLMODE"):
+    DATABASES["default"]["OPTIONS"] = {"sslmode": os.environ["DB_SSLMODE"]}
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [

@@ -80,7 +80,7 @@ escapes; spaces and shell metacharacters are preserved as literal characters.
 | `DB_PASSWORD` | Vault | Vault | **Required** | PostgreSQL password. Use a unique value per tenant. |
 | `DB_HOST` | `gke_db_host` | `m2s_db_host` | `localhost` in settings; must be overridden for remote DB | PostgreSQL host or address. |
 | `DB_PORT` | `gke_db_port` | `m2s_db_port` | `5432` | PostgreSQL port. |
-| `DB_SSLMODE` | `gke_db_sslmode` | `m2s_db_sslmode` | `prefer` by default; GKE uses `require` when PostgreSQL SSL is enabled | libpq SSL mode. Set `require` for a remote database that requires TLS. |
+| `DB_SSLMODE` | `gke_db_sslmode` | `m2s_db_sslmode` (optional) | GKE uses `require` when PostgreSQL SSL is enabled; single host leaves it to libpq by default | libpq SSL mode. Single-host deployments can set `m2s_db_sslmode`; when unset, libpq honors `PGSSLMODE` and uses its default (`prefer`). |
 | `DB_CONN_MAX_AGE` | `gke_db_conn_max_age` | `m2s_db_conn_max_age` | `300` seconds | Django persistent connection lifetime. |
 | `LEGACY_DB_NAME` | optional | not consumed | unset | Legacy database alias, base settings only. |
 | `LEGACY_DB_USER` | optional | not consumed | unset | Legacy database alias, base settings only. |

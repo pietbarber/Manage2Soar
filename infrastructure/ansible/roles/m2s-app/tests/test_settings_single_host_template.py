@@ -76,7 +76,10 @@ def test_template_uses_the_deployment_import_export_variable():
 
 def test_gunicorn_can_write_private_application_storage():
     service = (TEMPLATE_DIR / "gunicorn.service.j2").read_text(encoding="utf-8")
-    assert "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}" in service
+    assert (
+        "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}"
+        in service
+    )
 
 
 def test_rendered_single_host_settings_protect_social_auth_user_fields():
@@ -100,8 +103,14 @@ def test_rendered_single_host_settings_protect_social_auth_user_fields():
     ]
     assert "EMAIL_DEV_MODE = os.getenv(" in rendered_settings
     assert 'EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "20"))' in rendered_settings
-    assert '"CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300"))' in rendered_settings
-    assert '"sslmode": os.getenv("DB_SSLMODE", "prefer")' in rendered_settings
+    assert (
+        '"CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300"))' in rendered_settings
+    )
+    assert 'if os.getenv("DB_SSLMODE"):' in rendered_settings
+    assert (
+        'DATABASES["default"]["OPTIONS"] = {"sslmode": os.environ["DB_SSLMODE"]}'
+        in rendered_settings
+    )
     assert "EMAIL_DEV_MODE_REDIRECT_TO = os.getenv(" in rendered_settings
 
 
