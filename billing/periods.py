@@ -4,11 +4,29 @@ from datetime import date, datetime, time, timedelta
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from billing.models import BillingPeriod, BillingPeriodEvent
 from billing.permissions import require_manual_transaction_access
 from siteconfig.models import BillingPeriodClosePolicy, SiteConfiguration
 from siteconfig.timezone_utils import get_club_now, get_club_tzinfo
+
+
+class UnresolvedSplitRequestsError(ValidationError):
+    pass
+
+
+def unresolved_split_requests_for_period(year, month, now=None):
+    FlightSplitRequest = apps.get_model("logsheet", "FlightSplitRequest")
+    return FlightSplitRequest.objects.filter(
+        flight__logsheet__log_date__year=year,
+        flight__logsheet__log_date__month=month,
+        status__in=(
+            FlightSplitRequest.Status.PENDING,
+            FlightSplitRequest.Status.LOCKED,
+        ),
+        expires_at__gt=now or timezone.now(),
+    )
 
 
 def close_month(year, month, offset):
@@ -73,8 +91,13 @@ def is_period_closed(period_date, now=None):
         and period.events.filter(action=BillingPeriodEvent.Action.REOPENED).exists()
     ):
         return False
+    current_time = now or get_club_now()
     close_at = automatic_close_at(period_date.year, period_date.month)
-    return close_at is not None and (now or get_club_now()) >= close_at
+    if close_at is None or current_time < close_at:
+        return False
+    return not unresolved_split_requests_for_period(
+        period_date.year, period_date.month, now=current_time
+    ).exists()
 
 
 def lock_period_for_date(period_date):
@@ -98,6 +121,12 @@ def close_period(*, year, month, actor=None, reason):
     )
     if period.is_closed:
         return period
+    unresolved_count = unresolved_split_requests_for_period(year, month).count()
+    if unresolved_count:
+        raise UnresolvedSplitRequestsError(
+            f"Resolve all {unresolved_count} open flight split request(s) for "
+            f"{year}-{month:02d} before closing the billing period."
+        )
     period.is_closed = True
     period.save(update_fields=["is_closed"])
     BillingPeriodEvent.objects.create(
@@ -107,16 +136,6 @@ def close_period(*, year, month, actor=None, reason):
         reason=reason.strip(),
     )
 
-    try:
-        FlightSplitRequest = apps.get_model("logsheet", "FlightSplitRequest")
-    except LookupError:
-        pass
-    else:
-        FlightSplitRequest.objects.filter(
-            flight__logsheet__log_date__year=year,
-            flight__logsheet__log_date__month=month,
-            status=FlightSplitRequest.Status.PENDING,
-        ).update(status=FlightSplitRequest.Status.LOCKED)
     return period
 
 
@@ -165,13 +184,21 @@ def close_due_periods(now=None, dry_run=False):
         )
         if period is None or (not period.is_closed and not reopened):
             if dry_run:
-                closed.append((year, month))
+                if not unresolved_split_requests_for_period(
+                    year, month, now=now
+                ).exists():
+                    closed.append((year, month))
             else:
-                closed.append(
-                    close_period(
-                        year=year,
-                        month=month,
-                        reason="Automatically closed by the configured billing-period policy.",
+                if unresolved_split_requests_for_period(year, month, now=now).exists():
+                    continue
+                try:
+                    closed.append(
+                        close_period(
+                            year=year,
+                            month=month,
+                            reason="Automatically closed by the configured billing-period policy.",
+                        )
                     )
-                )
+                except UnresolvedSplitRequestsError:
+                    continue
     return closed

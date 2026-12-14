@@ -7,10 +7,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from billing.models import FlightChargeSnapshot, LedgerEntry
-from billing.periods import close_period
+from billing.periods import UnresolvedSplitRequestsError, close_period
 from billing.services import post_flight_charges
 from logsheet.models import (
     Flight,
+    FlightSplitEmailOutbox,
     FlightSplitRequest,
     LogsheetGuestPayment,
     LogsheetPayment,
@@ -487,6 +488,9 @@ def test_finalized_split_request_corrects_only_after_partner_accepts(
     split_request = FlightSplitRequest.objects.get(flight=flight)
     assert split_request.status == FlightSplitRequest.Status.PENDING
     assert split_request.requested_member == another_member
+    assert FlightSplitEmailOutbox.objects.filter(
+        split_request=split_request, request_status=FlightSplitRequest.Status.PENDING
+    ).exists()
 
     client.force_login(another_member)
     response = client.post(
@@ -497,6 +501,9 @@ def test_finalized_split_request_corrects_only_after_partner_accepts(
     assert response.status_code == 302
     split_request.refresh_from_db()
     assert split_request.status == FlightSplitRequest.Status.ACCEPTED
+    assert FlightSplitEmailOutbox.objects.filter(
+        split_request=split_request, request_status=FlightSplitRequest.Status.ACCEPTED
+    ).exists()
     assert LedgerEntry.objects.filter(flight=flight).count() == initial_entry_count + 2
     assert LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REVERSAL).count() == 2
     assert set(
@@ -546,7 +553,7 @@ def test_finalized_split_request_rejects_self_as_partner(
 
 
 @pytest.mark.django_db
-def test_closing_period_locks_pending_split_requests(
+def test_closing_period_requires_pending_split_requests_to_be_resolved(
     active_member, another_member, logsheet_with_flights
 ):
     active_member.treasurer = True
@@ -561,19 +568,20 @@ def test_closing_period_locks_pending_split_requests(
         expires_at=timezone.now() + timedelta(days=7),
     )
 
-    close_period(
-        year=flight.logsheet.log_date.year,
-        month=flight.logsheet.log_date.month,
-        actor=active_member,
-        reason="Month reconciled",
-    )
+    with pytest.raises(UnresolvedSplitRequestsError, match="open flight split"):
+        close_period(
+            year=flight.logsheet.log_date.year,
+            month=flight.logsheet.log_date.month,
+            actor=active_member,
+            reason="Month reconciled",
+        )
 
     split_request.refresh_from_db()
-    assert split_request.status == FlightSplitRequest.Status.LOCKED
+    assert split_request.status == FlightSplitRequest.Status.PENDING
 
 
 @pytest.mark.django_db
-def test_treasurer_can_accept_locked_split_request_with_reason(
+def test_treasurer_can_accept_open_split_request_with_reason(
     client, active_member, another_member, logsheet_with_flights
 ):
     config = SiteConfiguration.objects.first() or SiteConfiguration.objects.create(
@@ -612,22 +620,20 @@ def test_treasurer_can_accept_locked_split_request_with_reason(
     split_request = FlightSplitRequest.objects.get(flight=flight)
     assert split_request.status == FlightSplitRequest.Status.PENDING
 
-    close_period(
-        year=flight.logsheet.log_date.year,
-        month=flight.logsheet.log_date.month,
-        actor=active_member,
-        reason="Month reconciled",
-    )
-    split_request.refresh_from_db()
-    assert split_request.status == FlightSplitRequest.Status.LOCKED
-
     response = client.post(
         reverse("logsheet:flight_split_request_detail", args=[split_request.token]),
-        {"decision": "accept", "treasurer_reason": "Approved post-close correction"},
+        {"decision": "accept", "treasurer_reason": "Confirmed with both members"},
     )
     assert response.status_code == 302
     split_request.refresh_from_db()
     assert split_request.status == FlightSplitRequest.Status.ACCEPTED
+    assert "Confirmed with both members" in split_request.resolution_reason
+    assert close_period(
+        year=flight.logsheet.log_date.year,
+        month=flight.logsheet.log_date.month,
+        actor=active_member,
+        reason="Month reconciled",
+    ).is_closed
     assert LedgerEntry.objects.filter(flight=flight).count() == initial_entry_count + 2
     assert LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REVERSAL).count() == 2
     assert set(

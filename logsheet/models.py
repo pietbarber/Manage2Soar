@@ -645,6 +645,7 @@ class FlightSplitRequest(models.Model):
         max_length=10, choices=Status.choices, default=Status.PENDING
     )
     reason = models.TextField(blank=True)
+    resolution_reason = models.TextField(blank=True)
     allocation_version = models.PositiveIntegerField()
     token = models.UUIDField(default=uuid4, unique=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -672,6 +673,19 @@ class FlightSplitRequest(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class FlightSplitEmailOutbox(models.Model):
+    """A split notification queued in the same transaction as the request change."""
+
+    split_request = models.ForeignKey(FlightSplitRequest, on_delete=models.CASCADE)
+    request_status = models.CharField(
+        max_length=10, choices=FlightSplitRequest.Status.choices
+    )
+    queued_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
 
 
 class CommercialTicket(models.Model):
