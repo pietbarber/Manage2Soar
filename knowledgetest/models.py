@@ -109,14 +109,16 @@ class QuestionQnumSequence(models.Model):
         Non-UI insert paths that assign qnums directly (legacy imports,
         management commands, fixtures) must call this after inserting so
         the UI allocator never hands out a number a question already
-        used.  Read-modify-write without a row lock is deliberate: this
-        only ever raises the mark, and the allocator re-checks surviving
-        rows and snapshots under its own lock.
+        used.  The advance is a single conditional UPDATE whose WHERE
+        clause re-checks the stored value under the row lock, so the
+        mark only ever moves forward even when callers race: a Python
+        read-modify-write could let a stale reader overwrite a higher
+        value and move the mark backwards.
         """
         seq, _created = cls.objects.get_or_create(pk=1)
-        if qnum > seq.last_allocated:
-            seq.last_allocated = qnum
-            seq.save(update_fields=["last_allocated"])
+        cls.objects.filter(pk=seq.pk, last_allocated__lt=qnum).update(
+            last_allocated=qnum
+        )
 
 
 # Templates or ad-hoc tests
@@ -251,32 +253,40 @@ class WrittenTestAttempt(models.Model):
             ),
         ]
 
-    @classmethod
-    def max_snapshot_qnum(cls):
-        """Largest qnum referenced by any retained question snapshot.
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.question_snapshot is not None:
+            # Snapshots keep qnums alive after the question row itself
+            # is deleted, so fold the snapshot's highest qnum into the
+            # persistent high-water mark on every attempt write.  This
+            # runs in the same transaction as the attempt row, so a
+            # rolled-back attempt burns no number, and it makes the
+            # sequence the single source of truth for snapshot-retained
+            # qnums — question allocation never has to rescan the
+            # retained snapshot history.
+            QuestionQnumSequence.sync_to(
+                self.max_qnum_in_snapshot(self.question_snapshot)
+            )
 
-        Snapshots keep qnums alive after the question row itself is
-        deleted, so qnum allocation must not reuse them even when
-        ``Max("qnum")`` over the Question table no longer sees the
-        number.  Malformed or legacy entries are skipped; returns 0
-        when no retained snapshot references a qnum.
+    @staticmethod
+    def max_qnum_in_snapshot(snapshot):
+        """Largest qnum referenced by one retained question snapshot.
+
+        Malformed or legacy entries are skipped; returns 0 when the
+        snapshot references no qnum.
         """
         max_qnum = 0
-        snapshots = cls.objects.exclude(question_snapshot=None).values_list(
-            "question_snapshot", flat=True
-        )
-        for snapshot in snapshots:
-            if not isinstance(snapshot, dict):
+        if not isinstance(snapshot, dict):
+            return max_qnum
+        for entry in snapshot.get("questions") or []:
+            if not isinstance(entry, dict):
                 continue
-            for entry in snapshot.get("questions") or []:
-                if not isinstance(entry, dict):
-                    continue
-                try:
-                    qnum = int(entry["qnum"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if qnum > max_qnum:
-                    max_qnum = qnum
+            try:
+                qnum = int(entry["qnum"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if qnum > max_qnum:
+                max_qnum = qnum
         return max_qnum
 
     @property

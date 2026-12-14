@@ -571,6 +571,92 @@ class QnumAllocationTests(TestCase):
         created = self._allocate()
         assert created.qnum > 900
 
+    def test_sync_to_never_moves_high_water_mark_backwards(self):
+        # sync_to must be a conditional advance: a lower value can never
+        # move the mark backwards (a plain Python read-modify-write
+        # could, when a stale caller overwrites a higher value).
+        QuestionQnumSequence.sync_to(10)
+        QuestionQnumSequence.sync_to(5)
+        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 10
+        QuestionQnumSequence.sync_to(12)
+        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 12
+
+    def test_snapshot_write_folds_high_water_into_sequence(self):
+        # Incremental maintenance: writing an attempt snapshot folds its
+        # highest qnum into the persistent sequence at write time, so
+        # allocation never needs to rescan retained snapshot history.
+        # Malformed/legacy snapshot entries are skipped.
+        template = WrittenTestTemplate.objects.create(name="Fold-at-start")
+        student = Member.objects.create_user(
+            username="qal-fold-student",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        WrittenTestAttempt.objects.create(
+            template=template,
+            student=student,
+            question_snapshot={
+                "questions": [{"qnum": 950}, "garbage", {"qnum": "bad"}, {}],
+            },
+        )
+        assert QuestionQnumSequence.objects.get(pk=1).last_allocated == 950
+
+        # The number stays burned even though no Question row holds it.
+        created = self._allocate()
+        assert created.qnum > 950
+
+    def test_legacy_import_locks_sequence_before_touching_questions(self):
+        # Deadlock avoidance: the import and the UI allocator must take
+        # locks in the same order (sequence -> question).  Record the
+        # order of DB operations and assert the sequence row lock is
+        # acquired before the first question upsert.
+        from django.core.management import call_command
+
+        category_rows = [("QAL", "Allocation")]
+        question_rows = [
+            (
+                901,  # qnum
+                "QAL",  # code
+                "Imported legacy question?",
+                "A",
+                "B",
+                "C",
+                "D",
+                "A",  # answer
+                "Because.",  # explanation
+                None,  # lastupdated
+                None,  # updatedby
+            )
+        ]
+
+        events = []
+        real_lock = QuestionQnumSequence.objects.select_for_update
+        real_question_get_or_create = Question.objects.get_or_create
+
+        def spy_lock(*args, **kwargs):
+            events.append("seq_lock")
+            return real_lock(*args, **kwargs)
+
+        def spy_question_get_or_create(*args, **kwargs):
+            events.append("question_upsert")
+            return real_question_get_or_create(*args, **kwargs)
+
+        with mock.patch(
+            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+        ) as fake_connect, mock.patch.object(
+            QuestionQnumSequence.objects, "select_for_update", side_effect=spy_lock
+        ), mock.patch.object(
+            Question.objects, "get_or_create", side_effect=spy_question_get_or_create
+        ):
+            cursor = (
+                fake_connect.return_value.cursor.return_value.__enter__.return_value
+            )
+            cursor.fetchall.side_effect = [category_rows, question_rows]
+            call_command("import_legacy_tests")
+
+        assert "seq_lock" in events
+        assert events.index("seq_lock") < events.index("question_upsert")
+
 
 @pytest.mark.django_db
 class QuestionEditViewTests(TestCase):

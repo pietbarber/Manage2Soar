@@ -51,6 +51,18 @@ class Command(BaseCommand):
                 rows = cursor.fetchall()
 
                 with transaction.atomic():
+                    # Acquire the qnum sequence lock BEFORE touching any
+                    # question rows, so this import and the UI allocator
+                    # always take locks in the same order (sequence ->
+                    # question).  Taking the sequence lock only at the
+                    # end (via sync_to) could deadlock against a
+                    # concurrent question creation: the allocator holds
+                    # the sequence lock while inserting a question row
+                    # this import waits to upsert, while the import
+                    # waits for the sequence lock the allocator holds.
+                    seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
+                    QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
+
                     max_imported_qnum = 0
                     for row in rows:
                         (

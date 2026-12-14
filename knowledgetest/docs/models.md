@@ -113,7 +113,10 @@ erDiagram
 - **Purpose:** A single question in the written-test question bank.
 - **Fields:**
   - `qnum` (IntegerField, **primary key**) — allocated insert-only; never
-    reused after deletion so historical references stay stable.
+    reused after deletion so historical references stay stable. Allocation
+    is tracked by the `QuestionQnumSequence` high-water mark (singleton
+    row, `select_for_update`-locked by the allocator; non-UI insert paths
+    advance it via `QuestionQnumSequence.sync_to`).
   - `category` (FK to `QuestionCategory.code`), `question_text`,
     `option_a`..`option_d`, `explanation` (all TinyMCE `HTMLField`),
     `correct_answer` (single letter A–D).
@@ -164,7 +167,10 @@ erDiagram
   `passed`, `time_taken` (nullable DurationField), `status`
   (choices `in_progress`/`completed`, default `in_progress`),
   `question_snapshot` (JSONField, null — immutable copy of the test's
-  questions captured **at start time**).
+  questions captured **at start time**). Every save carrying a snapshot
+  folds its highest qnum into the `QuestionQnumSequence` high-water mark,
+  so snapshot-retained qnums are never reused even after the question row
+  is deleted.
 - **Constraints:** partial unique constraint
   `uniq_in_progress_attempt_per_template_student`
   (`UniqueConstraint(fields=["template", "student"], condition=Q(status="in_progress"))`)

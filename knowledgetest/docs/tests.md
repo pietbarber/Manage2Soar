@@ -61,7 +61,12 @@ retirement-aware generation.
   invalid data returns 400 with JSON errors; the correct option must be
   populated; member HTML is sanitized.
 - **QnumAllocationTests**: retry after IntegrityError allocates a distinct
-  qnum (insert-only semantics under concurrency).
+  qnum (insert-only semantics under concurrency); high-water mark survives
+  deletion; snapshot-retained qnums are never reused; the seed migration
+  backfills the counter from questions and snapshots; the legacy import
+  advances the sequence and locks it before touching question rows
+  (lock-order parity with the allocator); `sync_to` never moves the mark
+  backwards; snapshot writes fold their highest qnum into the sequence.
 - **QuestionEditViewTests**: GET fragment carries the revision token; fresh
   token save succeeds and stamps audit fields; concurrent saves — exactly one
   wins the stale-edit check (atomic).

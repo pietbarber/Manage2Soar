@@ -1354,29 +1354,21 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
 
         The sequence row is locked (``select_for_update``; a no-op on
         SQLite, effective on PostgreSQL) so concurrent creators serialise.
-        Three sources are consulted so a qnum is never reused:
+        Two sources are consulted so a qnum is never reused:
 
-        - the persisted high-water mark (survives deletion of questions
-          created through the UI),
-        - the max over surviving rows (qnums inserted outside the UI
-          before the sequence was seeded),
-        - the max qnum in retained attempt snapshots (qnums whose
-          question row was deleted — e.g. an imported question deleted
-          before its first UI creation — but which historical reports
-          still reference).
-
-        Cost note: ``max_snapshot_qnum()`` scans and JSON-parses every
-        retained attempt snapshot, so question creation slows linearly
-        with the total attempt count.  The scan is a deliberate
-        correctness backstop; folding the snapshot high-water mark into
-        the sequence row at attempt finalisation would remove it, at
-        the price of touching the finalisation path.
+        - the persisted high-water mark (``QuestionQnumSequence``),
+          which survives deletion of questions and of qnums retained
+          only in attempt snapshots: every attempt write folds its
+          snapshot's highest qnum into the sequence
+          (``WrittenTestAttempt.save`` -> ``QuestionQnumSequence.sync_to``),
+          and migration 0015 backfilled pre-existing snapshots,
+        - the max over surviving rows (qnums inserted by paths that
+          bypassed both before the sequence was seeded).
         """
         seq, _created = QuestionQnumSequence.objects.get_or_create(pk=1)
         seq = QuestionQnumSequence.objects.select_for_update().get(pk=seq.pk)
         max_qnum = Question.objects.aggregate(m=Max("qnum"))["m"] or 0
-        snapshot_qnum = WrittenTestAttempt.max_snapshot_qnum()
-        qnum = max(seq.last_allocated, max_qnum, snapshot_qnum) + 1
+        qnum = max(seq.last_allocated, max_qnum) + 1
         seq.last_allocated = qnum
         seq.save(update_fields=["last_allocated"])
         return qnum
