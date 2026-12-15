@@ -141,7 +141,7 @@ gke_static_url: "https://storage.googleapis.com/{{ gke_gcs_bucket }}/{{ gke_gcs_
 # ============================================================
 
 # Email backend
-gke_email_backend: "django.core.mail.backends.smtp.EmailBackend"
+gke_email_backend: "{{ 'django.core.mail.backends.console.EmailBackend' if gke_django_debug | bool else 'django.core.mail.backends.smtp.EmailBackend' }}"
 
 # SMTP settings
 gke_email_host: "{{ mail_host | default('localhost') }}"

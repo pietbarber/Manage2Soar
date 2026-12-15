@@ -422,10 +422,10 @@ checks cannot be established by template tests alone.
 
 ```bash
 # Django shell
-sudo -u m2s /opt/m2s/venv/bin/python /opt/m2s/app/manage.py shell
+sudo -u m2s /opt/m2s/manage.sh shell
 
 # Create superuser
-sudo -u m2s /opt/m2s/venv/bin/python /opt/m2s/app/manage.py createsuperuser
+sudo -u m2s /opt/m2s/manage.sh createsuperuser
 
 # Manual backup
 pg_dump -U m2s m2s | gzip > backup.sql.gz

@@ -490,7 +490,7 @@ Postfix then handles:
 
 ```bash
 ssh your-server
-sudo -u m2s /opt/m2s/venv/bin/python /opt/m2s/app/manage.py createsuperuser
+sudo -u m2s /opt/m2s/manage.sh createsuperuser
 ```
 
 ### View Logs

@@ -12,7 +12,10 @@ behavior still require deployment smoke testing.
 
 import ast
 import re
+import runpy
 from pathlib import Path
+
+import dotenv
 
 from manage2soar.settings_env import is_test_settings_module, is_testing
 
@@ -33,6 +36,7 @@ SHARED_SECURITY_CONTRACT = {
     "CSRF_COOKIE_SAMESITE",
     "CSRF_TRUSTED_ORIGINS",
     "EMAIL_DEV_MODE",
+    "EMAIL_TIMEOUT",
     "KIOSK_COOKIE_SECURE",
     "MIDDLEWARE",
     "SECURE_HSTS_SECONDS",
@@ -45,6 +49,7 @@ REQUIRED_DEPLOYMENT_ENV = {
     "ALLOWED_HOSTS",
     "CLUB_PREFIX",
     "DB_HOST",
+    "DB_CONN_MAX_AGE",
     "DB_NAME",
     "DB_PASSWORD",
     "DB_PORT",
@@ -155,6 +160,37 @@ def test_deployment_template_supplies_required_environment():
         if not re.search(rf"^{re.escape(key)}=", env_template, re.MULTILINE)
     }
     assert not missing, f"env.j2 is missing: {', '.join(sorted(missing))}"
+
+
+def test_db_sslmode_is_only_written_when_explicitly_configured():
+    from jinja2 import Environment
+
+    environment = Environment()
+    environment.filters["bool"] = bool
+    template = environment.from_string(ENV_TEMPLATE.read_text(encoding="utf-8"))
+    common = {"m2s_extra_env_vars": {}}
+    assert "DB_SSLMODE=" not in template.render(**common)
+    assert "DB_SSLMODE=require" in template.render(**common, m2s_db_sslmode="require")
+
+
+def test_single_host_settings_leave_sslmode_to_libpq_unless_overridden(monkeypatch):
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.delenv("DB_SSLMODE", raising=False)
+    monkeypatch.setenv("PGSSLMODE", "require")
+
+    default_settings = runpy.run_module("manage2soar.settings_single_host")
+    assert "OPTIONS" not in default_settings["DATABASES"]["default"]
+
+    monkeypatch.setenv("DB_SSLMODE", "verify-full")
+    overridden_settings = runpy.run_module("manage2soar.settings_single_host")
+    assert overridden_settings["DATABASES"]["default"]["OPTIONS"] == {
+        "sslmode": "verify-full"
+    }
+
+
+def test_base_settings_keep_require_ssl_fallback():
+    source = BASE_SETTINGS.read_text(encoding="utf-8")
+    assert '"sslmode": os.getenv("DB_SSLMODE", "require")' in source
 
 
 def test_settings_module_detection_requires_a_name_token():

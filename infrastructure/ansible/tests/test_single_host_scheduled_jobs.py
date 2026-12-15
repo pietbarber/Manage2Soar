@@ -72,14 +72,14 @@ def test_single_host_matches_active_gke_jobs():
         timer = timer_template.render(**context)
         assert (
             f'ExecStart=/usr/local/bin/m2s-scheduled-job "/var/log/m2s/cron.log" '
-            f"/opt/m2s/venv/bin/python manage.py {command}"
+            f"/usr/local/bin/m2s-env-exec /opt/m2s/venv/bin/python manage.py {command}"
         ) in service
         assert "User=m2s" in service
         assert "UMask=0027" in service
         assert "StandardOutput=append:" not in service
         assert "StandardError=append:" not in service
         assert "--verbosity=1" in service
-        assert "EnvironmentFile=/opt/m2s/app/.env" in service
+        assert "EnvironmentFile=" not in service
         assert f"TimeoutStartSec={job['timeout']}s" in service
         assert f"OnCalendar={job['calendar']}" in timer
         assert f"Unit=m2s-{job['name']}.service" in timer
@@ -91,8 +91,9 @@ def test_single_host_matches_active_gke_jobs():
     cleanup_timer = (
         ROLE / "templates" / "m2s-cleanup-login-attempts.timer.j2"
     ).read_text()
+    assert "/usr/local/bin/m2s-env-exec" in cleanup_service
     assert "cleanup_login_attempts --verbosity=1" in cleanup_service
-    assert "EnvironmentFile={{ m2s_app_home }}/app/.env" in cleanup_service
+    assert "EnvironmentFile=" not in cleanup_service
     assert "TimeoutStartSec=300" in cleanup_service
     assert "OnCalendar=*-*-* *:00:00 UTC" in cleanup_timer
 
