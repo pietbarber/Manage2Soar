@@ -121,6 +121,9 @@ m2s_db_conn_max_age: 300
 m2s_stage_mail_environment: false
 m2s_gunicorn_restart_marker_dir: /var/lib/m2s
 m2s_gunicorn_restart_marker: "{{ m2s_gunicorn_restart_marker_dir }}/gunicorn-restart-pending"
+m2s_app_preparation_markers:
+  migrate: "{{ m2s_gunicorn_restart_marker_dir }}/app-migrate-pending"
+  collectstatic: "{{ m2s_gunicorn_restart_marker_dir }}/app-collectstatic-pending"
 
 # Google OAuth settings (override in vault)
 m2s_google_oauth_enabled: true

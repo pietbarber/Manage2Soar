@@ -177,6 +177,40 @@
     - git_result is defined and git_result.changed
   tags: [mail, postfix]
 
+- name: Check unfinished application preparation
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ m2s_app_preparation_markers.migrate }}"
+    - "{{ m2s_app_preparation_markers.collectstatic }}"
+  register: m2s_preparation_status
+
+- name: Select application preparation steps for this deployment
+  ansible.builtin.set_fact:
+    m2s_run_migrations: >-
+      {{ git_result.changed or m2s_preparation_status.results[0].stat.exists
+         or (m2s_force_migrate | default(false) | bool) }}
+    m2s_run_collectstatic: >-
+      {{ git_result.changed or m2s_preparation_status.results[1].stat.exists
+         or (m2s_force_collectstatic | default(false) | bool) }}
+
+- name: Record application preparation before running it
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+  loop:
+    - path: "{{ m2s_app_preparation_markers.migrate }}"
+      required: "{{ m2s_run_migrations }}"
+    - path: "{{ m2s_app_preparation_markers.collectstatic }}"
+      required: "{{ m2s_run_collectstatic }}"
+  when: item.required | bool
+
 - name: Deploy single-host settings module
   ansible.builtin.template:
     src: settings_single_host.py.j2
@@ -258,7 +292,7 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   when:
-    - git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+    - m2s_run_collectstatic | bool
 
 - name: Vendor PDF.js static assets
   ansible.builtin.command:
@@ -267,7 +301,7 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   when:
-    - git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+    - m2s_run_collectstatic | bool
 
 - name: Deploy Django environment file
   ansible.builtin.template:
@@ -375,9 +409,17 @@
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
-  when: git_result.changed or (m2s_force_migrate | default(false) | bool)
+  when: m2s_run_migrations | bool
   register: migration_result
   changed_when: "'Applying' in migration_result.stdout"
+
+- name: Clear migration marker after success
+  ansible.builtin.file:
+    path: "{{ m2s_app_preparation_markers.migrate }}"
+    state: absent
+  when:
+    - m2s_run_migrations | bool
+    - not ansible_check_mode
 
 - name: Collect static files
   ansible.builtin.command:
@@ -385,7 +427,7 @@
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
-  when: git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+  when: m2s_run_collectstatic | bool
   register: collectstatic_result
   changed_when: "'0 static files' not in collectstatic_result.stdout"
 
@@ -396,7 +438,17 @@
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     recurse: true
-  when: collectstatic_result.changed | default(false)
+  when:
+    - m2s_run_collectstatic | bool
+    - not ansible_check_mode
+
+- name: Clear static preparation marker after success
+  ansible.builtin.file:
+    path: "{{ m2s_app_preparation_markers.collectstatic }}"
+    state: absent
+  when:
+    - m2s_run_collectstatic | bool
+    - not ansible_check_mode
 
 - name: Enable and start Gunicorn service
   ansible.builtin.systemd:

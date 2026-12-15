@@ -295,6 +295,79 @@ def test_loopback_smtp_verification_does_not_force_check_mode():
     assert verify.get("check_mode") is not False
 
 
+def test_application_preparation_retries_without_a_new_checkout():
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    by_name = {task["name"]: task for task in tasks}
+    env = Environment()
+    env.filters["bool"] = to_bool
+    flags = by_name["Select application preparation steps for this deployment"][
+        "ansible.builtin.set_fact"
+    ]
+
+    def retry_flags(migration_pending, static_pending):
+        context = {
+            "git_result": {"changed": False},
+            "m2s_preparation_status": {
+                "results": [
+                    {"stat": {"exists": migration_pending}},
+                    {"stat": {"exists": static_pending}},
+                ]
+            },
+        }
+        return tuple(env.from_string(value).render(context) for value in flags.values())
+
+    assert retry_flags(False, False) == ("False", "False")
+    assert retry_flags(True, False) == ("True", "False")
+    assert retry_flags(False, True) == ("False", "True")
+    assert by_name["Run Django migrations"]["when"] == "m2s_run_migrations | bool"
+    names = list(by_name)
+    assert (
+        names.index("Record application preparation before running it")
+        < names.index("Run Django migrations")
+        < names.index("Clear migration marker after success")
+    )
+    assert (
+        names.index("Record application preparation before running it")
+        < names.index("Install frontend dependencies for static vendoring")
+        < names.index("Vendor PDF.js static assets")
+        < names.index("Collect static files")
+        < names.index("Ensure static files ownership")
+        < names.index("Clear static preparation marker after success")
+    )
+
+
+def test_mail_only_cutover_blocks_while_application_preparation_is_pending():
+    playbook = yaml.safe_load(
+        (ROLE_DIR.parents[1] / "playbooks/single-host.yml").read_text()
+    )[0]
+    post_tasks = {task["name"]: task for task in playbook["post_tasks"]}
+    check = post_tasks[
+        "Check application preparation before activating staged mail settings"
+    ]
+    gate = post_tasks["Require completed application preparation before mail cutover"]
+    assert check["loop"] == "{{ m2s_app_preparation_markers.values() | list }}"
+    assert {"mail", "postfix"} <= set(check["tags"]) & set(gate["tags"])
+    names = list(post_tasks)
+    assert (
+        names.index(check["name"])
+        < names.index(gate["name"])
+        < names.index("Publish the verified Django environment")
+        < names.index("Activate Gunicorn only after the configured mail route is ready")
+    )
+    ready = Environment().compile_expression(gate["ansible.builtin.assert"]["that"])
+    for migrate, collectstatic, expected in (
+        (False, False, True),
+        (True, False, False),
+        (False, True, False),
+    ):
+        status = {
+            "results": [
+                {"stat": {"exists": pending}} for pending in (migrate, collectstatic)
+            ]
+        }
+        assert ready(m2s_pending_preparation=status) is expected
+
+
 def test_single_host_env_docs_describe_literal_values():
     docs = (
         ROLE_DIR.parents[3] / "docs/deployment-configuration-reference.md"

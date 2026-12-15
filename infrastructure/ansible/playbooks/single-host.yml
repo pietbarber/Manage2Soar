@@ -124,6 +124,29 @@
       when: mail_server_enabled | default(false) | bool
 
   post_tasks:
+    - name: Check application preparation before activating staged mail settings
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop: "{{ m2s_app_preparation_markers.values() | list }}"
+      register: m2s_pending_preparation
+      when:
+        - m2s_stage_mail_environment | bool
+        - not ansible_check_mode
+      tags: [app, application, mail, postfix]
+
+    - name: Require completed application preparation before mail cutover
+      ansible.builtin.assert:
+        that: not (m2s_pending_preparation.results | selectattr('stat.exists') | list | length)
+        fail_msg: >-
+          Application preparation is incomplete. Rerun the full single-host
+          deployment to finish migrations and static assets before activating
+          the staged mail settings.
+      when:
+        - m2s_stage_mail_environment | bool
+        - not ansible_check_mode
+      tags: [app, application, mail, postfix]
+
     - name: Flush deployment handlers after all roles succeed
       ansible.builtin.meta: flush_handlers
       tags: [app, application, mail, postfix]
