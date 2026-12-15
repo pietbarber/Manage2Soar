@@ -1,3 +1,4 @@
+{% autoescape off %}
 📧 NEW CONTACT FORM SUBMISSION
 
 {{ club_name }}
@@ -25,3 +26,4 @@ ADMIN INTERFACE
 
 This message was sent automatically by the {{ club_name }} contact form.
 {% if site_url %}{{ site_url }}{% endif %}
+{% endautoescape %}

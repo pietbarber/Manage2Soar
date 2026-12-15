@@ -1,3 +1,4 @@
+{% autoescape off %}
 {{ club_name }} - New Written Test Assigned
 
 Hi {{ student_name }},
@@ -13,3 +14,4 @@ Please complete the test when you are ready.
 
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

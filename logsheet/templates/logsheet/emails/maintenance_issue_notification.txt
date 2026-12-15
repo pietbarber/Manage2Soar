@@ -1,3 +1,4 @@
+{% autoescape off %}
 {% if grounded %}⚠️ AIRCRAFT GROUNDED{% else %}🔧 MAINTENANCE ISSUE REPORTED{% endif %}
 ================================================================================
 
@@ -29,3 +30,4 @@ You are receiving this email because you are listed as an aircraft meister for {
 
 {{ club_name }}
 {{ site_url }}
+{% endautoescape %}

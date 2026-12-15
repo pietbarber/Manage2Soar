@@ -1,3 +1,4 @@
+{% autoescape off %}
 Pre-Operations Report for {{ target_date|date:"l, F j, Y" }}
 {{ club_name }}
 
@@ -57,3 +58,4 @@ View the full duty roster: {{ duty_roster_url }}
 ---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

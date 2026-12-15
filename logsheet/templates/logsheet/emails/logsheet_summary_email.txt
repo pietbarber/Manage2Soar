@@ -1,3 +1,4 @@
+{% autoescape off %}
 {{ club_name }} – Operations Summary
 {{ logsheet.log_date|date:"l, F j, Y" }}
 ============================================================
@@ -56,3 +57,4 @@ FLIGHTS ({{ flights|length }})
 ============================================================
 {{ club_name }}
 {{ ops_report_url }}
+{% endautoescape %}
