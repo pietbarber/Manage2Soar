@@ -2,6 +2,7 @@ import logging
 import sys
 
 from django.apps import apps
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.urls import NoReverseMatch, reverse
@@ -76,7 +77,19 @@ def notify_student_on_instruction_report(sender, instance, created, **kwargs):
                 )
             except NoReverseMatch:
                 url = None
-        _create_notification_if_not_exists(student, message, url=url)
+        try:
+            # Isolate the notification write in a savepoint.  This signal runs
+            # inside whatever transaction created the report (e.g. the written
+            # test submission finalization); a database error here would poison
+            # that enclosing transaction even though it is swallowed below,
+            # rolling back the whole submission on the next query.
+            with transaction.atomic():
+                _create_notification_if_not_exists(student, message, url=url)
+        except Exception:
+            logger.exception("notify_student_on_instruction_report failed")
+            # Don't re-raise from signal handlers; swallowing prevents breaking
+            # the main save operation (tests and production rely on this pattern).
+            return
     except Exception:
         logger.exception("notify_student_on_instruction_report failed")
         # Don't re-raise from signal handlers; swallowing prevents breaking

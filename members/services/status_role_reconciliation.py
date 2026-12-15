@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from django.db import router, transaction
 
 from members.models import Member, MemberRoleAssignment, RoleMetadata
-from members.role_audit import internal_group_write_scope
+from members.role_audit import get_actor, internal_group_write_scope
 from members.services.role_assignments import delete_role_assignments
 from siteconfig.models import MembershipStatus, MembershipStatusRoleMapping
 
@@ -273,7 +273,7 @@ def apply(member, *, using=None, dry_run=False) -> StatusRoleResult:
                 source="status",
                 source_key=target.source_key,
             )
-            deleted, _ = delete_role_assignments(assignments, actor=None)
+            deleted, _ = delete_role_assignments(assignments, actor=get_actor())
             revoked += deleted
             if (
                 deleted

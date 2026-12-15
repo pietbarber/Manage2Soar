@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 from tinymce.models import HTMLField
 
 from members.models import Member
@@ -40,7 +41,7 @@ class Question(models.Model):
     ]
     correct_answer = models.CharField(max_length=1, choices=CORRECT_CHOICES)
     explanation = HTMLField(blank=True)
-    last_updated = models.DateField(null=True, blank=True)
+    last_updated = models.DateTimeField(null=True, blank=True)
     updated_by = models.ForeignKey(
         Member,
         null=True,
@@ -55,10 +56,81 @@ class Question(models.Model):
         blank=True,
         help_text="Optional image or file attachment for the question",
     )
+    is_retired = models.BooleanField(
+        default=False,
+        help_text=(
+            "Retired questions are excluded from new test generation and "
+            "hidden from the default question-bank view.  They are never "
+            "deleted so existing templates and historical attempts remain "
+            "intact."
+        ),
+    )
+
+    class Meta:
+        permissions = [
+            (
+                "can_manage_question_bank",
+                "Can create, edit, and retire question bank questions",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        """Keep the qnum allocator counter in step on every save path.
+
+        The question-bank create view allocates qnums through
+        ``QuestionIdSequence`` itself; this override covers paths that
+        bypass the view (e.g. Django admin) so the counter never lags
+        behind the highest qnum in use.  That is what guarantees a deleted
+        question's qnum is never re-allocated, even if it was the highest
+        one.
+
+        The counter is advanced on *every* save, not only inserts: editing
+        the primary key in Django admin makes Django try an UPDATE that
+        affects no rows and fall back to an INSERT under the new pk while
+        ``_state.adding`` stays False, so an insert-gated sync would miss
+        it and could later re-issue that qnum.  The ``__lt`` guard below
+        keeps the counter monotonic, so this is a no-op for updates whose
+        qnum is already recorded.
+        """
+        QuestionIdSequence.objects.get_or_create(id=1)
+        # Single conditional UPDATE: the ``__lt`` guard keeps the counter
+        # monotonic even if two concurrent saves commit out of order,
+        # unlike a read-modify-write in Python.
+        QuestionIdSequence.objects.filter(
+            id=1, last_allocated_qnum__lt=self.qnum
+        ).update(last_allocated_qnum=self.qnum)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         text = self.question_text
         return f"Q{self.qnum}: {text[:50]}..."
+
+
+class QuestionIdSequence(models.Model):
+    """Singleton, persistent, monotonic allocator for ``Question.qnum``.
+
+    ``MAX(qnum) + 1`` would reuse identifiers whenever the highest-numbered
+    question is deleted (e.g. via Django admin), which could silently rebind
+    historical answers to an unrelated new question.  This row is locked with
+    ``select_for_update()`` during allocation and its counter never decreases,
+    so allocated qnums are never reused even if questions are deleted.  It is
+    seeded from the existing ``MAX(qnum)`` in migration 0014 and kept in step
+    by ``Question.save()`` on every save path (including admin primary-key
+    changes); the allocator also compares it against the live ``MAX(qnum)``
+    at allocation time so pre-existing questions cannot collide with it.
+    """
+
+    id = models.PositiveIntegerField(primary_key=True, default=1)
+    last_allocated_qnum = models.PositiveIntegerField(
+        default=0, help_text="Highest qnum ever allocated; never decreases."
+    )
+
+    class Meta:
+        verbose_name = "question ID sequence"
+        verbose_name_plural = "question ID sequence"
+
+    def __str__(self):
+        return f"question qnum sequence (last allocated: {self.last_allocated_qnum})"
 
 
 # Templates or ad-hoc tests
@@ -113,6 +185,31 @@ class WrittenTestTemplateQuestion(models.Model):
 
 
 class WrittenTestAttempt(models.Model):
+    """A student's attempt at a written test.
+
+    Attempts follow an explicit lifecycle (issue #1193):
+
+    - ``in_progress``: created when the student starts the test.  The question
+      content shown to the student is captured in :attr:`question_snapshot` at
+      this moment so that later edits to the question bank cannot change what
+      the student saw — or how the test is graded.
+    - ``completed``: the student submitted their answers and the attempt was
+      finalized.  Completed attempts are the only ones shown in histories and
+      on result pages.
+
+    A student may retake a test after completing an attempt, so a
+    template/student pair does *not* identify a unique historical attempt; at
+    most one attempt per template/student may be ``in_progress`` at a time
+    (enforced by a database-level partial unique constraint).
+    """
+
+    STATUS_IN_PROGRESS = "in_progress"
+    STATUS_COMPLETED = "completed"
+    STATUS_CHOICES = [
+        (STATUS_IN_PROGRESS, "In progress"),
+        (STATUS_COMPLETED, "Completed"),
+    ]
+
     template = models.ForeignKey(
         WrittenTestTemplate, on_delete=models.PROTECT, related_name="attempts"
     )
@@ -136,14 +233,49 @@ class WrittenTestAttempt(models.Model):
     time_taken = models.DurationField(
         null=True, blank=True, help_text="Duration student took to complete the test"
     )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_IN_PROGRESS,
+        help_text="In-progress attempts are resumable; completed attempts are final.",
+    )
+    question_snapshot = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Immutable copy of the test's questions captured when the attempt "
+            "was started. NULL on legacy attempts created before snapshots "
+            "existed."
+        ),
+    )
 
     class Meta:
         permissions = [
             ("delete_any_written_test_attempt", "Can delete any written test attempt"),
             ("view_recent_written_tests", "Can view recent written tests"),
         ]
+        constraints = [
+            # Literal string: the nested Meta class body cannot resolve
+            # STATUS_IN_PROGRESS from the enclosing class scope (class scopes
+            # do not nest for name lookup).
+            models.UniqueConstraint(
+                fields=["template", "student"],
+                condition=Q(status="in_progress"),
+                name="uniq_in_progress_attempt_per_template_student",
+            ),
+        ]
+
+    @property
+    def is_in_progress(self):
+        return self.status == self.STATUS_IN_PROGRESS
+
+    @property
+    def is_completed(self):
+        return self.status == self.STATUS_COMPLETED
 
     def __str__(self):
+        if self.is_in_progress:
+            return f"{self.student} - {self.template.name} (in progress)"
         status = "Passed" if self.passed else "Failed"
         return f"{self.student} - {self.template.name} on {self.date_taken.date()} ({status})"
 

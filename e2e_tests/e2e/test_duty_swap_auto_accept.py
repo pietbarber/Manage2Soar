@@ -118,7 +118,9 @@ class TestDutySwapAutoAccept(DjangoPlaywrightTestCase):
 
         detail_url = f"{self.live_server_url}{reverse('duty_roster:swap_request_detail', args=[swap_request.pk])}"
         self.page.wait_for_url(detail_url)
-        self.page.wait_for_selector("text=Swap: Will take")
+        # Current swap-offer wording: "<strong>Swap:</strong> X takes ..."
+        # (reworded by f642e7eb; the old "Swap: Will take" text no longer renders).
+        self.page.wait_for_selector("text=Swap:")
 
         offer = DutySwapOffer.objects.get(swap_request=swap_request, offered_by=offerer)
         swap_request.refresh_from_db()

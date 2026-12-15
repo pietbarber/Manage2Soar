@@ -244,7 +244,11 @@
 
           <!-- Resources (CMS) - moved into Members dropdown -->
 
-          {% if user.is_authenticated and role_access.training_view %}
+          {# Parent gate: training tools OR question-bank management.  Bank- #}
+          {# managers without training access still need the dropdown to #}
+          {# reach Question Bank; training-only links below stay gated. #}
+          {# (anonymous users get an empty role_access dict, so both keys are false) #}
+          {% if user.is_authenticated and role_access.training_view or role_access.knowledge_test_manage %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" id="instructorDropdown" role="button" data-bs-toggle="dropdown"
               aria-expanded="false">
@@ -265,9 +269,11 @@
               </li>
               {% endif %}
               <li><hr class="dropdown-divider"></li>
+              {% if role_access.training_view %}
               <li class="nav-item">
                 <a class="dropdown-item" href="{% url 'instructors:instructors-dashboard' %}">🏠 Instructor Home</a>
               </li>
+              {% endif %}
               {% if role_access.syllabus_edit %}
               <li class="nav-item">
                 <a class="dropdown-item" href="{% url 'instructors:syllabus_overview' %}">📚 Syllabus Overview</a>
@@ -283,9 +289,11 @@
                 <a class="dropdown-item" href="{% url 'knowledgetest:instructor-recent-tests' %}">📊 Recent Written Tests</a>
               </li>
               {% endif %}
+              {% if role_access.knowledge_test_manage %}
               <li class="nav-item">
-                <!--<a class="dropdown-item" href="{% url 'admin:knowledgetest_question_changelist' %}">📋 Update Test Bank</a>-->
+                <a class="dropdown-item" href="{% url 'knowledgetest:question-bank' %}">📋 Knowledge Test Management</a>
               </li>
+              {% endif %}
 
             </ul>
           </li>
