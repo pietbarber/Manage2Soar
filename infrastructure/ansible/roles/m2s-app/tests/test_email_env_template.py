@@ -5,13 +5,14 @@ from uuid import uuid4
 
 import pytest
 import yaml
-from ansible.plugins.filter.core import to_bool
-from ansible.plugins.filter.mathstuff import intersect
 from jinja2 import Environment
 
+to_bool = pytest.importorskip("ansible.plugins.filter.core").to_bool
+intersect = pytest.importorskip("ansible.plugins.filter.mathstuff").intersect
 
-@pytest.mark.parametrize("managed_mail", [True, False, "true", "false"])
-def test_smtp_route_and_credentials_match_mail_server_mode(managed_mail):
+
+@pytest.mark.parametrize("list_submission", [True, False, "true", "false"])
+def test_smtp_route_and_credentials_match_mail_server_mode(list_submission):
     external_host = "smtp.example.invalid"
     fixture_password = uuid4().hex
     env = Environment()
@@ -20,7 +21,8 @@ def test_smtp_route_and_credentials_match_mail_server_mode(managed_mail):
         (Path(__file__).parents[1] / "templates/env.j2").read_text()
     )
     rendered = template.render(
-        mail_server_enabled=managed_mail,
+        mail_server_enabled=True,
+        m2s_use_local_list_submission=list_submission,
         m2s_email_backend="django.core.mail.backends.smtp.EmailBackend",
         m2s_email_host=external_host,
         m2s_email_port=2525,
@@ -39,7 +41,7 @@ def test_smtp_route_and_credentials_match_mail_server_mode(managed_mail):
     )
     assert settings["EMAIL_HOST_PASSWORD"] == fixture_password
     assert settings["EMAIL_TIMEOUT"] == "20"
-    if to_bool(managed_mail):
+    if to_bool(list_submission):
         assert settings["EMAIL_HOST"] == "127.0.0.1"
         assert settings["EMAIL_PORT"] == "10026"
         assert settings["EMAIL_USE_TLS"] == "false"
@@ -51,16 +53,27 @@ def test_smtp_route_and_credentials_match_mail_server_mode(managed_mail):
         assert settings["EMAIL_HOST_USER"] == "external-user"
 
 
-@pytest.mark.parametrize("key", ["EMAIL_HOST", "EMAIL_PORT", "EMAIL_USE_TLS", "EMAIL_USE_SSL", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD", "UNRELATED"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "EMAIL_HOST",
+        "EMAIL_PORT",
+        "EMAIL_USE_TLS",
+        "EMAIL_USE_SSL",
+        "EMAIL_HOST_USER",
+        "EMAIL_HOST_PASSWORD",
+        "UNRELATED",
+    ],
+)
 def test_managed_mail_rejects_extra_environment_connection_overrides(key):
-    tasks = yaml.safe_load(
-        (Path(__file__).parents[1] / "tasks/main.yml").read_text()
-    )
+    tasks = yaml.safe_load((Path(__file__).parents[1] / "tasks/main.yml").read_text())
     guard = tasks[0]
     env = Environment()
     env.filters.update(bool=to_bool, intersect=lambda a, b: intersect(env, a, b))
-    assert env.compile_expression(guard["when"])(mail_server_enabled=True)
-    assert not env.compile_expression(guard["when"])(mail_server_enabled=False)
+    assert env.compile_expression(guard["when"])(m2s_use_local_list_submission=True)
+    assert not env.compile_expression(guard["when"])(
+        m2s_use_local_list_submission=False
+    )
     assert env.compile_expression(guard["ansible.builtin.assert"]["that"][0])(
         m2s_extra_env_vars={key: "override"}
     ) == (key == "UNRELATED")
@@ -72,10 +85,15 @@ def test_local_listener_requires_auth_and_uses_trusted_filter(rspamd):
     env = Environment()
     env.filters["bool"] = to_bool
     template = env.from_string((postfix / "templates/master.cf.j2").read_text())
-    rendered = template.render(postfix_local_submission_enabled=True, postfix_rspamd_enabled=rspamd)
+    rendered = template.render(
+        postfix_local_submission_enabled=True, postfix_rspamd_enabled=rspamd
+    )
     local = rendered.split("127.0.0.1:10026 inet", 1)[1].split("# Pickup service", 1)[0]
     for restriction in ("client", "recipient", "relay"):
-        assert f"smtpd_{restriction}_restrictions=permit_sasl_authenticated,reject" in local
+        assert (
+            f"smtpd_{restriction}_restrictions=permit_sasl_authenticated,reject"
+            in local
+        )
     assert "smtpd_tls_security_level=none" in local
     assert "smtpd_sasl_auth_enable=yes" in local
     assert "milter_macro_daemon_name=ORIGINATING" in local
@@ -94,13 +112,53 @@ def test_relay_credentials_use_vault_defaults_and_allow_overrides(explicit):
     env = Environment()
     vault_password = uuid4().hex
     override_password = uuid4().hex
-    variables = dict(vault_smtp_relay_username="provider-user", vault_smtp_relay_password=vault_password)
+    variables = dict(
+        vault_smtp_relay_username="provider-user",
+        vault_smtp_relay_password=vault_password,
+    )
     for key in ("smtp_relay_username", "smtp_relay_password"):
         variables[key] = env.from_string(defaults[key]).render(variables)
     if explicit:
-        variables.update(smtp_relay_username="override-user", smtp_relay_password=override_password)
-    rendered = env.from_string((postfix / "templates/sasl_passwd.j2").read_text()).render(
-        variables, smtp_relay_host="smtp.example.invalid", smtp_relay_port=2525
+        variables.update(
+            smtp_relay_username="override-user", smtp_relay_password=override_password
+        )
+    rendered = env.from_string(
+        (postfix / "templates/sasl_passwd.j2").read_text()
+    ).render(variables, smtp_relay_host="smtp.example.invalid", smtp_relay_port=2525)
+    expected = (
+        f"override-user:{override_password}"
+        if explicit
+        else f"provider-user:{vault_password}"
     )
-    expected = f"override-user:{override_password}" if explicit else f"provider-user:{vault_password}"
     assert f"[smtp.example.invalid]:2525 {expected}" in rendered
+
+
+def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
+    role = Path(__file__).parents[1]
+    playbook = yaml.safe_load(
+        (role.parents[1] / "playbooks/single-host.yml").read_text()
+    )[0]
+    defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+    relay = next(
+        task
+        for task in playbook["pre_tasks"]
+        if task["name"]
+        == "Require an explicit relay decision for an external SMTP cutover"
+    )
+    env = Environment()
+    env.filters["bool"] = to_bool
+    use_local = env.from_string(defaults["m2s_use_local_list_submission"])
+    assert (
+        use_local.render(mail_server_enabled=True, mail_server_receive_enabled=False)
+        == "False"
+    )
+    assert (
+        use_local.render(mail_server_enabled=True, mail_server_receive_enabled=True)
+        == "True"
+    )
+    decision = env.compile_expression(relay["ansible.builtin.assert"]["that"])
+    assert not decision(m2s_allow_direct_mail_delivery=False)
+    assert decision(
+        smtp_relay_host="relay.example.invalid", m2s_allow_direct_mail_delivery=False
+    )
+    assert decision(m2s_allow_direct_mail_delivery=True)

@@ -4,8 +4,8 @@ import subprocess
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
 import yaml
-from ansible.plugins.filter.core import to_bool
 from jinja2 import Environment
 
 ROLE_DIR = Path(__file__).parents[1]
@@ -145,6 +145,8 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
         )
         < names.index("Publish the verified Django environment")
         < names.index("Activate Gunicorn only after the configured mail route is ready")
+        < names.index("Wait for Django before completing the mail cutover")
+        < names.index("Sync inbound aliases after Django is ready")
         < names.index("Clear pending Gunicorn restart after successful switch")
     )
     assert all(
@@ -207,6 +209,7 @@ def test_staged_environment_pending_file_is_cleaned_up_after_publish():
 
 
 def test_environment_staging_is_opt_in_for_the_coordinating_playbook():
+    to_bool = pytest.importorskip("ansible.plugins.filter.core").to_bool
     defaults = yaml.safe_load((ROLE_DIR / "defaults/main.yml").read_text())
     playbooks = ROLE_DIR.parents[1] / "playbooks"
     single_host = yaml.safe_load((playbooks / "single-host.yml").read_text())[0]
@@ -235,8 +238,8 @@ def test_environment_staging_is_opt_in_for_the_coordinating_playbook():
     )
 
     opt_in = env.from_string(single_host["vars"]["m2s_stage_mail_environment"])
-    assert opt_in.render(mail_server_enabled=True) == "True"
-    assert opt_in.render(mail_server_enabled=False) == "False"
+    assert opt_in.render(m2s_use_local_list_submission=True) == "True"
+    assert opt_in.render(m2s_use_local_list_submission=False) == "False"
 
 
 def test_identical_second_deploy_does_not_request_gunicorn_restart(tmp_path):
@@ -296,6 +299,7 @@ def test_loopback_smtp_verification_does_not_force_check_mode():
 
 
 def test_application_preparation_retries_without_a_new_checkout():
+    to_bool = pytest.importorskip("ansible.plugins.filter.core").to_bool
     tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
     by_name = {task["name"]: task for task in tasks}
     env = Environment()
@@ -366,6 +370,25 @@ def test_mail_only_cutover_blocks_while_application_preparation_is_pending():
             ]
         }
         assert ready(m2s_pending_preparation=status) is expected
+
+
+def test_partial_mail_deploy_checks_preparation_before_writing_environment():
+    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    names = [task["name"] for task in tasks]
+    check = tasks[names.index("Check unfinished application preparation")]
+    gate = tasks[
+        names.index("Require completed preparation in partial mail deployments")
+    ]
+    assert (
+        names.index(check["name"])
+        < names.index(gate["name"])
+        < names.index("Deploy Django environment file")
+    )
+    assert {"mail", "postfix"} <= set(check["tags"]) & set(gate["tags"])
+    assert "m2s_stage_mail_environment" not in str(gate["when"])
+    ready = Environment().compile_expression(gate["ansible.builtin.assert"]["that"])
+    assert not ready(m2s_preparation_status={"results": [{"stat": {"exists": True}}]})
+    assert ready(m2s_preparation_status={"results": [{"stat": {"exists": False}}]})
 
 
 def test_single_host_env_docs_describe_literal_values():

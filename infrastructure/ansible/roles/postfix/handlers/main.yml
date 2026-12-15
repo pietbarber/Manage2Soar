@@ -11,11 +11,6 @@
     name: postfix
     state: reloaded
 
-- name: Postmap virtual domains
-  ansible.builtin.command:
-    cmd: postmap {{ postfix_config_dir }}/virtual_domains
-  changed_when: true
-
 - name: Postmap virtual aliases
   ansible.builtin.command:
     cmd: postmap {{ postfix_config_dir }}/virtual

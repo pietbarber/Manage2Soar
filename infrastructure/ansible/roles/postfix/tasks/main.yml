@@ -245,7 +245,28 @@
     dest: "{{ postfix_config_dir }}/virtual_domains"
     group: postfix
     mode: "0640"
-  notify: Postmap virtual domains
+  register: postfix_virtual_domains
+
+- name: Check virtual domain source and lookup table timestamps
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - virtual_domains
+    - virtual_domains.db
+  register: postfix_virtual_domain_map
+
+- name: Build the Postfix virtual domain lookup table
+  ansible.builtin.command:
+    argv:
+      - postmap
+      - "hash:{{ postfix_config_dir }}/virtual_domains"
+  when: >-
+    postfix_virtual_domains.changed or
+    not postfix_virtual_domain_map.results[1].stat.exists or
+    postfix_virtual_domain_map.results[1].stat.mtime < postfix_virtual_domain_map.results[0].stat.mtime
 
 - name: Create initial empty virtual aliases file
   ansible.builtin.copy:

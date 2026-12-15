@@ -5,8 +5,8 @@
   ansible.builtin.assert:
     that:
       - m2s_extra_env_vars | default({}) | intersect(['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_USE_SSL', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD']) | length == 0
-    fail_msg: "Remove SMTP connection keys from m2s_extra_env_vars; managed mail uses authenticated loopback submission. Configure the outbound provider with smtp_relay_* instead."
-  when: mail_server_enabled | default(false) | bool
+    fail_msg: "Remove SMTP connection keys from m2s_extra_env_vars; inbound lists use authenticated loopback submission. Configure the outbound provider with smtp_relay_* instead."
+  when: m2s_use_local_list_submission | bool
   tags: [mail, postfix]
 
 - name: Create Gunicorn restart marker directory
@@ -185,6 +185,16 @@
     - "{{ m2s_app_preparation_markers.migrate }}"
     - "{{ m2s_app_preparation_markers.collectstatic }}"
   register: m2s_preparation_status
+  tags: [mail, postfix]
+
+- name: Require completed preparation in partial mail deployments
+  ansible.builtin.assert:
+    that: not (m2s_preparation_status.results | selectattr('stat.exists') | list | length)
+    fail_msg: >-
+      Application preparation is incomplete. Rerun the full single-host
+      deployment before applying mail settings or restarting Gunicorn.
+  when: git_result is not defined or git_result is skipped
+  tags: [mail, postfix]
 
 - name: Select application preparation steps for this deployment
   ansible.builtin.set_fact:

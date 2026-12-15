@@ -9,13 +9,16 @@ so test behavior stays aligned with the deployed script.
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import uuid
 from email.message import EmailMessage
 from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, cast
-from unittest.mock import mock_open, patch
+from unittest.mock import Mock, mock_open, patch
 
 import pytest
 import yaml
@@ -475,6 +478,37 @@ def load_template_namespace():
 def get_callable(namespace, name):
     """Return a named callable from dynamic template namespace."""
     return cast(Callable[..., Any], namespace[name])
+
+
+def test_trusted_closeout_reinjects_only_postfix_expanded_subscriber_addresses():
+    ns = load_template_namespace()
+    list_address = "members@skylinesoaring.org"
+    sender = "noreply@skylinesoaring.org"
+    subscribers = ["first@example.invalid", "second@example.invalid"]
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = list_address
+    msg.set_content("Closeout notice")
+    smtp = Mock()
+    smtp_factory = Mock(return_value=smtp)
+    # Postfix supplies the original list plus each already-expanded recipient
+    # to the trusted filter. Capture the SMTP envelope the filter reinjects.
+    ns["smtplib"] = SimpleNamespace(SMTP=smtp_factory, SMTPException=OSError)
+    ns["_load_routing_snapshot"] = lambda: ({list_address}, set(), {})
+    for subscriber in subscribers:
+        ns["sys"] = SimpleNamespace(
+            argv=["rewriter", "dummy", sender, list_address, subscriber, "trusted"],
+            stdin=SimpleNamespace(buffer=BytesIO(msg.as_bytes())),
+            stderr=Mock(),
+            exit=sys.exit,
+        )
+        with pytest.raises(SystemExit) as exited:
+            get_callable(ns, "main")()
+        assert exited.value.code == 0
+    assert [call.args[:2] for call in smtp.sendmail.call_args_list] == [
+        (sender, [subscriber]) for subscriber in subscribers
+    ]
+    assert all(call.args == ("127.0.0.1", 10025) for call in smtp_factory.call_args_list)
 
 
 def test_administrative_forward_not_detected_as_list(tmp_path):

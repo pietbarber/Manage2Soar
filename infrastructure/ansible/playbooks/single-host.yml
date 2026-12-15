@@ -31,7 +31,7 @@
     # Fallback only; inventory/group_vars may override m2s_share_apt_cache.
     m2s_apt_cache_sharing_default: true
     # This playbook verifies Postfix before publishing the staged environment.
-    m2s_stage_mail_environment: "{{ mail_server_enabled | default(false) | bool }}"
+    m2s_stage_mail_environment: "{{ m2s_use_local_list_submission | bool }}"
 
   pre_tasks:
     - name: Reset package-index refresh state for this deployment
@@ -75,11 +75,23 @@
     - name: Require authenticated SMTP credentials for trusted Django submission
       ansible.builtin.assert:
         that:
-          - vault_email_host_password is defined and vault_email_host_password | length > 0
-        fail_msg: "Set vault_email_host_password when the mail server is enabled; Django must authenticate on Postfix submission."
-      when: mail_server_enabled | default(false) | bool
-      no_log: true
-      tags: [mail, postfix]
+          - vault_email_host_password | default('') | trim | length > 0
+          - vault_email_host_password | default('') is not match('(?i)^change_me')
+        fail_msg: "Set a private vault_email_host_password for Django's local Postfix login. The example placeholder is not valid."
+      when: (m2s_use_local_list_submission | bool) or ((mail_server_enabled | default(false) | bool) and (m2s_smtp_host_is_local | bool))
+      tags: [app, application, mail, postfix]
+
+    - name: Require an explicit relay decision for an external SMTP cutover
+      ansible.builtin.assert:
+        that: (smtp_relay_host | default('') | trim | length > 0) or (m2s_allow_direct_mail_delivery | bool)
+        fail_msg: >-
+          Django currently has an external SMTP host configured. Set smtp_relay_host
+          and the relay credentials before switching inbound list mail to Postfix,
+          or set m2s_allow_direct_mail_delivery to true if direct delivery is intended.
+      when:
+        - m2s_use_local_list_submission | bool
+        - not (m2s_smtp_host_is_local | bool)
+      tags: [app, application, mail, postfix]
 
   roles:
     # PostgreSQL database
@@ -99,11 +111,13 @@
       tags: [mail, postfix]
       vars:
         postfix_rspamd_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
-        postfix_local_submission_enabled: true
+        postfix_local_submission_enabled: "{{ m2s_use_local_list_submission | bool }}"
         postfix_filter_group_defer_migration: true
-        smtp_auth_users:
-          - username: "{{ m2s_email_username | default('m2s-app') }}"
-            password: "{{ vault_email_host_password }}"
+        smtp_auth_users: >-
+          {{ [{'username': m2s_email_username | default('m2s-app'),
+               'password': vault_email_host_password}]
+             if (m2s_use_local_list_submission | bool) or (m2s_smtp_host_is_local | bool)
+             else [] }}
       when: mail_server_enabled | default(false) | bool
 
     - role: opendkim
@@ -119,6 +133,9 @@
       vars:
         m2s_mail_sync_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
         m2s_mail_sync_receive_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
+        m2s_mail_sync_defer_initial: >-
+          {{ (m2s_stage_mail_environment | bool)
+             and (ansible_run_tags | intersect(['all', 'tagged', 'mail', 'postfix']) | length > 0) }}
         dev_mode_enabled: "{{ email_dev_mode | default(false) }}"
         dev_mode_redirect_to: "{{ email_dev_mode_redirect_to | default('') }}"
       when: mail_server_enabled | default(false) | bool
@@ -206,7 +223,7 @@
       # Do NOT add check_mode: false here: in check mode the environment
       # template task never stages .env.pending, so the loader would exit
       # non-zero on the missing file and fail every dry run.
-      when: mail_server_enabled | default(false) | bool
+      when: m2s_stage_mail_environment | bool
       tags: [app, application, mail, postfix]
 
     - name: Publish the verified Django environment
@@ -220,7 +237,7 @@
       diff: false
       register: published_django_environment
       when:
-        - mail_server_enabled | default(false) | bool
+        - m2s_stage_mail_environment | bool
         - not ansible_check_mode
       tags: [app, application, mail, postfix]
 
@@ -231,7 +248,39 @@
         enabled: true
         daemon_reload: true
       when:
-        - (mail_server_enabled | default(false) | bool) or pending_gunicorn_restart.stat.exists
+        - (m2s_stage_mail_environment | bool) or pending_gunicorn_restart.stat.exists
+      register: gunicorn_mail_activation
+      tags: [app, application, mail, postfix]
+
+    - name: Wait for Django before completing the mail cutover
+      ansible.builtin.uri:
+        url: "http://{{ 'localhost' if m2s_gunicorn_bind.startswith('unix:') else m2s_gunicorn_bind | replace('0.0.0.0:', '127.0.0.1:') | replace('[::]:', '[::1]:') }}/health/"
+        unix_socket: "{{ m2s_gunicorn_bind[5:] if m2s_gunicorn_bind.startswith('unix:') else omit }}"
+        headers:
+          Host: "{{ m2s_domain }}"
+        status_code: 200
+        use_proxy: false
+        timeout: 3
+      register: m2s_django_health
+      retries: 12
+      delay: 5
+      until: m2s_django_health.status | default(0) == 200
+      when:
+        - not ansible_check_mode
+        - (gunicorn_mail_activation is changed) or pending_gunicorn_restart.stat.exists or (m2s_mail_sync_initial_deferred | default(false) | bool)
+      tags: [app, application, mail, postfix]
+
+    - name: Sync inbound aliases after Django is ready
+      ansible.builtin.command:
+        argv: ["{{ m2s_sync_dir }}/sync-aliases.py"]
+      register: m2s_deferred_sync
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: m2s_deferred_sync.rc == 0
+      when:
+        - m2s_mail_sync_initial_deferred | default(false) | bool
+        - not ansible_check_mode
       tags: [app, application, mail, postfix]
 
     - name: Clear pending Gunicorn restart after successful switch
@@ -329,9 +378,13 @@
 
           {% if mail_server_enabled | default(false) %}
           Mail Server: Enabled (Postfix + OpenDKIM)
+          {% if m2s_use_local_list_submission | bool %}
             - SMTP Host: 127.0.0.1
             - SMTP Port: 10026 (loopback only) with SMTP AUTH
             - Django -> Postfix: authenticated trusted submission
+          {% else %}
+            - Django SMTP: {{ m2s_email_host }}:{{ m2s_email_port }}
+          {% endif %}
             - Postfix -> relay (optional): uses SMTP2GO/relay credentials for outbound authentication/TLS
             - See DKIM DNS record above
           {% else %}

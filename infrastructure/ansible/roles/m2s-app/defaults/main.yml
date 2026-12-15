@@ -102,14 +102,16 @@ m2s_db_name: "{{ postgresql_database }}"
 m2s_db_user: "{{ postgresql_user }}"
 
 # Email settings (defaults)
-# With mail_server_enabled, env.j2 selects authenticated loopback-only 127.0.0.1:10026.
-# Host/port/TLS below apply only when the managed mail server is disabled.
-# Configure the managed Postfix outbound provider with smtp_relay_* instead.
+# Inbound list deployments submit to loopback Postfix. Otherwise Django keeps
+# the configured SMTP host, port, and TLS settings.
 m2s_email_backend: "django.core.mail.backends.smtp.EmailBackend"
 m2s_email_host: "localhost"
 m2s_email_port: 587
 m2s_email_use_tls: "{{ mail_server_enabled | default(false) | bool }}"
 m2s_email_timeout: 20
+m2s_use_local_list_submission: "{{ (mail_server_enabled | default(false) | bool) and (mail_server_receive_enabled | default(false) | bool) }}"
+m2s_smtp_host_is_local: "{{ (m2s_email_host | lower) in ['localhost', '127.0.0.1', '::1', (mail_hostname | default(m2s_domain | default('')) | lower)] }}"
+m2s_allow_direct_mail_delivery: false
 
 # Match the base/GKE database connection controls while keeping local PostgreSQL
 # compatible by default. Remote PostgreSQL deployments can require TLS.

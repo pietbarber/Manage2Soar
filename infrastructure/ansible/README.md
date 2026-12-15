@@ -361,7 +361,7 @@ Add the SMTP password to your vault:
 vault_email_host_password: "generate-with-openssl-rand"
 ```
 
-**NOTE**: `vault_email_host_password` authenticates Django to the managed Postfix listener at `127.0.0.1:10026`. This listener is loopback-only and uses SMTP AUTH without TLS; public port 587 still requires TLS before authentication. Outbound provider credentials are separate (`vault_smtp_relay_username` and `vault_smtp_relay_password`).
+For send-only deployments, Django keeps the configured SMTP host and port. The default local Postfix route uses TLS and SMTP AUTH on port 587. If Django connects directly to an external SMTP provider, supply that provider's username and password instead.
 ### DNS Records Required
 
 After deployment, add these DNS records:
@@ -438,7 +438,7 @@ Check delivery at [mail-tester.com](https://www.mail-tester.com) for spam score.
 
 ### Django Email Configuration
 
-The deployment automatically configures Django to use the local Postfix server:
+Deployments with both mail flags enabled configure Django to submit through the local Postfix list listener:
 
 ```yaml
 # Automatically set in .env
@@ -450,7 +450,7 @@ EMAIL_HOST_USER: m2s-app@your-mail-domain
 EMAIL_HOST_PASSWORD: "<vault_email_host_password>"
 ```
 
-**Note**: With managed mail enabled, Django uses the local authenticated listener even if legacy `m2s_email_host`, port, or TLS overrides point to an external provider. SMTP connection keys in `m2s_extra_env_vars` are rejected. Deploy both the application and mail roles when migrating; an application-only deployment cannot install the new listener. Local mailing lists expand before outbound relay delivery.
+If Django previously submitted directly to a provider, configure `smtp_relay_host` and its credentials for Postfix before switching. Set `m2s_allow_direct_mail_delivery: true` only if direct MX delivery is intended. Deploy both the application and mail roles together so the loopback listener is installed before Django switches routes. Postfix expands local mailing lists before relaying their messages.
 
 For a credential rotation that must keep mail available through a failed deployment, set a new `m2s_email_username` along with the new `vault_email_host_password`. Keep the previous SASL account until the new route is active. Changing the password for the same username replaces it in Postfix before Django picks up the new value, so a deployment failure can interrupt mail until the deployment succeeds.
 
