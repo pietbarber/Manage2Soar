@@ -144,8 +144,11 @@ def reopen_billing_period(request, period_id):
 @treasurer_required
 def billing_period_list(request):
     periods = list(BillingPeriod.objects.prefetch_related("events__actor"))
+    totals_by_month = _billing_period_totals_by_month() if periods else {}
     for period in periods:
-        totals = _billing_period_totals(period)
+        totals = totals_by_month.get(
+            (period.year, period.month), {"debit_total": 0, "credit_total": 0}
+        )
         period.debit_total = totals["debit_total"]
         period.credit_total = totals["credit_total"]
     can_review_split_requests = has_logsheet_finance_access(request.user)
@@ -197,6 +200,28 @@ def _billing_period_totals(period):
             output_field=amount_field,
         ),
     )
+
+
+def _billing_period_totals_by_month():
+    amount_field = DecimalField(max_digits=12, decimal_places=2)
+    totals = LedgerEntry.objects.values(
+        "effective_date__year", "effective_date__month"
+    ).annotate(
+        debit_total=Coalesce(
+            Sum("amount", filter=Q(effect=LedgerEntry.Effect.DEBIT)),
+            Value(0, output_field=amount_field),
+            output_field=amount_field,
+        ),
+        credit_total=Coalesce(
+            Sum("amount", filter=Q(effect=LedgerEntry.Effect.CREDIT)),
+            Value(0, output_field=amount_field),
+            output_field=amount_field,
+        ),
+    )
+    return {
+        (row["effective_date__year"], row["effective_date__month"]): row
+        for row in totals
+    }
 
 
 @billing_app_required

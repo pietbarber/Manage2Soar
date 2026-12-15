@@ -24,8 +24,27 @@ SMTP_TIMEOUT_SECONDS = 15
 
 def queue_split_email(split_request):
     """Call inside the transaction that saves the split request change."""
-    FlightSplitEmailOutbox.objects.create(
-        split_request=split_request, request_status=split_request.status
+    recipients = [
+        (
+            split_request.requested_member
+            if split_request.status == FlightSplitRequest.Status.PENDING
+            else split_request.requester
+        )
+    ]
+    if (
+        split_request.status == FlightSplitRequest.Status.ACCEPTED
+        and split_request.resolution_reason.startswith("Treasurer override by ")
+    ):
+        recipients.append(split_request.requested_member)
+    FlightSplitEmailOutbox.objects.bulk_create(
+        [
+            FlightSplitEmailOutbox(
+                split_request=split_request,
+                request_status=split_request.status,
+                recipient=recipient,
+            )
+            for recipient in dict.fromkeys(recipients)
+        ]
     )
 
 
@@ -49,7 +68,9 @@ def process_split_email_outbox(limit, *, deadline):
             job = (
                 jobs.select_for_update(skip_locked=True, of=("self",))
                 .select_related(
-                    "split_request__requester", "split_request__requested_member"
+                    "split_request__requester",
+                    "split_request__requested_member",
+                    "recipient",
                 )
                 .filter(pk=job_id)
                 .first()
@@ -67,12 +88,16 @@ def process_split_email_outbox(limit, *, deadline):
                         split_request.status == FlightSplitRequest.Status.PENDING
                         and split_request.expires_at > timezone.now()
                     ):
-                        sent = _send_split_request_email(split_request)
+                        sent = _send_split_request_email(
+                            split_request, recipient=job.recipient
+                        )
                     else:
                         logger.info("Skipping obsolete split invitation job %s", job.pk)
                         sent = None
                 else:
-                    sent = _send_split_request_resolution_email(split_request)
+                    sent = _send_split_request_resolution_email(
+                        split_request, recipient=job.recipient
+                    )
                 if sent == 0:
                     raise RuntimeError("Email backend reported no delivery")
             except Exception:
@@ -90,9 +115,9 @@ def process_split_email_outbox(limit, *, deadline):
             job.save(update_fields=["attempt_count", "processed_at", "next_attempt_at"])
 
 
-def _send_split_request_email(split_request):
+def _send_split_request_email(split_request, *, recipient=None):
     """Notify the proposed payer of a new split request."""
-    recipient = split_request.requested_member
+    recipient = recipient or split_request.requested_member
     if not recipient.email:
         raise RuntimeError("Split request recipient has no email address.")
     config = SiteConfiguration.objects.first()
@@ -125,20 +150,14 @@ def _send_split_request_email(split_request):
     )
 
 
-def _send_split_request_resolution_email(split_request):
-    recipient = split_request.requester
+def _send_split_request_resolution_email(split_request, *, recipient=None):
+    recipient = recipient or split_request.requester
     status = split_request.get_status_display()
     treasurer_approval = (
         split_request.status == FlightSplitRequest.Status.ACCEPTED
         and split_request.resolution_reason.startswith("Treasurer override by ")
     )
-    recipients = [recipient]
-    if treasurer_approval:
-        recipients.append(split_request.requested_member)
-    recipient_list = list(
-        dict.fromkeys(member.email for member in recipients if member.email)
-    )
-    if not recipient_list:
+    if not recipient.email:
         raise RuntimeError("Split request requester has no email address.")
     config = SiteConfiguration.objects.first()
     site_url = get_canonical_url(config)
@@ -165,7 +184,7 @@ def _send_split_request_resolution_email(split_request):
             "logsheet/emails/flight_split_resolution.txt", context
         ),
         from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=recipient_list,
+        recipient_list=[recipient.email],
         fail_silently=False,
         connection=get_connection(timeout=SMTP_TIMEOUT_SECONDS),
         html_message=render_to_string(

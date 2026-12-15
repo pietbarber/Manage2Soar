@@ -679,6 +679,13 @@ class FlightSplitEmailOutbox(models.Model):
     """A split notification queued in the same transaction as the request change."""
 
     split_request = models.ForeignKey(FlightSplitRequest, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(
+        Member,
+        on_delete=models.CASCADE,
+        related_name="flight_split_email_jobs",
+        null=True,
+        blank=True,
+    )
     request_status = models.CharField(
         max_length=10, choices=FlightSplitRequest.Status.choices
     )
