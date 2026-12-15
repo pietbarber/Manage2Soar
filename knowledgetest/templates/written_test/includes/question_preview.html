@@ -9,9 +9,9 @@ and attachment link — mirroring what a student sees on the quiz. HTML is
 sanitised on save (QuestionForm.clean), so it is rendered with |safe per the
 repo convention (see includes/result_question.html).
 {% endcomment %}
-{# cms-content applies the club-wide responsive table/image constraints
-   (static/css/cms-responsive.css) so wide TinyMCE content cannot overflow
-   or be clipped inside the editor modal. #}
+{# cms-content applies the club-wide responsive table/image constraints    #}
+{# (static/css/cms-responsive.css) so wide TinyMCE content cannot overflow #}
+{# or be clipped inside the editor modal.                                  #}
 <div class="cms-content border rounded p-3 bg-white">
   {% if q.is_retired %}
     <div class="mb-2"><span class="badge bg-warning text-dark">Retired — excluded from new tests</span></div>
