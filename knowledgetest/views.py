@@ -800,6 +800,9 @@ class WrittenTestSubmitView(View):
 
     def _notify_completion(self, request, tmpl, attempt, asn):
         """Notify the assigning instructor and the test creator (best-effort)."""
+        if Notification is None:
+            # Notifications app not installed; nothing to notify.
+            return
         try:
             student_name = getattr(request.user, "full_display_name", str(request.user))
             score_pct = (
@@ -842,6 +845,104 @@ class WrittenTestSubmitView(View):
             logger.error(f"Failed to send test completion notifications: {e}")
 
 
+# Question fields compared between an attempt's snapshot and the current
+# question-bank version when rendering a completed result (issue #1193).
+SNAPSHOT_COMPARISON_FIELDS = (
+    "question_text",
+    "option_a",
+    "option_b",
+    "option_c",
+    "option_d",
+    "correct_answer",
+    "explanation",
+    "media_path",
+    "category_code",
+)
+
+_MISSING_QUESTION_MARKER = "missing"
+
+
+def _comparison_value(value):
+    """Normalize snapshot/live values so None and "" compare equal."""
+    return "" if value is None else value
+
+
+def _snapshot_question_entries(snapshot):
+    """Parse one snapshot into ``(qnum, entry)`` pairs, skipping malformed ones.
+
+    A corrupted or legacy ``question_snapshot`` (non-dict entries, missing
+    or non-integer ``qnum`` keys, a null ``questions`` list) degrades to
+    the entries it can interpret instead of raising a 500 on the result
+    page.
+    """
+    if not isinstance(snapshot, dict):
+        return []
+    entries = []
+    for entry in snapshot.get("questions") or []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            qnum = int(entry["qnum"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        entries.append((qnum, entry))
+    return entries
+
+
+def compare_snapshot_with_bank(snapshot):
+    """Compare one attempt's snapshot against the current question bank.
+
+    Returns a mapping of qnum -> list of changed field names; a qnum whose
+    question no longer exists in the bank maps to ``["missing"]``.  The
+    comparison is keyed on **this attempt's own snapshot** — never on the
+    template/student pair, since retakes mean one pair can map to several
+    historical attempts.
+    """
+    entries = _snapshot_question_entries(snapshot)
+    qnums = [qnum for qnum, _ in entries]
+    current = {}
+    for row in Question.objects.filter(qnum__in=qnums).values(
+        "qnum",
+        "question_text",
+        "option_a",
+        "option_b",
+        "option_c",
+        "option_d",
+        "correct_answer",
+        "explanation",
+        "media",
+        "category__code",
+    ):
+        current[row["qnum"]] = {
+            "question_text": row["question_text"],
+            "option_a": row["option_a"],
+            "option_b": row["option_b"],
+            "option_c": row["option_c"],
+            "option_d": row["option_d"],
+            "correct_answer": row["correct_answer"],
+            "explanation": row["explanation"],
+            # FileField .values() yields the stored path, matching the
+            # snapshot's media_path.
+            "media_path": row["media"],
+            "category_code": row["category__code"],
+        }
+    changes = {}
+    for qnum, snap_q in entries:
+        live = current.get(qnum)
+        if live is None:
+            changes[qnum] = [_MISSING_QUESTION_MARKER]
+            continue
+        changed = [
+            field
+            for field in SNAPSHOT_COMPARISON_FIELDS
+            if _comparison_value(snap_q.get(field))
+            != _comparison_value(live.get(field))
+        ]
+        if changed:
+            changes[qnum] = changed
+    return changes
+
+
 @method_decorator(active_member_required, name="dispatch")
 class WrittenTestResultView(DetailView):
     model = WrittenTestAttempt
@@ -866,25 +967,72 @@ class WrittenTestResultView(DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         attempt = self.object
-        # Map answers by question id so the snapshot branch of the template
-        # can iterate every snapshot question (including unanswered ones).
-        # Question qnum is the PK, so answer rows join by qnum.
+        # Map answers by question id so the template can iterate every
+        # snapshot question (including unanswered ones).  Question qnum is
+        # the PK, so answer rows join by qnum.
         answers_by_qnum = {ans.question_id: ans for ans in attempt.answers.all()}
         context["answers_by_qnum"] = answers_by_qnum
         snapshot = attempt.question_snapshot or None
+        if snapshot is not None and not isinstance(snapshot, dict):
+            # Corrupted or hand-pasted non-dict snapshot: degrade to the
+            # legacy banner path instead of raising on .get() below.
+            snapshot = None
         context["snapshot"] = snapshot
         context["uses_snapshot"] = snapshot is not None
+        # Contextual question editing (issue #1193): viewers with question
+        # bank access get an Edit action per question; saving affects future
+        # tests only and never touches this attempt's snapshot.
+        can_manage_bank = has_question_bank_management_access(self.request.user)
+        context["can_manage_bank"] = can_manage_bank
+        snapshot_changes = {}
         if snapshot:
-            # Question qnum is the PK, so answer rows join by qnum. Combine
-            # every snapshot question with its answer (None = not answered)
-            # so the template can render unanswered questions too.
-            context["snapshot_rows"] = [
-                {"question": q, "answer": answers_by_qnum.get(q["qnum"])}
-                for q in snapshot.get("questions", [])
-            ]
+            # Per-attempt comparison of the snapshot against the current
+            # bank — never keyed on the template/student pair.
+            snapshot_changes = compare_snapshot_with_bank(snapshot)
+            context["snapshot_changes"] = snapshot_changes
+            # Combine every snapshot question with its answer (None = not
+            # answered) so the template can render unanswered questions too.
+            result_rows = []
+            for qnum, q in _snapshot_question_entries(snapshot):
+                changed_fields = snapshot_changes.get(qnum, [])
+                # A question that no longer exists in the bank cannot be
+                # edited — QuestionEditView would 404 — so no edit action
+                # is offered for it (the snapshot row still renders).
+                question_missing = _MISSING_QUESTION_MARKER in changed_fields
+                result_rows.append(
+                    {
+                        "question": q,
+                        "answer": answers_by_qnum.get(qnum),
+                        "question_changed": qnum in snapshot_changes,
+                        "changed_fields": changed_fields,
+                        "edit_url": (
+                            reverse("knowledgetest:question-edit", args=[qnum])
+                            if can_manage_bank and not question_missing
+                            else None
+                        ),
+                    }
+                )
+            context["result_rows"] = result_rows
             context["snapshot_pass_percentage"] = snapshot.get(
                 "pass_percentage", float(attempt.template.pass_percentage)
             )
+        else:
+            # Legacy attempt without a snapshot: the live question content is
+            # shown under the existing banner.  No comparison is possible.
+            context["result_rows"] = [
+                {
+                    "question": ans.question,
+                    "answer": ans,
+                    "question_changed": False,
+                    "changed_fields": [],
+                    "edit_url": (
+                        reverse("knowledgetest:question-edit", args=[ans.question_id])
+                        if can_manage_bank
+                        else None
+                    ),
+                }
+                for ans in attempt.answers.select_related("question").all()
+            ]
         return context
 
 
@@ -1162,6 +1310,22 @@ def _isoformat_or_empty(value):
     return value.isoformat() if value else ""
 
 
+def _parse_qnum(search):
+    """Return ``int(search)`` for a plain ASCII digit string, else ``None``.
+
+    ``str.isdigit()`` is True for unicode digits (e.g. ``"²"``) and for
+    digit strings longer than ``sys.get_int_max_str_digits()``, all of
+    which make ``int()`` raise ``ValueError`` — that would surface as an
+    unhandled HTTP 500 on the question-bank search.
+    """
+    if search and search.isascii() and search.isdigit():
+        try:
+            return int(search)
+        except ValueError:
+            return None
+    return None
+
+
 class QuestionBankAccessMixin:
     """Capability gate for the question-bank views (issue #1193).
 
@@ -1176,21 +1340,6 @@ class QuestionBankAccessMixin:
         if not has_question_bank_management_access(request.user):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
-
-
-def _parse_qnum(search):
-    """Return ``int(search)`` when it is a safely parseable qnum, else None.
-
-    ``str.isdigit()`` also accepts characters like "²" and digit strings
-    longer than Python's int() conversion limit, so the conversion must be
-    guarded to avoid a 500 on a malformed ``q`` query parameter.
-    """
-    if search.isdigit():
-        try:
-            return int(search)
-        except ValueError:
-            return None
-    return None
 
 
 @method_decorator(active_member_required, name="dispatch")
@@ -1244,9 +1393,11 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
 class QuestionCreateView(QuestionBankAccessMixin, View):
     """Create a question-bank question (GET = editor fragment, POST = save).
 
-    ``qnum`` is allocated insert-only: aggregate-max inside a transaction
-    with a bounded retry on ``IntegrityError``, so concurrent creators never
-    collide and numbers are never reused (even after deletion).
+    ``qnum`` is allocated insert-only: a persistent high-water mark
+    (``QuestionIdSequence``) inside a transaction with a bounded retry on
+    ``IntegrityError``, so concurrent creators never collide and numbers
+    are never reused — not even after the highest-numbered question is
+    deleted (see ``QuestionIdSequence``).
     """
 
     template_name = "written_test/includes/question_edit_form.html"
@@ -1258,6 +1409,11 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
             self.template_name,
             {
                 "form": form,
+                # The form has a model field named "media" (Question.media
+                # FileField), which shadows form.media (the asset bundle)
+                # in template variable lookup, so the bundle is passed
+                # explicitly.
+                "form_media": form.media,
                 "question": None,
                 "mode": "create",
                 "form_action_url": reverse("knowledgetest:question-create"),
@@ -1302,9 +1458,10 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
         """Insert a new question with a freshly allocated qnum.
 
         Each attempt runs in its own transaction so a failed insert rolls
-        back cleanly before the next allocation.  ``Storage.save`` resets
-        uploaded files to position zero, so re-saving media across retries
-        is safe.
+        back cleanly before the next allocation (the sequence advance is
+        part of the same transaction, so a rolled-back attempt does not
+        burn a number).  ``Storage.save`` resets uploaded files to
+        position zero, so re-saving media across retries is safe.
         """
         last_error = None
         for _attempt in range(QNUM_ALLOCATION_RETRIES):
@@ -1330,6 +1487,12 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
                     # when the pk is already set, which would silently
                     # overwrite a question another creator inserted with the
                     # same qnum instead of raising IntegrityError.
+                    # Trade-off: the sequence lock taken above is held
+                    # while save() writes any attachment to storage.
+                    # Question creation is rare, so the brief serialisation
+                    # (attempt saves wait on Question.save()'s UPDATE of
+                    # the same row) is accepted rather than splitting the
+                    # transaction and widening the allocation race.
                     question.save(force_insert=True)
                     return question
             except IntegrityError as exc:
@@ -1337,6 +1500,11 @@ class QuestionCreateView(QuestionBankAccessMixin, View):
                 # a freshly allocated number.
                 last_error = exc
                 continue
+        # The loop body either returns or records an IntegrityError on every
+        # pass, so last_error is always set here; the fallback only guards a
+        # hypothetical zero-retry configuration.
+        if last_error is None:  # pragma: no cover
+            last_error = IntegrityError("qnum allocation exhausted retries")
         raise last_error
 
 
@@ -1366,6 +1534,9 @@ class QuestionEditView(QuestionBankAccessMixin, View):
             self.template_name,
             {
                 "form": form,
+                # See QuestionCreateView.get — form.media is shadowed by
+                # the form's "media" file field, so it is passed explicitly.
+                "form_media": form.media,
                 "question": question,
                 "mode": "edit",
                 "form_action_url": reverse("knowledgetest:question-edit", args=[qnum]),

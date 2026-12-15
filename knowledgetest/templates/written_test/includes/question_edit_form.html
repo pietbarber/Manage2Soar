@@ -1,3 +1,4 @@
+{% load static %}
 {% comment %}
 Question editor modal content fragment (issue #1193).
 
@@ -9,6 +10,8 @@ loads the fragment's script tags (TinyMCE) and initialises the editors.
 Expected context:
   form           - bound/unbound QuestionForm (includes hidden
                    original_last_updated token for stale-edit detection)
+  form_media     - form.media asset bundle (must NOT be rendered as
+                   {{ form.media }} — the form's "media" field shadows it)
   question       - Question instance when editing, None when creating
   mode           - "create" or "edit"
   form_action_url - POST target for the edit form
@@ -26,10 +29,12 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
   </h5>
   <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
 </div>
+{# novalidate: the modal submits via AJAX and renders server-side #}
+{# QuestionForm errors inline; native bubbles would block that flow. #}
 {# Flex-column chain so .modal-body can scroll inside .modal-dialog-scrollable: #}
 {# the form must shrink (min-height:0) and the body must own the overflow. #}
 <form method="post" action="{{ form_action_url }}" enctype="multipart/form-data"
-      id="questionEditorForm" data-question-form data-success-action="reload"
+      id="questionEditorForm" data-question-form data-success-action="reload" novalidate
       style="display:flex; flex-direction:column; flex:1 1 auto; min-height:0; overflow:hidden;">
   {% csrf_token %}
   <div class="modal-body" style="flex:1 1 auto; min-height:0; overflow-y:auto;">
@@ -86,4 +91,16 @@ includes/question_edit_modal.html, so it provides its own header/body/footer.
   <button type="submit" form="questionEditorForm" class="btn btn-primary" id="questionEditorSaveBtn">💾 Save question</button>
   <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
 </div>
-{{ form.media }}
+{# NOT {{ form.media }}: the form has a model field named "media" (the #}
+{# Question.media FileField), and template lookup resolves form.media to #}
+{# that field via __getitem__ before falling back to the attribute — the #}
+{# asset bundle would silently never render. The view passes it as #}
+{# form_media instead. #}
+{{ form_media }}
+{# Project TinyMCE wrapper (insertpdf button, PDF-embed sandboxing, YouTube #}
+{# embed fix) — like every other editor surface in the repo, it must load #}
+{# after the TinyMCE core and before tinymce.init is called. The modal #}
+{# loader (js/question-editor-modal.js) loads fragment scripts in document #}
+{# order and only then initialises the injected editors, so this tag is #}
+{# enough to wrap init for the modal. #}
+<script src="{% static 'js/tinymce-youtube-fix.js' %}"></script>

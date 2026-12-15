@@ -409,16 +409,22 @@
         originalContentHTML = content.innerHTML;
         bound = true;
 
-        // Bootstrap's focus trap listens for focusin on the document and
-        // pulls stray focus back into the modal.  TinyMCE renders its
-        // Link/Image dialogs in .tox-tinymce-aux, which is attached to
-        // <body> — outside the modal — so the trap would fight those
-        // dialogs.  This listener is registered before the modal is ever
-        // shown (the trap registers on show), so it runs first, and it
-        // swallows the event only for focus inside TinyMCE aux containers.
+        // Let TinyMCE dialogs work inside the Bootstrap modal.
+        // Bootstrap's FocusTrap listens for focusin on `document` and pulls
+        // focus back to the modal whenever the target falls outside it —
+        // including TinyMCE's Link/Image/Media/Code dialogs, which mount
+        // under `.tox-tinymce-aux` appended to document.body.  Stopping
+        // propagation here (our listener is registered at page load, before
+        // the trap's listener registers when the modal opens) is the
+        // documented TinyMCE/Bootstrap integration:
+        // https://www.tiny.cloud/docs/tinymce/latest/bootstrap-zip/
         document.addEventListener('focusin', function (event) {
-            var target = event.target;
-            if (target && target.closest && target.closest('.tox-tinymce-aux')) {
+            if (
+                event.target.closest &&
+                event.target.closest(
+                    '.tox-tinymce, .tox-tinymce-aux, .moxman-window, .tam-assetmanager-root'
+                ) !== null
+            ) {
                 event.stopImmediatePropagation();
             }
         });

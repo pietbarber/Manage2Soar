@@ -1,10 +1,12 @@
 # knowledgetest/management/commands/import_legacy_tests.py
+from datetime import datetime, time, timezone
+
 import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from knowledgetest.models import Question, QuestionCategory
+from knowledgetest.models import Question, QuestionCategory, QuestionIdSequence
 from members.models import Member
 
 
@@ -49,6 +51,20 @@ class Command(BaseCommand):
                 rows = cursor.fetchall()
 
                 with transaction.atomic():
+                    # Acquire the qnum sequence lock BEFORE touching any
+                    # question rows, so this import and the UI allocator
+                    # always take locks in the same order (sequence ->
+                    # question).  Taking the sequence lock only at the
+                    # end (via the conditional update below) could
+                    # deadlock against a concurrent question creation:
+                    # the allocator holds the sequence lock while
+                    # inserting a question row this import waits to
+                    # upsert, while the import waits for the sequence
+                    # lock the allocator holds.
+                    QuestionIdSequence.objects.get_or_create(id=1)
+                    QuestionIdSequence.objects.select_for_update().get(id=1)
+
+                    max_imported_qnum = 0
                     for row in rows:
                         (
                             qnum,
@@ -99,7 +115,16 @@ class Command(BaseCommand):
                                 "option_d": d,
                                 "correct_answer": answer.strip()[0] if answer else "",
                                 "explanation": explanation or "",
-                                "last_updated": lastupdated,
+                                # Legacy lastupdated is date-only; coerce
+                                # explicitly to aware UTC midnight instead of
+                                # relying on silent date->datetime adaptation.
+                                "last_updated": (
+                                    datetime.combine(
+                                        lastupdated, time.min, tzinfo=timezone.utc
+                                    )
+                                    if lastupdated
+                                    else None
+                                ),
                                 # set FK via member instance
                                 "updated_by": member,
                             },
@@ -112,7 +137,20 @@ class Command(BaseCommand):
                             q.save(update_fields=["updated_by"])
                             action = "updated"
 
+                        max_imported_qnum = max(max_imported_qnum, q.qnum)
                         self.stdout.write(f"Question {qnum}: {action}")
+
+                    if rows:
+                        # This is a supported non-UI insert path: qnums
+                        # assigned here bypass the allocator, so advance
+                        # the persistent high-water mark to cover them
+                        # (a number is never burned by a rolled-back
+                        # import because this runs in the same
+                        # transaction).  The __lt guard keeps the mark
+                        # monotonic, matching Question.save()'s contract.
+                        QuestionIdSequence.objects.filter(
+                            id=1, last_allocated_qnum__lt=max_imported_qnum
+                        ).update(last_allocated_qnum=max_imported_qnum)
         finally:
             conn.close()
             self.stdout.write(self.style.SUCCESS("Legacy import complete."))

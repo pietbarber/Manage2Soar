@@ -26,6 +26,7 @@ from knowledgetest.models import (
     Question,
     QuestionCategory,
     QuestionIdSequence,
+    WrittenTestAttempt,
     WrittenTestTemplate,
 )
 from knowledgetest.permissions import (
@@ -553,6 +554,167 @@ class QnumAllocationTests(TestCase):
         assert Question.objects.filter(qnum=13).exists()
         assert Question.objects.filter(qnum=12).count() == 1
 
+    def test_deleting_highest_question_does_not_free_its_qnum(self):
+        # The high-water mark must survive deletion: if the highest
+        # allocated question is deleted, the next creation must NOT reuse
+        # its number (historical snapshots reference qnums).
+        from knowledgetest.views import QuestionCreateView
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+
+        first = QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+        first_qnum = first.qnum
+        Question.objects.filter(qnum=first_qnum).delete()
+        # Fresh form: BaseModelForm.save(commit=False) returns the same
+        # cached instance on subsequent calls.
+        second_form = QuestionForm(data=_valid_question_data(self.category))
+        assert second_form.is_valid(), second_form.errors
+        second = QuestionCreateView._save_with_allocated_qnum(second_form, self.manager)
+
+        assert second.qnum > first_qnum
+        assert not Question.objects.filter(qnum=first_qnum).exists()
+        assert Question.objects.filter(qnum=second.qnum).exists()
+
+    def _snapshot_attempt_for(self, questions, username="qal-snapshot-student"):
+        """Template + completed attempt whose snapshot references questions.
+
+        Returns the attempt; the snapshot keeps the qnums alive after the
+        question rows are deleted.
+        """
+        template = WrittenTestTemplate.objects.create(
+            name=f"Snapshot attempt {username}", created_by=self.manager
+        )
+        for order, question in enumerate(questions, start=1):
+            template.questions.add(question, through_defaults={"order": order})
+        student = Member.objects.create_user(
+            username=username,
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        from knowledgetest.views import build_question_snapshot
+
+        return WrittenTestAttempt.objects.create(
+            template=template,
+            student=student,
+            status=WrittenTestAttempt.STATUS_COMPLETED,
+            question_snapshot=build_question_snapshot(template),
+        )
+
+    def _allocate(self):
+        from knowledgetest.views import QuestionCreateView
+
+        form = QuestionForm(data=_valid_question_data(self.category))
+        assert form.is_valid(), form.errors
+        return QuestionCreateView._save_with_allocated_qnum(form, self.manager)
+
+    def test_qnum_retained_only_in_snapshot_is_not_reused(self):
+        # Review scenario: a question inserted outside the allocator
+        # (direct row, e.g. fixture/legacy), referenced by a retained
+        # attempt snapshot, then deleted before the first UI creation.
+        # Question.save() folds its qnum into QuestionIdSequence on
+        # insert, so deleting the row does not free the number.
+        deleted_qnum = 650
+        question = _make_question(deleted_qnum, self.category)
+        self._snapshot_attempt_for([question])
+        question.delete()  # through-row cascades; the snapshot survives
+        assert not Question.objects.filter(qnum=deleted_qnum).exists()
+
+        created = self._allocate()
+
+        assert created.qnum > deleted_qnum
+        assert Question.objects.filter(qnum=created.qnum).exists()
+
+    def test_legacy_import_advances_sequence_and_blocks_reuse(self):
+        # The legacy import is the supported non-UI insert path: it must
+        # advance the high-water mark, and an imported question deleted
+        # before the first UI creation must not have its number reused.
+        from django.core.management import call_command
+
+        category_rows = [("QAL", "Allocation")]
+        question_rows = [
+            (
+                900,  # qnum
+                "QAL",  # code
+                "Imported legacy question?",
+                "A",
+                "B",
+                "C",
+                "D",
+                "A",  # answer
+                "Because.",  # explanation
+                None,  # lastupdated
+                None,  # updatedby
+            )
+        ]
+        with mock.patch(
+            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+        ) as fake_connect:
+            cursor = (
+                fake_connect.return_value.cursor.return_value.__enter__.return_value
+            )
+            cursor.fetchall.side_effect = [category_rows, question_rows]
+            call_command("import_legacy_tests")
+
+        assert Question.objects.filter(qnum=900).exists()
+        assert QuestionIdSequence.objects.get(id=1).last_allocated_qnum >= 900
+
+        Question.objects.filter(qnum=900).delete()
+        created = self._allocate()
+        assert created.qnum > 900
+
+    def test_legacy_import_locks_sequence_before_touching_questions(self):
+        # Deadlock avoidance: the import and the UI allocator must take
+        # locks in the same order (sequence -> question).  Record the
+        # order of DB operations and assert the sequence row lock is
+        # acquired before the first question upsert.
+        from django.core.management import call_command
+
+        category_rows = [("QAL", "Allocation")]
+        question_rows = [
+            (
+                901,  # qnum
+                "QAL",  # code
+                "Imported legacy question?",
+                "A",
+                "B",
+                "C",
+                "D",
+                "A",  # answer
+                "Because.",  # explanation
+                None,  # lastupdated
+                None,  # updatedby
+            )
+        ]
+
+        events = []
+        real_lock = QuestionIdSequence.objects.select_for_update
+        real_question_get_or_create = Question.objects.get_or_create
+
+        def spy_lock(*args, **kwargs):
+            events.append("seq_lock")
+            return real_lock(*args, **kwargs)
+
+        def spy_question_get_or_create(*args, **kwargs):
+            events.append("question_upsert")
+            return real_question_get_or_create(*args, **kwargs)
+
+        with mock.patch(
+            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+        ) as fake_connect, mock.patch.object(
+            QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
+        ), mock.patch.object(
+            Question.objects, "get_or_create", side_effect=spy_question_get_or_create
+        ):
+            cursor = (
+                fake_connect.return_value.cursor.return_value.__enter__.return_value
+            )
+            cursor.fetchall.side_effect = [category_rows, question_rows]
+            call_command("import_legacy_tests")
+
+        assert "seq_lock" in events
+        assert events.index("seq_lock") < events.index("question_upsert")
+
 
 @pytest.mark.django_db
 class QuestionEditViewTests(TestCase):
@@ -591,6 +753,20 @@ class QuestionEditViewTests(TestCase):
         content = response.content.decode()
         assert 'name="original_last_updated"' in content
         assert token in content
+
+    def test_fragment_loads_tinymce_wrapper_after_core(self):
+        """Regression: modal editors must get the project TinyMCE wrapper
+        (insertpdf button, PDF-embed sandboxing, YouTube fix), loaded after
+        the TinyMCE core so it can wrap ``tinymce.init`` beforehand."""
+        self.client.force_login(self.manager)
+        response = self.client.get(self._edit_url())
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "js/tinymce-youtube-fix.js" in content
+        # form.media renders the TinyMCE core before the wrapper: the modal
+        # loader (question-editor-modal.js) loads fragment scripts in
+        # document order, so the wrapper must appear after the core.
+        assert content.index("js/tinymce-youtube-fix.js") > content.index("tinymce")
 
     def test_fresh_token_save_succeeds_and_stamps_audit_fields(self):
         token = self._stamp_revision()

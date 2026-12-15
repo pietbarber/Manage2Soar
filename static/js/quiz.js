@@ -12,13 +12,15 @@
   // image-only option (e.g. a diagram) has no text but is still valid.
   function hasOptionContent(html) {
     if (!html) return false;
-    const source = String(html);
-    const text = source
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/<[^>]*>/g, '')
-      .trim();
-    if (text) return true;
-    return /<img\b/i.test(source);
+    // Parse into a detached document purely to inspect the option: parsed
+    // nodes are inert (scripts never run) and the document is never
+    // inserted into the page.  Hand-rolled tag stripping would be an
+    // incomplete sanitization (CodeQL js/incomplete-multi-character-sanitization).
+    const doc = new DOMParser().parseFromString(String(html), 'text/html');
+    const body = doc.body;
+    if (!body) return false;
+    if (body.textContent.trim()) return true;
+    return Boolean(body.querySelector('img'));
   }
 
   function Quiz({ questions, initialAnswers }) {
