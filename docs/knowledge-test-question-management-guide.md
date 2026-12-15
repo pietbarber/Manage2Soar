@@ -59,8 +59,10 @@ a notification whose link opens the bank **with that question highlighted**
 
 ### Step 1: Open the Editor
 1. Click **New Question** on the bank page
-2. A modal editor opens with a rich-text (TinyMCE) editor and a live
-   **student preview** pane
+2. A modal editor opens with a rich-text (TinyMCE) editor. There is no live
+   preview while you type: when **editing** an existing question, a read-only
+   pane at the bottom shows the currently *saved* version for reference, and
+   it does not reflect your unsaved changes
 
 ### Step 2: Fill in the Form
 - **Category**: required
@@ -82,7 +84,9 @@ pointing at the right question.
 
 1. Find the question in the bank (search or filter)
 2. Click the **✏️ Edit** button on its row — the same modal editor opens,
-   pre-filled with the current content
+   pre-filled with the current content. A read-only pane below the form shows
+   the saved version as students see it; it stays on the old content until you
+   save
 3. Change what you need and **Save**
 
 ### "This question was modified by another instructor"
@@ -217,8 +221,9 @@ since the attempt.
   are protected snapshots
 - **Retire, don't ask for deletion**: retired questions stay out of new
   tests without breaking history
-- **Check the preview pane** before saving — what you see there is what the
-  student sees
+- **Review the editor fields** before saving — the modal has no live preview
+  of unsaved changes (the pane in the edit modal shows the previously saved
+  version, not your edits)
 - **Write good explanations**: they're part of the snapshot students see
   after submitting
 
