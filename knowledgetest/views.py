@@ -1342,21 +1342,6 @@ class QuestionBankAccessMixin:
         return super().dispatch(request, *args, **kwargs)
 
 
-def _parse_qnum(search):
-    """Return ``int(search)`` when it is a safely parseable qnum, else None.
-
-    ``str.isdigit()`` also accepts characters like "²" and digit strings
-    longer than Python's int() conversion limit, so the conversion must be
-    guarded to avoid a 500 on a malformed ``q`` query parameter.
-    """
-    if search.isdigit():
-        try:
-            return int(search)
-        except ValueError:
-            return None
-    return None
-
-
 @method_decorator(active_member_required, name="dispatch")
 class QuestionBankListView(QuestionBankAccessMixin, ListView):
     """Question-bank list with search, category/retirement filters.
