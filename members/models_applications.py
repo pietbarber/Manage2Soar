@@ -3,7 +3,7 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from tinymce.models import HTMLField
 
@@ -15,6 +15,51 @@ from members.constants.locations import (
 from siteconfig.models import SiteConfiguration
 
 US_STATE_CODES = {code for code, _ in US_STATE_CHOICES}
+
+DEFAULT_NEW_MEMBER_STATUS = "Probationary Member"
+
+
+class SSAMemberConflict(Exception):
+    """
+    Raised when an application's SSA member number already belongs to an
+    existing Member record.
+
+    Carries the conflicting ``member`` so callers can show the reviewer the
+    existing record (name, ID, status) instead of surfacing a raw database
+    uniqueness error. See issue #1061.
+    """
+
+    def __init__(self, member):
+        self.member = member
+        super().__init__(
+            f"SSA member number already belongs to {member} "
+            f"(#{member.pk}, {member.membership_status})."
+        )
+
+
+def resolve_new_member_status():
+    """Return the club's configured initial membership status for new members."""
+    config = SiteConfiguration.objects.first()
+    if config and getattr(config, "new_member_status", None):
+        return config.new_member_status
+    return DEFAULT_NEW_MEMBER_STATUS
+
+
+def find_member_by_ssa_number(number):
+    """
+    Return the Member whose SSA_member_number matches ``number``, or None.
+
+    The search deliberately includes inactive and historical members: an
+    applicant may already appear in flight records under the same SSA number.
+    Returns None for blank input.
+    """
+    # Local import to avoid circular imports at module level.
+    from members.models import Member
+
+    number = (number or "").strip()
+    if not number:
+        return None
+    return Member.objects.filter(SSA_member_number__iexact=number).first()
 
 
 class MembershipApplication(models.Model):
@@ -292,14 +337,17 @@ class MembershipApplication(models.Model):
         null=True, blank=True, help_text="Position on the waiting list (if applicable)"
     )
 
-    # When approved, link to the created member account
-    member_account = models.OneToOneField(
+    # When approved, link to the member account (created by the approval, or
+    # an existing member record reused after an SSA-number match, #1061).
+    # A ForeignKey rather than OneToOneField so a member reused here may
+    # already be linked from an earlier approved application.
+    member_account = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="membership_application",
-        help_text="Member account created when application was approved",
+        related_name="membership_applications",
+        help_text="Member account linked when the application was approved",
     )
 
     class Meta:
@@ -430,10 +478,176 @@ class MembershipApplication(models.Model):
 
         return True
 
-    def approve_application(self, reviewed_by=None):
+    def _map_application_country(self):
         """
-        Approve the application and create a member account.
-        Returns the created Member instance.
+        Map the application's country to the Member.country value.
+
+        Returns ``(address_lines, member_country)`` where ``address_lines``
+        are the street lines (plus any unmapped country value, kept rather
+        than dropped) and ``member_country`` is the two-character code or None.
+        """
+        address_lines = [
+            line for line in (self.address_line1, self.address_line2) if line
+        ]
+        country = (self.country or "").strip()
+        country_key = country.upper()
+        member_country = COUNTRY_CODE_TO_MEMBER.get(
+            country_key
+        ) or COUNTRY_NAME_TO_MEMBER.get(country_key)
+        if country and not member_country:
+            # Keep legacy or custom country values that cannot fit into the
+            # two-character Member.country field instead of dropping them.
+            address_lines.append(country)
+        return address_lines, member_country
+
+    def _apply_application_fields(self, member, *, skip_blanks=False):
+        """
+        Copy contact and aviation information from the application onto a member.
+
+        With ``skip_blanks=True`` (the reuse path), blank application values
+        never erase existing member data. With ``skip_blanks=False`` (the
+        create path) the member is new, so values are applied unconditionally.
+        """
+
+        def apply(field, value):
+            if skip_blanks and not (value or "").strip():
+                return
+            setattr(member, field, value)
+
+        apply("middle_initial", self.middle_initial)
+        apply("name_suffix", self.name_suffix)
+        apply("phone", self.phone)
+        apply("mobile_phone", self.mobile_phone)
+
+        # Member.address holds the street lines; city, state, ZIP and
+        # recognized countries have their own fields.
+        address_lines, member_country = self._map_application_country()
+        apply("address", "\n".join(address_lines))
+        apply("city", self.city)
+        # state_code only accepts US state codes. Anything else (a province,
+        # a spelled-out state, any non-US region) goes in state_freeform.
+        state = (self.state or "").strip()
+        if not (skip_blanks and not state):
+            if self.country in ("USA", "US") and state.upper() in US_STATE_CODES:
+                member.state_code = state.upper()
+                member.state_freeform = ""
+            else:
+                member.state_code = ""
+                member.state_freeform = state
+        apply("zip_code", self.zip_code)
+        if member_country:
+            member.country = member_country
+        elif not skip_blanks:
+            member.country = ""
+
+        # Aviation information
+        if self.pilot_certificate_number:
+            member.pilot_certificate_number = self.pilot_certificate_number
+        if not skip_blanks or self.glider_rating != "none":
+            member.glider_rating = self.glider_rating
+
+    def _sync_emergency_contact(self, member, *, skip_blanks=False):
+        """
+        Update or create the member's emergency contact from the application.
+
+        Does nothing when the application has no emergency contact name. On
+        the reuse path an existing contact row is updated (never duplicated)
+        and blank application fields never erase existing contact data.
+        """
+        from members.models import EmergencyContact
+
+        if not self.emergency_contact_name:
+            return
+
+        values = {
+            "name": self.emergency_contact_name,
+            "relationship": self.emergency_contact_relationship,
+            "mobile_phone": self.emergency_contact_phone,
+        }
+        existing = member.emergency_contacts.order_by("id").first()
+        if existing:
+            for field, value in values.items():
+                if skip_blanks and not (value or "").strip():
+                    continue
+                setattr(existing, field, value)
+            existing.save(
+                update_fields=[
+                    "name",
+                    "relationship",
+                    "mobile_phone",
+                    "updated_at",
+                ]
+            )
+        else:
+            EmergencyContact.objects.create(member=member, **values)
+
+    def _record_approval(self, member, reviewed_by):
+        """Link the application to the approved member and stamp the review."""
+        self.status = "approved"
+        self.member_account = member
+        self.reviewed_by = reviewed_by
+        self.reviewed_at = timezone.now()
+        # ssa_member_number is persisted too: the review form lets a coordinator
+        # correct it, and the member record was created/linked using whatever
+        # value the application carried at approval time.
+        self.save(
+            update_fields=[
+                "status",
+                "member_account",
+                "reviewed_by",
+                "reviewed_at",
+                "ssa_member_number",
+            ]
+        )
+
+    def _approve_into_existing_member(self, member, reviewed_by):
+        """
+        Approve the application by reusing an existing member record (#1061).
+
+        Preserves the member's ID, credentials, role flags and all related
+        records (flight history etc.). Applies the application's reviewed
+        contact information without erasing existing data on blank fields,
+        reactivates the account, and sets the configured new-member status.
+        """
+        # Local imports to avoid circular imports at module level.
+        from members.models import Member
+
+        with transaction.atomic():
+            # Serialize concurrent approvals of the same application and lock
+            # the member row for the duration of the update.
+            locked_application = MembershipApplication.objects.select_for_update().get(
+                pk=self.pk
+            )
+            if locked_application.status == "approved" and (
+                locked_application.member_account_id
+            ):
+                return locked_application.member_account
+
+            member = Member.objects.select_for_update().get(pk=member.pk)
+
+            self._apply_application_fields(member, skip_blanks=True)
+            self._sync_emergency_contact(member, skip_blanks=True)
+
+            # Reuse sets the club's configured new-member status. Member.save()
+            # then reconciles is_active with the club's active-status policy.
+            member.membership_status = resolve_new_member_status()
+            member.is_active = True
+            member.save()
+
+            self._record_approval(member, reviewed_by)
+
+        return member
+
+    def approve_application(self, reviewed_by=None, *, confirm_existing_member=False):
+        """
+        Approve the application and create (or reuse) a member account.
+        Returns the Member instance linked to the application.
+
+        Raises SSAMemberConflict when the application's SSA member number
+        already belongs to an existing member and ``confirm_existing_member``
+        is not set; the caller must then show the reviewer the existing record
+        and retry with confirmation once they have verified it is the same
+        person.
         """
         if not self.can_be_approved():
             raise ValueError(
@@ -448,8 +662,19 @@ class MembershipApplication(models.Model):
         # circular).
         from django.db import IntegrityError
 
-        from members.models import EmergencyContact, Member
+        from members.models import Member
         from members.utils.username import MAX_USERNAME_RETRIES, generate_username
+
+        # Check the SSA number against ALL existing members (including
+        # inactive/historical records) BEFORE creating anything, so a
+        # duplicate-member approval can never silently succeed or fail with a
+        # raw database error (#1061).
+        if self.ssa_member_number and self.ssa_member_number.strip():
+            existing_member = find_member_by_ssa_number(self.ssa_member_number)
+            if existing_member is not None:
+                if not confirm_existing_member:
+                    raise SSAMemberConflict(existing_member)
+                return self._approve_into_existing_member(existing_member, reviewed_by)
 
         # Create the member account, retrying if a race condition produces a
         # username collision between generate_username()'s exists() check and
@@ -466,7 +691,15 @@ class MembershipApplication(models.Model):
                     last_name=self.last_name,
                 )
                 break
-            except IntegrityError:
+            except IntegrityError as exc:
+                # Race backstop: if another approval committed a member with
+                # this SSA number between the check above and the INSERT,
+                # surface the same actionable conflict instead of the raw
+                # database error.
+                if "ssa_member_number" in str(exc):
+                    conflicted = find_member_by_ssa_number(self.ssa_member_number)
+                    if conflicted is not None:
+                        raise SSAMemberConflict(conflicted) from exc
                 # Only retry if this was a username race.  Any other constraint
                 # violation should propagate immediately.
                 if not Member.objects.filter(username=candidate_username).exists():
@@ -478,72 +711,21 @@ class MembershipApplication(models.Model):
             raise RuntimeError("Member account creation did not succeed.")
 
         # Set additional member fields from application
-        member.middle_initial = self.middle_initial
-        member.name_suffix = self.name_suffix
-        member.phone = self.phone
-        member.mobile_phone = self.mobile_phone
-        # Member.address holds the street lines; city, state, ZIP and
-        # recognized countries have their own fields.
-        address_lines = [
-            line for line in (self.address_line1, self.address_line2) if line
-        ]
-        country = (self.country or "").strip()
-        country_key = country.upper()
-        member_country = COUNTRY_CODE_TO_MEMBER.get(
-            country_key
-        ) or COUNTRY_NAME_TO_MEMBER.get(country_key)
-        if country and not member_country:
-            # Keep legacy or custom country values that cannot fit into the
-            # two-character Member.country field instead of dropping them.
-            address_lines.append(country)
-        member.address = "\n".join(address_lines)
-        member.city = self.city
-        # state_code only accepts US state codes. Anything else (a province,
-        # a spelled-out state, any non-US region) goes in state_freeform.
-        state = self.state.strip()
-        if self.country in ("USA", "US") and state.upper() in US_STATE_CODES:
-            member.state_code = state.upper()
-            member.state_freeform = ""
-        else:
-            member.state_code = ""
-            member.state_freeform = state
-        member.zip_code = self.zip_code
-        member.country = member_country or ""
-
-        # Aviation information
-        if self.pilot_certificate_number:
-            member.pilot_certificate_number = self.pilot_certificate_number
-        member.glider_rating = self.glider_rating
+        self._apply_application_fields(member, skip_blanks=False)
         # Store None rather than "" so blank SSA numbers don't collide on the
         # unique constraint.
         member.SSA_member_number = self.ssa_member_number or None
 
         # Set initial membership status (configurable per club)
-        config = SiteConfiguration.objects.first()
-        if config and hasattr(config, "new_member_status"):
-            member.membership_status = config.new_member_status
-        else:
-            member.membership_status = "Probationary Member"  # Default
+        member.membership_status = resolve_new_member_status()
 
         # Member starts as inactive until they complete onboarding
         member.is_active = False
         member.save()
-        if self.emergency_contact_name:
-            EmergencyContact.objects.create(
-                member=member,
-                name=self.emergency_contact_name,
-                relationship=self.emergency_contact_relationship,
-                mobile_phone=self.emergency_contact_phone,
-            )
+        self._sync_emergency_contact(member, skip_blanks=False)
 
         # Update application status
-        self.status = "approved"
-        self.member_account = member
-        self.reviewed_by = reviewed_by
-        self.reviewed_at = timezone.now()
-        self.save(
-            update_fields=["status", "member_account", "reviewed_by", "reviewed_at"]
-        )
+        self._record_approval(member, reviewed_by)
 
         return member
 

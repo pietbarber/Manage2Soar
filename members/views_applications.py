@@ -27,7 +27,11 @@ from .forms_applications import (
     MembershipApplicationForm,
     MembershipApplicationReviewForm,
 )
-from .models_applications import MembershipApplication
+from .models_applications import (
+    MembershipApplication,
+    SSAMemberConflict,
+    find_member_by_ssa_number,
+)
 
 logger = logging.getLogger(__name__)
 APPLICATION_WITHDRAWAL_SALT = "members.application-withdrawal"
@@ -341,6 +345,87 @@ def membership_application_detail(request, application_id):
                             f"Application {application.application_id} approved by {request.user}"
                         )
 
+                    elif review_action == "approve_existing_member":
+                        # Reuse the existing member record that already holds
+                        # this SSA number (#1061). Requires explicit review of
+                        # the member comparison and the confirmation checkbox.
+                        confirmed = bool(
+                            review_form.cleaned_data.get("confirm_same_person")
+                        )
+                        if not confirmed:
+                            messages.error(
+                                request,
+                                "To approve as an existing member, first review the "
+                                "member comparison above and check the confirmation "
+                                "box. Nothing has been changed.",
+                            )
+                        else:
+                            account_already_exists = bool(
+                                application.status == "approved"
+                                and application.member_account_id
+                            )
+                            member = application.approve_application(
+                                reviewed_by=request.user,
+                                confirm_existing_member=True,
+                            )
+                            if not account_already_exists:
+                                transaction.on_commit(
+                                    lambda: _send_account_setup_email_safely(
+                                        member, application.application_id
+                                    )
+                                )
+
+                            if account_already_exists:
+                                messages.success(
+                                    request,
+                                    f"Application was already approved to existing "
+                                    f"member {member} (#{member.pk}).",
+                                )
+                            else:
+                                messages.success(
+                                    request,
+                                    f"Application approved as existing member "
+                                    f"{member} (#{member.pk}, "
+                                    f"'{member.membership_status}'). Their member "
+                                    f"number and history are preserved. An account "
+                                    f"setup email will be attempted after this "
+                                    f"change is saved.",
+                                )
+
+                            logger.info(
+                                "Application %s approved as existing member %s by %s",
+                                application.application_id,
+                                member.pk,
+                                request.user,
+                            )
+
+                    elif review_action == "save_corrections":
+                        # Persist reviewer corrections (e.g. a wrong SSA number)
+                        # without touching the application status.
+                        application.save(
+                            update_fields=["admin_notes", "ssa_member_number"]
+                        )
+                        messages.success(
+                            request,
+                            "Corrections saved. The SSA-number conflict check has "
+                            "been rerun with the updated values.",
+                        )
+                        remaining_conflict = find_member_by_ssa_number(
+                            application.ssa_member_number
+                        )
+                        if remaining_conflict:
+                            messages.info(
+                                request,
+                                f"Note: the SSA number still belongs to an existing "
+                                f"member — {remaining_conflict} "
+                                f"(#{remaining_conflict.pk}, "
+                                f"{remaining_conflict.membership_status}).",
+                            )
+                        logger.info(
+                            f"Application {application.application_id} "
+                            f"corrections saved by {request.user}"
+                        )
+
                     elif review_action == "waitlist":
                         application.add_to_waitlist(reviewed_by=request.user)
                         messages.success(
@@ -406,6 +491,24 @@ def membership_application_detail(request, application_id):
                         application_id=application.application_id,
                     )
 
+            except SSAMemberConflict as conflict:
+                # Actionable message instead of a raw database uniqueness
+                # error: name the existing record and point at the resolution
+                # options on this page (#1061).
+                logger.warning(
+                    "SSA-number conflict approving application %s: %s",
+                    application.application_id,
+                    conflict,
+                )
+                messages.error(
+                    request,
+                    f"Cannot approve: the SSA member number already belongs to "
+                    f"an existing member — {conflict.member} "
+                    f"(#{conflict.member.pk}, {conflict.member.membership_status}). "
+                    f"Review the member comparison below to approve as that "
+                    f"member, or correct the SSA number if this is a different "
+                    f"person.",
+                )
             except Exception as e:
                 logger.error(f"Error processing application review: {e}")
                 messages.error(
@@ -450,6 +553,14 @@ def membership_application_detail(request, application_id):
     else:
         review_form = MembershipApplicationReviewForm(instance=application)
 
+    # When the application's SSA number already belongs to an existing member,
+    # surface that record for comparison (#1061). This data stays on this
+    # manager-only page; it is never passed to the public form or status views.
+    ssa_conflict_member = None
+    if application.status not in ("approved", "rejected"):
+        # Returns None for a blank SSA number.
+        ssa_conflict_member = find_member_by_ssa_number(application.ssa_member_number)
+
     return render(
         request,
         "members/membership_application_detail.html",
@@ -457,6 +568,7 @@ def membership_application_detail(request, application_id):
             "application": application,
             "review_form": review_form,
             "can_modify": can_modify,
+            "ssa_conflict_member": ssa_conflict_member,
         },
     )
 

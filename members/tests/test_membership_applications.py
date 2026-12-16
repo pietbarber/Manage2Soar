@@ -2,6 +2,7 @@
 Tests for the membership application system.
 """
 
+import io
 import itertools
 import re
 from unittest.mock import patch
@@ -11,12 +12,20 @@ import pytest
 from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from members.forms_applications import MembershipApplicationForm
-from members.models import Member
-from members.models_applications import COUNTRY_CODE_TO_MEMBER, MembershipApplication
+from members.models import EmergencyContact, Member
+from members.models_applications import (
+    COUNTRY_CODE_TO_MEMBER,
+    MembershipApplication,
+    SSAMemberConflict,
+    find_member_by_ssa_number,
+    resolve_new_member_status,
+)
 from members.views_applications import _application_withdrawal_token
 
 
@@ -1865,3 +1874,417 @@ def test_approved_member_state(country, state, state_code, state_freeform):
 
     member.refresh_from_db()
     assert (member.state_code, member.state_freeform) == (state_code, state_freeform)
+
+
+# ---------------------------------------------------------------------------
+# Issue #1061: SSA-number conflict detection and reuse of existing members
+# ---------------------------------------------------------------------------
+
+
+def _make_conflict_application(**overrides):
+    """A complete, approvable application carrying SSA member number '1061'."""
+    defaults = dict(
+        first_name="John",
+        last_name="Doe",
+        email="john.doe1061@example.com",
+        phone="555-123-4567",
+        address_line1="123 Main St",
+        city="Anytown",
+        state="CA",
+        zip_code="12345",
+        emergency_contact_name="Jane Doe",
+        emergency_contact_relationship="Spouse",
+        emergency_contact_phone="555-987-6543",
+        soaring_goals="I want to learn to fly gliders",
+        ssa_member_number="1061",
+        agrees_to_terms=True,
+        agrees_to_safety_rules=True,
+        agrees_to_financial_obligations=True,
+    )
+    defaults.update(overrides)
+    return MembershipApplication.objects.create(**defaults)
+
+
+def _make_existing_member(**overrides):
+    """An existing (historical, inactive) member holding SSA number '1061'."""
+    defaults = dict(
+        username="historical.doe",
+        email="hist.doe@example.com",
+        first_name="John",
+        last_name="Doe",
+        password="old-password-hash",
+        SSA_member_number="1061",
+        phone="555-000-0000",
+        membership_status="Non-Member",
+    )
+    defaults.update(overrides)
+    return Member.objects.create_user(**defaults)
+
+
+@pytest.mark.django_db
+class SSAMemberConflictModelTests:
+    """Approval detects SSA conflicts before creating anything (#1061)."""
+
+    def test_non_conflicting_ssa_number_creates_member(self):
+        app = _make_conflict_application(ssa_member_number="9999")
+
+        member = app.approve_application()
+
+        assert member.SSA_member_number == "9999"
+        assert Member.objects.count() == 1
+
+    def test_conflict_raises_and_creates_nothing(self):
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        with pytest.raises(SSAMemberConflict) as exc_info:
+            app.approve_application()
+
+        assert exc_info.value.member.pk == existing.pk
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.count() == 1
+
+    def test_find_member_by_ssa_number_strips_and_matches_case_insensitively(self):
+        existing = _make_existing_member(SSA_member_number="abc-123")
+
+        assert find_member_by_ssa_number(" abc-123 ") == existing
+        assert find_member_by_ssa_number("ABC-123") == existing
+        assert find_member_by_ssa_number("") is None
+        assert find_member_by_ssa_number(None) is None
+
+    def test_find_member_by_ssa_number_includes_inactive_members(self):
+        existing = _make_existing_member()
+
+        # A "Non-Member" record is not an active membership...
+        assert existing.is_active is False
+        # ...but it must still be found as a conflict.
+        assert find_member_by_ssa_number("1061").pk == existing.pk
+
+    def test_confirmed_reuse_preserves_member_and_applies_contact(self):
+        existing = _make_existing_member(
+            mobile_phone="555-222-2222",
+            city="Oldtown",
+            instructor=True,
+        )
+        existing_password = Member.objects.get(pk=existing.pk).password
+        app = _make_conflict_application()  # mobile_phone blank, phone nonblank
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        # Same record: ID, credentials and role flags are untouched.
+        assert member.pk == existing.pk
+        assert member.username == "historical.doe"
+        assert Member.objects.get(pk=member.pk).password == existing_password
+        assert member.instructor is True
+        # Reactivated with the configured new-member status.
+        assert member.is_active is True
+        assert member.membership_status == resolve_new_member_status()
+        # Nonblank application values are applied...
+        assert member.phone == "555-123-4567"
+        assert member.city == "Anytown"
+        # ...but blank application values never erase member data.
+        assert member.mobile_phone == "555-222-2222"
+        assert Member.objects.count() == 1
+
+        app.refresh_from_db()
+        assert app.status == "approved"
+        assert app.member_account_id == existing.pk
+
+    def test_reuse_updates_existing_emergency_contact_without_duplicating(self):
+        existing = _make_existing_member()
+        EmergencyContact.objects.create(
+            member=existing,
+            name="Old Contact",
+            relationship="Kin",
+            mobile_phone="555-111-1111",
+        )
+        app = _make_conflict_application()
+
+        app.approve_application(confirm_existing_member=True)
+
+        contacts = existing.emergency_contacts.order_by("id")
+        assert contacts.count() == 1
+        contact = contacts.first()
+        assert contact.name == "Jane Doe"
+        assert contact.relationship == "Spouse"
+        assert contact.mobile_phone == "555-987-6543"
+
+    def test_reuse_is_idempotent(self):
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        app.approve_application(confirm_existing_member=True)
+        again = app.approve_application(confirm_existing_member=True)
+
+        assert again.pk == existing.pk
+        assert Member.objects.count() == 1
+
+
+class SSAConflictViewTests(TestCase):
+    """Review-page conflict handling: comparison panel, gated reuse, emails."""
+
+    def setUp(self):
+        self.client = Client()
+
+        from siteconfig.models import SiteConfiguration
+
+        if not SiteConfiguration.objects.exists():
+            SiteConfiguration.objects.create(
+                club_name="Test Club",
+                club_abbreviation="TC",
+                domain_name="testclub.com",
+                membership_application_enabled=True,
+            )
+
+    def _login(self, **role):
+        role.setdefault("membership_status", "Full Member")
+        username = role.pop("username", "manager1061")
+        user = Member.objects.create_user(
+            username=username,
+            email=f"{username}@example.com",
+            password="testpass",
+            **role,
+        )
+        self.client.force_login(user)
+        return user
+
+    def _detail_url(self, app):
+        return reverse(
+            "members:membership_application_detail", args=[app.application_id]
+        )
+
+    def test_detail_shows_comparison_panel_to_member_manager(self):
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.get(self._detail_url(app))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, existing.get_full_name())
+        self.assertContains(response, f"Member #{existing.pk}")
+        self.assertContains(response, "Approve as Existing Member")
+        self.assertContains(response, "I have verified this is the same person")
+
+    def test_director_sees_conflict_panel_read_only(self):
+        self._login(username="director1061", director=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.get(self._detail_url(app))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, existing.get_full_name())
+
+    def test_approve_existing_member_requires_confirmation(self):
+        self._login(member_manager=True)
+        _make_existing_member()
+        app = _make_conflict_application()
+        members_before = Member.objects.count()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve_existing_member",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+                # confirm_same_person deliberately omitted
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        self.assertEqual(Member.objects.count(), members_before)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_approve_existing_member_reuses_record_and_emails_once(self):
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        post_data = {
+            "review_action": "approve_existing_member",
+            "admin_notes": "",
+            "ssa_member_number": "1061",
+            "confirm_same_person": "on",
+        }
+        members_before = Member.objects.count()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self._detail_url(app), post_data)
+
+        self.assertEqual(response.status_code, 302)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, existing.pk)
+        self.assertEqual(Member.objects.count(), members_before)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [existing.email])
+
+        # A repeated approval sends no second email.
+        with self.captureOnCommitCallbacks(execute=True):
+            repeat = self.client.post(self._detail_url(app), post_data)
+        self.assertEqual(repeat.status_code, 302)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_plain_approve_with_conflict_shows_actionable_message(self):
+        self._login(member_manager=True)
+        _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Cannot approve", text)
+        self.assertNotIn("UNIQUE constraint failed", text)
+
+    def test_save_corrections_updates_number_and_clears_conflict(self):
+        self._login(member_manager=True)
+        _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_corrections",
+                "admin_notes": "Wrong SSA number on file",
+                "ssa_member_number": "9999",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Wrong SSA number on file")
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(response.context["ssa_conflict_member"])
+
+    def test_public_status_page_does_not_leak_conflict_data(self):
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.get(
+            reverse("members:membership_application_status", args=[app.application_id])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, existing.get_full_name())
+        self.assertNotContains(response, existing.email)
+        self.assertNotContains(response, "Approve as Existing Member")
+
+
+class ReconcileApplicationMemberCommandTests(TestCase):
+    """The one-time #1061 incident reconciliation command."""
+
+    def _make_incident(self):
+        """Recreate the incident: approved application linked to a duplicate."""
+        keep = _make_existing_member()  # historical record with the SSA number
+        # The coordinator removed the SSA number from the application and
+        # re-approved, creating a duplicate member for the same person.
+        app = _make_conflict_application(ssa_member_number="")
+        duplicate = app.approve_application()
+        self.assertEqual(app.member_account_id, duplicate.pk)
+        return app, keep, duplicate
+
+    def _run(self, app, keep, duplicate, **options):
+        out = io.StringIO()
+        call_command(
+            "reconcile_application_member",
+            application_id=app.application_id,
+            keep_member_id=keep.pk,
+            retire_member_id=duplicate.pk,
+            stdout=out,
+            **options,
+        )
+        return out.getvalue()
+
+    def test_dry_run_changes_nothing(self):
+        app, keep, duplicate = self._make_incident()
+
+        output = self._run(app, keep, duplicate)
+
+        self.assertIn("Dry run", output)
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, duplicate.pk)
+        keep.refresh_from_db()
+        self.assertFalse(keep.is_active)
+        duplicate.refresh_from_db()
+        self.assertEqual(duplicate.membership_status, resolve_new_member_status())
+
+    def test_apply_relinks_and_retires_duplicate(self):
+        app, keep, duplicate = self._make_incident()
+
+        output = self._run(app, keep, duplicate, apply=True)
+
+        self.assertIn("Applied", output)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, keep.pk)
+        self.assertIn("Reconciled", app.admin_notes or "")
+        keep.refresh_from_db()
+        self.assertTrue(keep.is_active)
+        self.assertEqual(keep.membership_status, resolve_new_member_status())
+        duplicate.refresh_from_db()
+        self.assertFalse(duplicate.is_active)
+        self.assertEqual(duplicate.membership_status, "Non-Member")
+
+    def test_refuses_when_linked_to_another_member(self):
+        app, keep, duplicate = self._make_incident()
+        other = Member.objects.create_user(
+            username="unrelated1061", email="unrelated1061@example.com"
+        )
+        MembershipApplication.objects.filter(pk=app.pk).update(member_account=other)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("neither", str(ctx.exception))
+
+        # Nothing changed.
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, other.pk)
+        keep.refresh_from_db()
+        self.assertFalse(keep.is_active)
+
+    def test_invalid_arguments_raise_command_error(self):
+        app, keep, duplicate = self._make_incident()
+
+        # Unknown application.
+        with self.assertRaises(CommandError):
+            call_command(
+                "reconcile_application_member",
+                application_id="00000000-0000-0000-0000-000000000000",
+                keep_member_id=keep.pk,
+                retire_member_id=duplicate.pk,
+            )
+
+        # Missing member.
+        with self.assertRaises(CommandError):
+            call_command(
+                "reconcile_application_member",
+                application_id=app.application_id,
+                keep_member_id=keep.pk,
+                retire_member_id=999999,
+            )
+
+        # keep == retire.
+        with self.assertRaises(CommandError):
+            call_command(
+                "reconcile_application_member",
+                application_id=app.application_id,
+                keep_member_id=keep.pk,
+                retire_member_id=keep.pk,
+            )

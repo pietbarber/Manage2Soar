@@ -515,6 +515,8 @@ class MembershipApplicationReviewForm(forms.ModelForm):
     REVIEW_ACTIONS = [
         ("", "--- Select Action ---"),
         ("approve", "Approve Application"),
+        ("approve_existing_member", "Approve as Existing Member"),
+        ("save_corrections", "Save Corrections"),
         ("waitlist", "Add to Waiting List"),
         ("need_info", "Request Additional Information"),
         ("reject", "Reject Application"),
@@ -527,9 +529,24 @@ class MembershipApplicationReviewForm(forms.ModelForm):
         widget=forms.Select(attrs={"class": "form-select"}),
     )
 
+    confirm_same_person = forms.BooleanField(
+        required=False,
+        label="I have verified this is the same person",
+        help_text=(
+            "Required to approve as an existing member. Confirm the existing "
+            "member record shown above belongs to the applicant before approving."
+        ),
+        widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
+    )
+
     class Meta:
         model = MembershipApplication
-        fields = ["status", "admin_notes", "waitlist_position"]
+        fields = [
+            "status",
+            "admin_notes",
+            "waitlist_position",
+            "ssa_member_number",
+        ]
         widgets = {
             "status": forms.Select(attrs={"class": "form-select"}),
             "admin_notes": forms.Textarea(
@@ -542,6 +559,9 @@ class MembershipApplicationReviewForm(forms.ModelForm):
             "waitlist_position": forms.NumberInput(
                 attrs={"class": "form-control", "min": 1}
             ),
+            "ssa_member_number": forms.TextInput(
+                attrs={"class": "form-control", "maxlength": 20}
+            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -550,6 +570,10 @@ class MembershipApplicationReviewForm(forms.ModelForm):
         # Status is handled by review_action, not directly by the form
         self.fields["status"].required = False
         self.fields["status"].widget = forms.HiddenInput()
+
+        # SSA number is optional on the model; keep it editable so a
+        # coordinator can correct a wrong number (#1061).
+        self.fields["ssa_member_number"].required = False
 
         # If on waitlist, show position field
         if self.instance and self.instance.status == "waitlisted":
