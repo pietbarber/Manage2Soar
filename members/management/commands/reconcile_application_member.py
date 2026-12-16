@@ -112,6 +112,17 @@ class Command(BaseCommand):
         if keep.pk == retire.pk:
             raise CommandError("--keep-member-id and --retire-member-id must differ.")
 
+        # This command reconciles applications that were approved against a
+        # member record (the #1061 incident). It must not approve applications
+        # in any other state.
+        if application.status != "approved":
+            raise CommandError(
+                f"Application {application.application_id} has status "
+                f"{application.status!r}, not 'approved'. This command only "
+                "reconciles approved applications; it will not change an "
+                "application's review status."
+            )
+
         if application.member_account_id not in (
             None,
             keep.pk,
@@ -167,14 +178,19 @@ class Command(BaseCommand):
             retire.membership_status = RETIREMENT_STATUS
             retire.save(update_fields=["is_active", "membership_status"])
 
-            application.admin_notes = (
-                (application.admin_notes or "").strip()
-                + ("\n" if application.admin_notes else "")
-                + f"Reconciled SSA-conflict duplicate (#1061): application "
-                f"relinked to Member #{keep.pk}; duplicate Member "
-                f"#{retire.pk} retired as {RETIREMENT_STATUS!r} and deactivated."
-            )
-            application.save(update_fields=["admin_notes"])
+            # Idempotent audit trail: re-running the command after a
+            # successful apply must not append the note a second time.
+            if "Reconciled SSA-conflict duplicate" not in (
+                application.admin_notes or ""
+            ):
+                application.admin_notes = (
+                    (application.admin_notes or "").strip()
+                    + ("\n" if application.admin_notes else "")
+                    + f"Reconciled SSA-conflict duplicate (#1061): application "
+                    f"relinked to Member #{keep.pk}; duplicate Member "
+                    f"#{retire.pk} retired as {RETIREMENT_STATUS!r} and deactivated."
+                )
+                application.save(update_fields=["admin_notes"])
 
         self.stdout.write("")
         self.stdout.write(

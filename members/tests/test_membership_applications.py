@@ -1921,8 +1921,7 @@ def _make_existing_member(**overrides):
     return Member.objects.create_user(**defaults)
 
 
-@pytest.mark.django_db
-class SSAMemberConflictModelTests:
+class SSAMemberConflictModelTests(TestCase):
     """Approval detects SSA conflicts before creating anything (#1061)."""
 
     def test_non_conflicting_ssa_number_creates_member(self):
@@ -1960,7 +1959,9 @@ class SSAMemberConflictModelTests:
         # A "Non-Member" record is not an active membership...
         assert existing.is_active is False
         # ...but it must still be found as a conflict.
-        assert find_member_by_ssa_number("1061").pk == existing.pk
+        found = find_member_by_ssa_number("1061")
+        assert found is not None
+        assert found.pk == existing.pk
 
     def test_confirmed_reuse_preserves_member_and_applies_contact(self):
         existing = _make_existing_member(
@@ -2020,6 +2021,82 @@ class SSAMemberConflictModelTests:
 
         assert again.pk == existing.pk
         assert Member.objects.count() == 1
+
+    def test_reuse_refuses_rejected_application(self):
+        """Defense in depth: the reuse path must never flip a rejected
+        application to approved, even if the caller passes a stale
+        in-memory status."""
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="rejected")
+        app.refresh_from_db()
+
+        with pytest.raises(ValueError, match="rejected"):
+            app.approve_application(confirm_existing_member=True)
+
+        existing.refresh_from_db()
+        assert existing.is_active is False
+        app.refresh_from_db()
+        assert app.status == "rejected"
+        assert app.member_account is None
+        assert Member.objects.count() == 1
+
+    def test_link_flag_false_when_row_already_linked_under_lock(self):
+        """Concurrent/stale approval: the model must report that THIS call did
+        not perform the link (its locked-row check early-returns), so the view
+        does not schedule a duplicate account-setup email."""
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        app.approve_application(confirm_existing_member=True)
+        self.assertTrue(app._member_link_was_new)
+
+        # Simulate a stale in-memory copy (hidden status field re-posted as
+        # "pending") while the DB row is already approved and linked.
+        stale = MembershipApplication.objects.get(pk=app.pk)
+        stale.status = "pending"
+        stale.member_account = None
+        result = stale.approve_application(confirm_existing_member=True)
+
+        self.assertEqual(result.pk, existing.pk)
+        self.assertFalse(stale._member_link_was_new)
+
+    def test_link_flag_true_when_new_member_created(self):
+        app = _make_conflict_application(ssa_member_number="5550001")
+        app.approve_application()
+        self.assertTrue(app._member_link_was_new)
+
+    def test_race_backstop_on_ssa_write_raises_conflict(self):
+        """An SSA number committed after the pre-check surfaces SSAMemberConflict.
+
+        Simulates the race the save-site backstop covers: the pre-check misses
+        the row, another member takes the SSA number, and the real database
+        unique constraint fires on the post-create save.
+        """
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        real_find = find_member_by_ssa_number
+        calls = {"count": 0}
+
+        def flaky_find(number):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return None  # race: the pre-check misses the conflicting row
+            return real_find(number)
+
+        with patch(
+            "members.models_applications.find_member_by_ssa_number",
+            side_effect=flaky_find,
+        ):
+            with pytest.raises(SSAMemberConflict) as exc_info:
+                app.approve_application()
+
+        assert calls["count"] == 2  # pre-check + conflict-recovery lookup
+        assert exc_info.value.member.pk == existing.pk
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.filter(SSA_member_number="1061").count() == 1
 
 
 class SSAConflictViewTests(TestCase):
@@ -2173,6 +2250,195 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(app.status, "pending")
         self.assertIsNone(response.context["ssa_conflict_member"])
 
+    def test_save_corrections_refused_for_reviewed_application(self):
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            status="approved", admin_notes="Keep me"
+        )
+        app.refresh_from_db()
+
+        self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_corrections",
+                "admin_notes": "Changed notes",
+                "ssa_member_number": "1234",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Keep me")
+
+    def test_save_notes_persists_ssa_correction(self):
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+
+        self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "reviewer note",
+                "ssa_member_number": "8888",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "8888")
+        self.assertEqual(app.admin_notes, "reviewer note")
+        self.assertEqual(app.status, "pending")
+
+    def test_save_corrections_rejected_when_stale_page_claims_pending(self):
+        # A stale review page posts the hidden status field with the value it
+        # had when the page was rendered; the guard must consult the persisted
+        # status, not the posted one.
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            status="approved", admin_notes="Keep me"
+        )
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_corrections",
+                "admin_notes": "Changed notes",
+                "ssa_member_number": "1234",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Keep me")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Corrections cannot be saved", text)
+
+    def test_save_notes_rejected_when_stale_page_claims_pending(self):
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            status="rejected", admin_notes="Keep me"
+        )
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "Changed notes",
+                "ssa_member_number": "1234",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "rejected")
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Keep me")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Notes cannot be saved", text)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_approve_existing_member_stale_tab_sends_no_second_email(self):
+        # The account_already_exists check must use the persisted status: a
+        # stale tab on an already-approved application must not re-send the
+        # account-setup email.
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        app.status = "approved"
+        app.member_account = existing
+        app.save(update_fields=["status", "member_account"])
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self._detail_url(app),
+                {
+                    "review_action": "approve_existing_member",
+                    "admin_notes": "",
+                    "ssa_member_number": "1061",
+                    "confirm_same_person": "on",
+                    "status": "pending",
+                },
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 0)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, existing.pk)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("already approved", text)
+
+    def test_approve_existing_member_refused_when_rejected(self):
+        # Stale page: the hidden status field still says "pending", but the
+        # application was rejected in the meantime. The reuse action must not
+        # overturn the rejection.
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="rejected")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self._detail_url(app),
+                {
+                    "review_action": "approve_existing_member",
+                    "admin_notes": "",
+                    "ssa_member_number": "1061",
+                    "confirm_same_person": "on",
+                    "status": "pending",
+                },
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 0)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "rejected")
+        self.assertIsNone(app.member_account)
+        existing.refresh_from_db()
+        self.assertFalse(existing.is_active)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("already been rejected", text)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_approve_existing_member_without_conflict_creates_account(self):
+        self._login(member_manager=True)
+        # The button is only offered while a conflict exists; if the number was
+        # corrected away, approval falls through to creating a new member and
+        # must not claim an existing record's history was preserved.
+        app = _make_conflict_application(ssa_member_number="7777")
+        members_before = Member.objects.count()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self._detail_url(app),
+                {
+                    "review_action": "approve_existing_member",
+                    "admin_notes": "",
+                    "ssa_member_number": "7777",
+                    "confirm_same_person": "on",
+                },
+                follow=True,
+            )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id is not None, True)
+        self.assertEqual(Member.objects.count(), members_before + 1)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("No member record with that SSA number", text)
+        self.assertNotIn("history are preserved", text)
+
     def test_public_status_page_does_not_leak_conflict_data(self):
         existing = _make_existing_member()
         app = _make_conflict_application()
@@ -2242,6 +2508,23 @@ class ReconcileApplicationMemberCommandTests(TestCase):
         self.assertFalse(duplicate.is_active)
         self.assertEqual(duplicate.membership_status, "Non-Member")
 
+    def test_apply_twice_does_not_duplicate_audit_note(self):
+        app, keep, duplicate = self._make_incident()
+
+        self._run(app, keep, duplicate, apply=True)
+        self._run(app, keep, duplicate, apply=True)
+
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, keep.pk)
+        self.assertEqual(
+            (app.admin_notes or "").count("Reconciled SSA-conflict duplicate"),
+            1,
+        )
+        keep.refresh_from_db()
+        self.assertTrue(keep.is_active)
+        duplicate.refresh_from_db()
+        self.assertFalse(duplicate.is_active)
+
     def test_refuses_when_linked_to_another_member(self):
         app, keep, duplicate = self._make_incident()
         other = Member.objects.create_user(
@@ -2288,3 +2571,36 @@ class ReconcileApplicationMemberCommandTests(TestCase):
                 keep_member_id=keep.pk,
                 retire_member_id=keep.pk,
             )
+
+    def test_refuses_non_approved_application(self):
+        app, keep, duplicate = self._make_incident()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="pending")
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("pending", str(ctx.exception))
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertEqual(app.member_account_id, duplicate.pk)
+
+    def test_apply_preserves_original_review_audit(self):
+        from datetime import datetime, timezone
+
+        app, keep, duplicate = self._make_incident()
+        reviewer = Member.objects.create_user(
+            username="reviewer1061", email="reviewer1061@example.com"
+        )
+        sentinel = datetime(2026, 9, 24, 12, 0, tzinfo=timezone.utc)
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            reviewed_by=reviewer, reviewed_at=sentinel
+        )
+        app.refresh_from_db()
+
+        self._run(app, keep, duplicate, apply=True)
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, keep.pk)
+        self.assertEqual(app.reviewed_by_id, reviewer.pk)
+        self.assertEqual(app.reviewed_at, sentinel)

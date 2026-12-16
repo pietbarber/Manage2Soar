@@ -59,7 +59,11 @@ def find_member_by_ssa_number(number):
     number = (number or "").strip()
     if not number:
         return None
-    return Member.objects.filter(SSA_member_number__iexact=number).first()
+    # Unique per member, so the ordering is only for deterministic results if
+    # legacy duplicate rows ever exist.
+    return (
+        Member.objects.filter(SSA_member_number__iexact=number).order_by("pk").first()
+    )
 
 
 class MembershipApplication(models.Model):
@@ -583,10 +587,15 @@ class MembershipApplication(models.Model):
 
     def _record_approval(self, member, reviewed_by):
         """Link the application to the approved member and stamp the review."""
+        # Preserve the original review stamp when an already-approved
+        # application is re-linked without reviewer context (e.g. the #1061
+        # reconcile command moving it to the survivor member record).
+        preserve_audit = self.status == "approved" and reviewed_by is None
         self.status = "approved"
         self.member_account = member
-        self.reviewed_by = reviewed_by
-        self.reviewed_at = timezone.now()
+        if not preserve_audit:
+            self.reviewed_by = reviewed_by
+            self.reviewed_at = timezone.now()
         # ssa_member_number is persisted too: the review form lets a coordinator
         # correct it, and the member record was created/linked using whatever
         # value the application carried at approval time.
@@ -622,6 +631,15 @@ class MembershipApplication(models.Model):
                 locked_application.member_account_id
             ):
                 return locked_application.member_account
+            if locked_application.status == "rejected":
+                # Defense in depth: the view gates this action on the
+                # persisted status, but a rejected application must never be
+                # flipped to approved by the reuse path, even if a caller
+                # passes a stale in-memory status.
+                raise ValueError(
+                    "Application has been rejected; it cannot be approved "
+                    "into an existing member."
+                )
 
             member = Member.objects.select_for_update().get(pk=member.pk)
 
@@ -635,6 +653,7 @@ class MembershipApplication(models.Model):
             member.save()
 
             self._record_approval(member, reviewed_by)
+            self._member_link_was_new = True
 
         return member
 
@@ -653,6 +672,12 @@ class MembershipApplication(models.Model):
             raise ValueError(
                 "Application cannot be approved - missing required information"
             )
+
+        # Whether THIS call itself created or linked the member account. The
+        # review view uses this (instead of an unlocked status pre-read) to
+        # avoid sending a duplicate account-setup email when a concurrent or
+        # stale submission finds the row already linked under the lock.
+        self._member_link_was_new = False
 
         if self.status == "approved" and self.member_account:
             return self.member_account
@@ -684,22 +709,21 @@ class MembershipApplication(models.Model):
         for _attempt in range(MAX_USERNAME_RETRIES):
             candidate_username = generate_username(self.first_name, self.last_name)
             try:
-                member = Member.objects.create_user(
-                    username=candidate_username,
-                    email=self.email,
-                    first_name=self.first_name,
-                    last_name=self.last_name,
-                )
+                # Savepoint: on PostgreSQL an IntegrityError aborts the whole
+                # enclosing transaction, so any recovery query after it needs a
+                # rollback point to run inside it.
+                with transaction.atomic():
+                    # Note: create_user never receives the SSA number (the field
+                    # is nullable and defaults to NULL), so an SSA race cannot
+                    # surface here — it surfaces at the member.save() below.
+                    member = Member.objects.create_user(
+                        username=candidate_username,
+                        email=self.email,
+                        first_name=self.first_name,
+                        last_name=self.last_name,
+                    )
                 break
-            except IntegrityError as exc:
-                # Race backstop: if another approval committed a member with
-                # this SSA number between the check above and the INSERT,
-                # surface the same actionable conflict instead of the raw
-                # database error.
-                if "ssa_member_number" in str(exc):
-                    conflicted = find_member_by_ssa_number(self.ssa_member_number)
-                    if conflicted is not None:
-                        raise SSAMemberConflict(conflicted) from exc
+            except IntegrityError:
                 # Only retry if this was a username race.  Any other constraint
                 # violation should propagate immediately.
                 if not Member.objects.filter(username=candidate_username).exists():
@@ -721,11 +745,29 @@ class MembershipApplication(models.Model):
 
         # Member starts as inactive until they complete onboarding
         member.is_active = False
-        member.save()
+        try:
+            # Savepoint: on PostgreSQL an IntegrityError aborts the whole
+            # enclosing transaction, so the conflict-recovery query below needs
+            # a rollback point to run inside it.
+            with transaction.atomic():
+                member.save()
+        except IntegrityError as exc:
+            # Race backstop: if another approval committed a member with this
+            # SSA number between the pre-check at the top of this method and
+            # this save, surface the same actionable conflict instead of the
+            # raw database error (#1061).  Case-insensitive: PostgreSQL names
+            # the constraint after the column (SSA_member_number).
+            if "ssa_member_number" in str(exc).lower():
+                conflicted = find_member_by_ssa_number(self.ssa_member_number)
+                if conflicted is not None:
+                    raise SSAMemberConflict(conflicted) from exc
+            raise
+
         self._sync_emergency_contact(member, skip_blanks=False)
 
         # Update application status
         self._record_approval(member, reviewed_by)
+        self._member_link_was_new = True
 
         return member
 
