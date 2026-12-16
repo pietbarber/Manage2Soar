@@ -63,6 +63,41 @@
           Mail Server: {{ mail_server_enabled | default(false) }}
           ========================================
 
+    - name: Check whether Django still uses the loopback mail listener
+      ansible.builtin.find:
+        paths: "{{ m2s_app_home }}/app"
+        patterns: .env
+        hidden: true
+        contains: '(?m)^EMAIL_HOST=127\.0\.0\.1\nEMAIL_PORT=10026$'
+        read_whole_file: true
+      register: m2s_active_loopback_route
+      when:
+        - mail_server_enabled | default(false) | bool
+        - not (m2s_use_local_list_submission | bool)
+      tags: [always]
+
+    - name: Require the app rollback before removing the loopback listener
+      when:
+        - mail_server_enabled | default(false) | bool
+        - not (m2s_use_local_list_submission | bool)
+      tags: [mail, postfix]
+      block:
+        - name: Check for an unfinished Gunicorn restart
+          ansible.builtin.stat:
+            path: "{{ m2s_gunicorn_restart_marker }}"
+            get_checksum: false
+          register: m2s_rollback_restart
+
+        - name: Keep the loopback listener until the app has switched routes
+          ansible.builtin.assert:
+            that:
+              - m2s_active_loopback_route.matched == 0
+              - not m2s_rollback_restart.stat.exists
+            fail_msg: >-
+              Django still uses the loopback listener or has an unfinished
+              restart. Run the single-host playbook with --tags app first
+              to switch the app to its configured SMTP route, then update Postfix.
+
     - name: Require mail API credentials for inbound lists
       ansible.builtin.assert:
         that:
@@ -78,7 +113,7 @@
           - vault_email_host_password | default('') | trim | length > 0
           - vault_email_host_password | default('') is not match('(?i)^change_me')
         fail_msg: "Set a private vault_email_host_password for Django's local Postfix login. The example placeholder is not valid."
-      when: (m2s_use_local_list_submission | bool) or ((mail_server_enabled | default(false) | bool) and (m2s_smtp_host_is_local | bool))
+      when: (m2s_use_local_list_submission | bool) or (m2s_django_uses_postfix_auth | bool)
       tags: [app, application, mail, postfix]
 
     - name: Require an explicit relay decision for an external SMTP cutover
@@ -112,11 +147,12 @@
       vars:
         postfix_rspamd_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
         postfix_local_submission_enabled: "{{ m2s_use_local_list_submission | bool }}"
+        postfix_manage_activation: true
         postfix_filter_group_defer_migration: true
         smtp_auth_users: >-
           {{ [{'username': m2s_email_username | default('m2s-app'),
                'password': vault_email_host_password}]
-             if (m2s_use_local_list_submission | bool) or (m2s_smtp_host_is_local | bool)
+             if (m2s_use_local_list_submission | bool) or (m2s_django_uses_postfix_auth | bool)
              else [] }}
       when: mail_server_enabled | default(false) | bool
 
@@ -135,7 +171,8 @@
         m2s_mail_sync_receive_enabled: "{{ mail_server_receive_enabled | default(false) | bool }}"
         m2s_mail_sync_defer_initial: >-
           {{ (m2s_stage_mail_environment | bool)
-             and (ansible_run_tags | intersect(['all', 'tagged', 'mail', 'postfix']) | length > 0) }}
+             and (ansible_run_tags | intersect(['all', 'tagged', 'app', 'application']) | length > 0)
+             and (ansible_skip_tags | intersect(['app', 'application']) | length == 0) }}
         dev_mode_enabled: "{{ email_dev_mode | default(false) }}"
         dev_mode_redirect_to: "{{ email_dev_mode_redirect_to | default('') }}"
       when: mail_server_enabled | default(false) | bool
@@ -150,7 +187,7 @@
       when:
         - m2s_stage_mail_environment | bool
         - not ansible_check_mode
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Require completed application preparation before mail cutover
       ansible.builtin.assert:
@@ -162,23 +199,23 @@
       when:
         - m2s_stage_mail_environment | bool
         - not ansible_check_mode
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Flush deployment handlers after all roles succeed
       ansible.builtin.meta: flush_handlers
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Check for pending Gunicorn restart
       ansible.builtin.stat:
         path: "{{ m2s_gunicorn_restart_marker | default('/var/lib/m2s/gunicorn-restart-pending') }}"
       register: pending_gunicorn_restart
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Check for pending Postfix activation
       ansible.builtin.stat:
         path: "{{ postfix_activation_marker | default('/var/lib/m2s/postfix-activation-pending') }}"
       register: pending_postfix_activation
-      tags: [app, application, mail, postfix]
+      tags: [mail, postfix]
 
     - name: Restart Postfix after a pending configuration update
       ansible.builtin.systemd:
@@ -190,15 +227,15 @@
         - >-
           not ((postfix_main_cf_result is defined and postfix_main_cf_result.changed) or
                (postfix_master_cf_result is defined and postfix_master_cf_result.changed))
-      tags: [app, application, mail, postfix]
+      tags: [mail, postfix]
 
-    - name: Ensure Postfix is active before switching Django mail routing
+    - name: Ensure Postfix is active after updating the mail server
       ansible.builtin.systemd:
         name: postfix
         state: started
       when:
         - mail_server_enabled | default(false) | bool
-      tags: [app, application, mail, postfix]
+      tags: [mail, postfix]
 
     - name: Verify authenticated loopback SMTP before activating Django routing
       ansible.builtin.command:
@@ -224,7 +261,51 @@
       # template task never stages .env.pending, so the loader would exit
       # non-zero on the missing file and fail every dry run.
       when: m2s_stage_mail_environment | bool
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
+
+    - name: Resolve the members alias used for Django closeouts
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/m2s-env-exec
+          - --pending
+          - "{{ m2s_venv_path }}/bin/python"
+          - manage.py
+          - shell
+          - --verbosity=0
+          - -c
+          - |
+            from logsheet.utils.finalization_email import _get_finalization_recipients
+            from siteconfig.models import SiteConfiguration
+
+            recipients, mode = _get_finalization_recipients(SiteConfiguration.objects.first())
+            if mode == "mailing-list":
+                print(recipients[0])
+        chdir: "{{ m2s_app_home }}/app"
+      become_user: "{{ m2s_app_user }}"
+      register: m2s_closeout_alias
+      changed_when: false
+      when: m2s_stage_mail_environment | bool
+      tags: [app, application]
+
+    - name: Check Postfix routing for the closeout address before activation
+      # The initial sync may need the new Django API settings. Until aliases
+      # are available, the domain must be local so Postfix defers missing
+      # aliases instead of relaying the unexpanded address upstream.
+      vars:
+        alias_address: "{{ m2s_closeout_alias.stdout | trim }}"
+        sync_deferred: "{{ m2s_mail_sync_initial_deferred | default(false) | bool }}"
+        map_key: "{{ alias_address.split('@')[-1] if sync_deferred | bool else alias_address }}"
+        lookup_map: "{{ 'virtual_domains' if sync_deferred | bool else 'virtual' }}"
+      ansible.builtin.shell:
+        cmd: >-
+          /usr/sbin/postmap -q {{ map_key | quote }}
+          {{ ('hash:' ~ postfix_config_dir ~ '/' ~ lookup_map) | quote }} >/dev/null
+      changed_when: false
+      when:
+        - m2s_stage_mail_environment | bool
+        - not ansible_check_mode
+        - alias_address | length > 0
+      tags: [app, application]
 
     - name: Publish the verified Django environment
       ansible.builtin.copy:
@@ -239,7 +320,7 @@
       when:
         - m2s_stage_mail_environment | bool
         - not ansible_check_mode
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Activate Gunicorn only after the configured mail route is ready
       ansible.builtin.systemd:
@@ -250,7 +331,7 @@
       when:
         - (m2s_stage_mail_environment | bool) or pending_gunicorn_restart.stat.exists
       register: gunicorn_mail_activation
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Wait for Django before completing the mail cutover
       ansible.builtin.uri:
@@ -268,11 +349,11 @@
       when:
         - not ansible_check_mode
         - (gunicorn_mail_activation is changed) or pending_gunicorn_restart.stat.exists or (m2s_mail_sync_initial_deferred | default(false) | bool)
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Sync inbound aliases after Django is ready
       ansible.builtin.command:
-        argv: ["{{ m2s_sync_dir }}/sync-aliases.py"]
+        argv: ["{{ m2s_sync_dir }}/sync-aliases.py", --require-sync]
       register: m2s_deferred_sync
       changed_when: false
       retries: 3
@@ -281,35 +362,46 @@
       when:
         - m2s_mail_sync_initial_deferred | default(false) | bool
         - not ansible_check_mode
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
+
+    - name: Verify the exact closeout alias after synchronization
+      ansible.builtin.shell:
+        cmd: >-
+          /usr/sbin/postmap -q {{ m2s_closeout_alias.stdout | trim | quote }}
+          {{ ('hash:' ~ postfix_config_dir ~ '/virtual') | quote }} >/dev/null
+      changed_when: false
+      when:
+        - m2s_mail_sync_initial_deferred | default(false) | bool
+        - not ansible_check_mode
+        - m2s_closeout_alias.stdout | trim | length > 0
+      tags: [app, application]
 
     - name: Clear pending Gunicorn restart after successful switch
       ansible.builtin.file:
         path: "{{ m2s_gunicorn_restart_marker }}"
         state: absent
       when: pending_gunicorn_restart.stat.exists
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
-    - name: Clear pending Postfix activation after successful listener verification
+    - name: Clear pending Postfix activation after the mail server is active
       ansible.builtin.file:
         path: "{{ postfix_activation_marker | default('/var/lib/m2s/postfix-activation-pending') }}"
         state: absent
       when:
         - mail_server_enabled | default(false) | bool
         - pending_postfix_activation.stat.exists
-      tags: [app, application, mail, postfix]
+      tags: [mail, postfix]
 
     - name: Remove staged Django environment pending file
       # Do not leave a second copy of the production secrets on disk.  Runs
       # unconditionally (state: absent is a no-op when the file is missing)
       # so a stale staged file is also removed if mail staging is later
-      # disabled.  m2s_app_home comes from the always-listed m2s-app role
-      # defaults, which load even when the role's tasks are tag-skipped.
+      # disabled.
       ansible.builtin.file:
         path: "{{ m2s_app_home }}/.env.pending"
         state: absent
       when: not ansible_check_mode
-      tags: [app, application, mail, postfix]
+      tags: [app, application]
 
     - name: Display DKIM DNS records (if mail enabled)
       ansible.builtin.debug:

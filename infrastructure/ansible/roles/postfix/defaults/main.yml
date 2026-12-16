@@ -13,6 +13,8 @@ postfix_rspamd_enabled: true
 
 # Single-host enables a loopback-only authenticated application listener.
 postfix_local_submission_enabled: false
+# The single-host playbook consumes and clears the marker after activation.
+postfix_manage_activation: false
 postfix_activation_marker_dir: /var/lib/m2s
 postfix_activation_marker: "{{ postfix_activation_marker_dir }}/postfix-activation-pending"
 

@@ -22,7 +22,9 @@ def test_smtp_route_and_credentials_match_mail_server_mode(list_submission):
     )
     rendered = template.render(
         mail_server_enabled=True,
-        m2s_use_local_list_submission=list_submission,
+        mail_server_receive_enabled=True,
+        m2s_use_local_list_submission=True,
+        m2s_stage_mail_environment=list_submission,
         m2s_email_backend="django.core.mail.backends.smtp.EmailBackend",
         m2s_email_host=external_host,
         m2s_email_port=2525,
@@ -70,10 +72,8 @@ def test_managed_mail_rejects_extra_environment_connection_overrides(key):
     guard = tasks[0]
     env = Environment()
     env.filters.update(bool=to_bool, intersect=lambda a, b: intersect(env, a, b))
-    assert env.compile_expression(guard["when"])(m2s_use_local_list_submission=True)
-    assert not env.compile_expression(guard["when"])(
-        m2s_use_local_list_submission=False
-    )
+    assert env.compile_expression(guard["when"])(m2s_stage_mail_environment=True)
+    assert not env.compile_expression(guard["when"])(m2s_stage_mail_environment=False)
     assert env.compile_expression(guard["ansible.builtin.assert"]["that"][0])(
         m2s_extra_env_vars={key: "override"}
     ) == (key == "UNRELATED")
@@ -89,11 +89,18 @@ def test_local_listener_requires_auth_and_uses_trusted_filter(rspamd):
         postfix_local_submission_enabled=True, postfix_rspamd_enabled=rspamd
     )
     local = rendered.split("127.0.0.1:10026 inet", 1)[1].split("# Pickup service", 1)[0]
-    for restriction in ("client", "recipient", "relay"):
+    for restriction in ("client", "relay"):
         assert (
             f"smtpd_{restriction}_restrictions=permit_sasl_authenticated,reject"
             in local
         )
+    assert (
+        "smtpd_recipient_restrictions=reject_unlisted_recipient,permit_sasl_authenticated,reject"
+        in local
+    )
+    assert "smtpd_reject_unlisted_recipient=yes" in local
+    assert "unknown_virtual_alias_reject_code=450" in local
+    assert "unknown_local_recipient_reject_code=450" in local
     assert "smtpd_tls_security_level=none" in local
     assert "smtpd_sasl_auth_enable=yes" in local
     assert "milter_macro_daemon_name=ORIGINATING" in local
@@ -103,6 +110,7 @@ def test_local_listener_requires_auth_and_uses_trusted_filter(rspamd):
     public = rendered.split("submission inet", 1)[1].split("# Same-host", 1)[0]
     assert "smtpd_tls_auth_only=yes" in public
     assert "smtpd_tls_auth_only=no" not in public
+    assert "unknown_virtual_alias_reject_code=450" not in public
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -162,3 +170,77 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
         smtp_relay_host="relay.example.invalid", m2s_allow_direct_mail_delivery=False
     )
     assert decision(m2s_allow_direct_mail_delivery=True)
+
+    credential_check = next(
+        task
+        for task in playbook["pre_tasks"]
+        if task["name"]
+        == "Require authenticated SMTP credentials for trusted Django submission"
+    )
+    vault_example = role.parents[1] / "group_vars/single_host.vault.yml.example"
+    sample = next(
+        line.removeprefix("# ")
+        for line in vault_example.read_text().splitlines()
+        if line.startswith("# vault_email_host_password:")
+    )
+    assert (
+        len(
+            [
+                line
+                for line in vault_example.read_text().splitlines()
+                if line.removeprefix("# ").startswith("vault_email_host_password:")
+            ]
+        )
+        == 1
+    )
+    ansible_tests = pytest.importorskip("ansible.plugins.test.core")
+    env.tests["match"] = ansible_tests.match
+    for value, allowed in (
+        (yaml.safe_load(sample), False),
+        ({"vault_email_host_password": uuid4().hex}, True),
+    ):
+        assert (
+            all(
+                env.compile_expression(check)(value)
+                for check in credential_check["ansible.builtin.assert"]["that"]
+            )
+            is allowed
+        )
+
+
+@pytest.mark.parametrize(
+    "local_host,external_user,uses_local_auth",
+    [
+        (False, {}, True),
+        (False, {"vault_email_host_user": " "}, True),
+        (False, {"vault_email_host_user": "external-user"}, False),
+        (True, {"vault_email_host_user": "external-user"}, True),
+    ],
+)
+def test_existing_local_postfix_credentials_work_with_custom_dns_name(
+    local_host, external_user, uses_local_auth
+):
+    role = Path(__file__).parents[1]
+    defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+    env = Environment()
+    env.filters["bool"] = to_bool
+    variables = {
+        "mail_server_enabled": True,
+        "m2s_smtp_host_is_local": local_host,
+        "vault_email_host_password": uuid4().hex,
+        "m2s_email_host": "custom.example.org",
+        "m2s_email_port": 587,
+        "mail_domain": "example.org",
+        "m2s_extra_env_vars": {},
+        **external_user,
+    }
+    variables["m2s_django_uses_postfix_auth"] = to_bool(
+        env.from_string(defaults["m2s_django_uses_postfix_auth"]).render(variables)
+    )
+    assert variables["m2s_django_uses_postfix_auth"] is uses_local_auth
+    rendered = env.from_string((role / "templates/env.j2").read_text()).render(
+        variables
+    )
+    assert "EMAIL_HOST=custom.example.org" in rendered
+    expected = "m2s-app@example.org" if uses_local_auth else "external-user"
+    assert f"EMAIL_HOST_USER={expected}\n" in rendered

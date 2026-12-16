@@ -42,7 +42,7 @@ vault_django_secret_key: "CHANGE_ME_generate-with-django-utils"
 # vault_email_host_user: "smtp-username"
 # Set one password. For local Postfix submission, generate a private password
 # with openssl rand -base64 24. For direct external SMTP, use the provider password.
-# vault_email_host_password: "replace-with-the-password-for-your-smtp-mode"
+# vault_email_host_password: "CHANGE_ME"
 # Required for inbound mailing list sync: shared with Django's /api/email-lists/ endpoint.
 # Generate with: openssl rand -hex 32
 # vault_m2s_api_key: "your-random-api-key"

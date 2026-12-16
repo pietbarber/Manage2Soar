@@ -177,10 +177,12 @@ nginx_rate_limit_enabled: true
 # ============================================================
 
 m2s_email_backend: "django.core.mail.backends.smtp.EmailBackend"
-# These SMTP host/port/TLS settings apply when inbound lists are disabled.
-# With both mail flags enabled, Django uses authenticated loopback 127.0.0.1:10026;
+# The coordinated single-host playbook uses authenticated 127.0.0.1:10026
+# when both mail flags are enabled. Other app deployments use these settings;
 # configure SMTP2GO (or another outbound provider) using smtp_relay_* below.
 m2s_email_host: "localhost"
+# If m2s_email_host is a custom DNS alias for local Postfix:
+# m2s_smtp_host_is_local: true
 m2s_email_port: 587
 m2s_email_use_tls: "{{ mail_server_enabled | default(false) | bool }}"
 m2s_email_timeout: 20

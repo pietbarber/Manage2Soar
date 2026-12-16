@@ -64,7 +64,7 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         for task in tasks
         if task.get("name") == "Install shared literal environment loader"
     )
-    assert {"postfix", "scheduled_jobs"} <= set(install["tags"])
+    assert install["tags"] == ["scheduled_jobs"]
     assert "notify" not in install
 
     migrate = next(
@@ -79,9 +79,6 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         "/usr/local/bin/m2s-env-exec" in collectstatic["ansible.builtin.command"]["cmd"]
     )
     assert "/usr/local/bin/m2s-env-exec" in handler
-
-    guard = tasks[0]
-    assert guard["tags"] == ["mail", "postfix"]
 
     restart_markers = {
         "Clone or update application repository": "Record pending Gunicorn restart after repository update",
@@ -103,7 +100,7 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
     assert enable_gunicorn["when"] == "not (m2s_stage_mail_environment | bool)"
 
 
-def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
+def test_mail_only_tags_do_not_change_the_application():
     tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
     for name in (
         "Install shared literal environment loader",
@@ -113,8 +110,7 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
         "Deploy Django environment file",
     ):
         task = next(task for task in tasks if task.get("name") == name)
-        assert "postfix" in task["tags"]
-        assert "mail" in task["tags"]
+        assert {"mail", "postfix"}.isdisjoint(task.get("tags", []))
 
     handlers = yaml.safe_load((ROLE_DIR / "handlers/main.yml").read_text())
     restart = next(task for task in handlers if task.get("name") == "Restart gunicorn")
@@ -139,48 +135,50 @@ def test_postfix_tag_updates_settings_and_unit_before_gunicorn_restart():
     assert (
         names.index("Flush deployment handlers after all roles succeed")
         < names.index("Restart Postfix after a pending configuration update")
-        < names.index("Ensure Postfix is active before switching Django mail routing")
+        < names.index("Ensure Postfix is active after updating the mail server")
         < names.index(
             "Verify authenticated loopback SMTP before activating Django routing"
+        )
+        < names.index("Resolve the members alias used for Django closeouts")
+        < names.index(
+            "Check Postfix routing for the closeout address before activation"
         )
         < names.index("Publish the verified Django environment")
         < names.index("Activate Gunicorn only after the configured mail route is ready")
         < names.index("Wait for Django before completing the mail cutover")
         < names.index("Sync inbound aliases after Django is ready")
+        < names.index("Verify the exact closeout alias after synchronization")
         < names.index("Clear pending Gunicorn restart after successful switch")
     )
-    assert all(
-        {"app", "application", "mail", "postfix"} <= set(task["tags"])
-        for task in post_tasks[:10]
-    )
-    assert all("scheduled_jobs" not in task["tags"] for task in post_tasks[:10])
-
-
-def test_restart_markers_guard_registers_skipped_under_mail_tags():
-    # A --tags mail/postfix run selects the tagged marker tasks but skips
-    # untagged register sources (the role is invoked with [app, application]
-    # tags).  Markers referencing such registers must guard with `is defined`
-    # instead of aborting the play on an undefined variable.
-    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
-    registers = {task["register"]: task for task in tasks if "register" in task}
-    markers = [
-        task
-        for task in tasks
-        if str(task.get("name", "")).startswith("Record pending Gunicorn restart")
+    lookup = post_tasks[
+        names.index("Check Postfix routing for the closeout address before activation")
     ]
-    assert len(markers) == 6
-    for marker in markers:
-        when = marker["when"]
-        clauses = when if isinstance(when, list) else [when]
-        for register, source in registers.items():
-            if not any(register in clause for clause in clauses):
-                continue
-            marker_tags = set(marker.get("tags", []))
-            source_tags = set(source.get("tags", []))
-            if not marker_tags <= source_tags:
-                assert any(
-                    f"{register} is defined" in clause for clause in clauses
-                ), f"{marker['name']} must guard {register}"
+    alias = "members@club.example.org"
+    env = Environment()
+    env.filters["bool"] = bool
+    for deferred, expected_key, expected_map in (
+        (False, alias, "virtual"),
+        (True, "club.example.org", "virtual_domains"),
+    ):
+        context = {"alias_address": alias, "sync_deferred": deferred}
+        assert (
+            env.from_string(lookup["vars"]["map_key"]).render(context) == expected_key
+        )
+        assert (
+            env.from_string(lookup["vars"]["lookup_map"]).render(context)
+            == expected_map
+        )
+    server_tasks = {
+        "Check for pending Postfix activation",
+        "Restart Postfix after a pending configuration update",
+        "Ensure Postfix is active after updating the mail server",
+        "Clear pending Postfix activation after the mail server is active",
+    }
+    for task in post_tasks[: names.index("Display DKIM DNS records (if mail enabled)")]:
+        if task["name"] in server_tasks:
+            assert task["tags"] == ["mail", "postfix"]
+        else:
+            assert task["tags"] == ["app", "application"]
 
 
 def test_staged_environment_pending_file_is_cleaned_up_after_publish():
@@ -205,7 +203,7 @@ def test_staged_environment_pending_file_is_cleaned_up_after_publish():
     # The cleanup must not be gated on mail_server_enabled: if mail staging
     # is later disabled, a stale .env.pending on disk still has to be removed.
     assert not any("mail_server_enabled" in clause for clause in clauses)
-    assert {"app", "application", "mail", "postfix"} <= set(cleanup["tags"])
+    assert cleanup["tags"] == ["app", "application"]
 
 
 def test_environment_staging_is_opt_in_for_the_coordinating_playbook():
@@ -340,7 +338,7 @@ def test_application_preparation_retries_without_a_new_checkout():
     )
 
 
-def test_mail_only_cutover_blocks_while_application_preparation_is_pending():
+def test_cutover_blocks_while_application_preparation_is_pending():
     playbook = yaml.safe_load(
         (ROLE_DIR.parents[1] / "playbooks/single-host.yml").read_text()
     )[0]
@@ -350,7 +348,7 @@ def test_mail_only_cutover_blocks_while_application_preparation_is_pending():
     ]
     gate = post_tasks["Require completed application preparation before mail cutover"]
     assert check["loop"] == "{{ m2s_app_preparation_markers.values() | list }}"
-    assert {"mail", "postfix"} <= set(check["tags"]) & set(gate["tags"])
+    assert check["tags"] == gate["tags"] == ["app", "application"]
     names = list(post_tasks)
     assert (
         names.index(check["name"])
@@ -372,28 +370,44 @@ def test_mail_only_cutover_blocks_while_application_preparation_is_pending():
         assert ready(m2s_pending_preparation=status) is expected
 
 
-def test_partial_mail_deploy_checks_preparation_before_writing_environment():
-    tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
-    names = [task["name"] for task in tasks]
-    check = tasks[names.index("Check unfinished application preparation")]
-    gate = tasks[
-        names.index("Require completed preparation in partial mail deployments")
-    ]
-    assert (
-        names.index(check["name"])
-        < names.index(gate["name"])
-        < names.index("Deploy Django environment file")
-    )
-    assert {"mail", "postfix"} <= set(check["tags"]) & set(gate["tags"])
-    assert "m2s_stage_mail_environment" not in str(gate["when"])
-    ready = Environment().compile_expression(gate["ansible.builtin.assert"]["that"])
-    assert not ready(m2s_preparation_status={"results": [{"stat": {"exists": True}}]})
-    assert ready(m2s_preparation_status={"results": [{"stat": {"exists": False}}]})
-
-
 def test_single_host_env_docs_describe_literal_values():
     docs = (
         ROLE_DIR.parents[3] / "docs/deployment-configuration-reference.md"
     ).read_text()
     assert "do not add enclosing quotes or shell" in docs
     assert "quote values containing" not in docs
+
+
+def test_mail_rollback_requires_the_running_app_to_leave_loopback():
+    playbook = yaml.safe_load(
+        (ROLE_DIR.parents[1] / "playbooks/single-host.yml").read_text()
+    )[0]
+    guard = next(
+        task
+        for task in playbook["pre_tasks"]
+        if task["name"]
+        == "Require the app rollback before removing the loopback listener"
+    )
+    assertion = guard["block"][-1]["ansible.builtin.assert"]["that"]
+    env = Environment()
+    for matched, pending, allowed in (
+        (1, False, False),
+        (0, True, False),
+        (0, False, True),
+    ):
+        assert (
+            all(
+                env.compile_expression(condition)(
+                    m2s_active_loopback_route={"matched": matched},
+                    m2s_rollback_restart={"stat": {"exists": pending}},
+                )
+                for condition in assertion
+            )
+            == allowed
+        )
+
+    app_tasks = yaml.safe_load((ROLE_DIR / "tasks/main.yml").read_text())
+    names = [task["name"] for task in app_tasks]
+    assert names.index(
+        "Record pending Gunicorn restart before switching away from loopback mail"
+    ) + 1 == names.index("Deploy Django environment file")

@@ -111,6 +111,12 @@ m2s_email_use_tls: "{{ mail_server_enabled | default(false) | bool }}"
 m2s_email_timeout: 20
 m2s_use_local_list_submission: "{{ (mail_server_enabled | default(false) | bool) and (mail_server_receive_enabled | default(false) | bool) }}"
 m2s_smtp_host_is_local: "{{ (m2s_email_host | lower) in ['localhost', '127.0.0.1', '::1', (mail_hostname | default(m2s_domain | default('')) | lower)] }}"
+# Inventories with only the local password historically used the Postfix
+# account even when the SMTP host was a custom DNS alias.
+m2s_django_uses_postfix_auth: >-
+  {{ (mail_server_enabled | default(false) | bool)
+     and ((m2s_smtp_host_is_local | bool)
+          or (vault_email_host_password is defined and vault_email_host_user | default('', true) | trim | length == 0)) }}
 m2s_allow_direct_mail_delivery: false
 
 # Match the base/GKE database connection controls while keeping local PostgreSQL

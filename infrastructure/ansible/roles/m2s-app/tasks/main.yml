@@ -6,8 +6,7 @@
     that:
       - m2s_extra_env_vars | default({}) | intersect(['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_USE_SSL', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD']) | length == 0
     fail_msg: "Remove SMTP connection keys from m2s_extra_env_vars; inbound lists use authenticated loopback submission. Configure the outbound provider with smtp_relay_* instead."
-  when: m2s_use_local_list_submission | bool
-  tags: [mail, postfix]
+  when: m2s_stage_mail_environment | bool
 
 - name: Create Gunicorn restart marker directory
   ansible.builtin.file:
@@ -16,7 +15,6 @@
     owner: root
     group: root
     mode: "0755"
-  tags: [mail, postfix]
 
 - name: Install shared literal environment loader
   ansible.builtin.template:
@@ -25,7 +23,7 @@
     owner: root
     group: root
     mode: "0755"
-  tags: [mail, postfix, scheduled_jobs]
+  tags: [scheduled_jobs]
 
 - name: Create application group
   ansible.builtin.group:
@@ -171,11 +169,7 @@
     mode: "0600"
   when:
     - m2s_stage_mail_environment | bool
-    # git_result is untagged: a --tags mail/postfix run skips the repository
-    # task, so guard against the undefined register (same pattern as the
-    # playbook's post_tasks).
-    - git_result is defined and git_result.changed
-  tags: [mail, postfix]
+    - git_result.changed
 
 - name: Check unfinished application preparation
   ansible.builtin.stat:
@@ -185,16 +179,6 @@
     - "{{ m2s_app_preparation_markers.migrate }}"
     - "{{ m2s_app_preparation_markers.collectstatic }}"
   register: m2s_preparation_status
-  tags: [mail, postfix]
-
-- name: Require completed preparation in partial mail deployments
-  ansible.builtin.assert:
-    that: not (m2s_preparation_status.results | selectattr('stat.exists') | list | length)
-    fail_msg: >-
-      Application preparation is incomplete. Rerun the full single-host
-      deployment before applying mail settings or restarting Gunicorn.
-  when: git_result is not defined or git_result is skipped
-  tags: [mail, postfix]
 
 - name: Select application preparation steps for this deployment
   ansible.builtin.set_fact:
@@ -230,7 +214,6 @@
     mode: "0644"
   notify: Restart gunicorn
   register: settings_module_result
-  tags: [mail, postfix]
 
 - name: Record pending Gunicorn restart after settings update
   ansible.builtin.file:
@@ -242,7 +225,6 @@
   when:
     - m2s_stage_mail_environment | bool
     - settings_module_result.changed
-  tags: [mail, postfix]
 
 - name: Create Python virtual environment
   ansible.builtin.command:
@@ -280,10 +262,7 @@
     mode: "0600"
   when:
     - m2s_stage_mail_environment | bool
-    # app_requirements_result is untagged: a --tags mail/postfix run skips the
-    # requirements task, so guard against the undefined register.
-    - app_requirements_result is defined and app_requirements_result.changed
-  tags: [mail, postfix]
+    - app_requirements_result.changed
 
 - name: Install Gunicorn
   ansible.builtin.pip:
@@ -313,6 +292,16 @@
   when:
     - m2s_run_collectstatic | bool
 
+- name: Record pending Gunicorn restart before switching away from loopback mail
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when: m2s_active_loopback_route.matched | default(0) > 0
+
+# Keep the running workers on the current environment until Postfix is ready.
 - name: Deploy Django environment file
   ansible.builtin.template:
     src: env.j2
@@ -322,8 +311,6 @@
     mode: "0600"
   diff: false
   notify: Restart gunicorn
-  # Keep the running workers on the current environment until Postfix is ready.
-  tags: [mail, postfix]
 
 - name: Compare staged and active Django environments
   ansible.builtin.stat:
@@ -340,7 +327,6 @@
   when:
     - m2s_stage_mail_environment | bool
     - not ansible_check_mode
-  tags: [mail, postfix]
 
 - name: Record pending Gunicorn restart after environment update
   ansible.builtin.file:
@@ -355,7 +341,6 @@
     - >-
       django_environment_files.results[0].stat.checksum !=
       (django_environment_files.results[1].stat.checksum | default(''))
-  tags: [mail, postfix]
 
 - name: Deploy Gunicorn configuration
   ansible.builtin.template:
@@ -376,10 +361,7 @@
     mode: "0600"
   when:
     - m2s_stage_mail_environment | bool
-    # gunicorn_config_result is untagged: a --tags mail/postfix run skips the
-    # gunicorn config task, so guard against the undefined register.
-    - gunicorn_config_result is defined and gunicorn_config_result.changed
-  tags: [mail, postfix]
+    - gunicorn_config_result.changed
 
 - name: Deploy manage.sh wrapper script
   ansible.builtin.template:
@@ -388,7 +370,6 @@
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     mode: "0755"
-  tags: [mail, postfix]
 
 - name: Deploy Gunicorn systemd service
   ansible.builtin.template:
@@ -399,7 +380,6 @@
     mode: "0644"
   notify: Restart gunicorn
   register: gunicorn_unit_result
-  tags: [mail, postfix]
 
 - name: Record pending Gunicorn restart after unit update
   ansible.builtin.file:
@@ -411,7 +391,6 @@
   when:
     - m2s_stage_mail_environment | bool
     - gunicorn_unit_result.changed
-  tags: [mail, postfix]
 
 - name: Run Django migrations
   ansible.builtin.command:

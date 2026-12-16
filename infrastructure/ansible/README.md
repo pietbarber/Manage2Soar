@@ -450,7 +450,9 @@ EMAIL_HOST_USER: m2s-app@your-mail-domain
 EMAIL_HOST_PASSWORD: "<vault_email_host_password>"
 ```
 
-If Django previously submitted directly to a provider, configure `smtp_relay_host` and its credentials for Postfix before switching. Set `m2s_allow_direct_mail_delivery: true` only if direct MX delivery is intended. Deploy both the application and mail roles together so the loopback listener is installed before Django switches routes. Postfix expands local mailing lists before relaying their messages.
+If Django previously submitted directly to a provider, configure `smtp_relay_host` and its credentials for Postfix before switching. Set `m2s_allow_direct_mail_delivery: true` only if direct MX delivery is intended. Use a full single-host deployment or select both roles with `--tags app,mail` so the loopback listener is installed before Django switches routes. A mail-only run updates the mail server. Set `m2s_smtp_host_is_local: true` if your previous SMTP hostname is a custom DNS alias for the local Postfix server. Postfix expands local mailing lists before relaying their messages.
+
+To disable inbound lists after switching to the loopback listener, set `mail_server_receive_enabled: false` and deploy with `--tags app` first. Once Django restarts with its configured SMTP host and port, deploy the mail roles. Configure the replacement SMTP route before starting the rollback.
 
 For a credential rotation that must keep mail available through a failed deployment, set a new `m2s_email_username` along with the new `vault_email_host_password`. Keep the previous SASL account until the new route is active. Changing the password for the same username replaces it in Postfix before Django picks up the new value, so a deployment failure can interrupt mail until the deployment succeeds.
 

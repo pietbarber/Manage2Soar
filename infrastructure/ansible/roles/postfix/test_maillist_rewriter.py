@@ -57,13 +57,24 @@ def test_main_cf_uses_configured_tls_certificate_paths():
     assert all("| default(false)" in check for check in checks[1:])
     assert "no_log" not in assertion
 
-    names = [task.get("name") for task in tasks]
-    for config_task, marker_task in (
-        ("Create Postfix main.cf", "Persist Postfix activation after main.cf update"),
-        ("Create Postfix master.cf", "Persist Postfix activation after master.cf update"),
-    ):
-        assert names[names.index(config_task) + 1] == marker_task
     assert "ssl-cert-snakeoil.pem" not in main_cf
+
+
+def test_pending_postfix_activation_is_recorded_before_config_changes():
+    tasks = yaml.safe_load((_TEMPLATE_PATH.parent.parent / "tasks/main.yml").read_text())
+    by_name = {task["name"]: task for task in tasks}
+    names = list(by_name)
+    preview = "Detect changes to Postfix configuration without writing to disk"
+    marker = "Persist pending Postfix activation before replacing configuration"
+
+    assert names.index(preview) < names.index(marker) < names.index("Create Postfix main.cf")
+    assert names.index(marker) < names.index("Create Postfix master.cf")
+    assert by_name[preview]["check_mode"] is True
+    assert by_name[preview]["loop"] == ["main.cf", "master.cf"]
+    assert by_name[marker]["when"] == [
+        "postfix_manage_activation | bool",
+        "postfix_config_preview.changed",
+    ]
 
 
 def render_master_cf(*, postfix_rspamd_enabled: bool) -> str:
