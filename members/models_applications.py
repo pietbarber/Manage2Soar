@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models, transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 from tinymce.models import HTMLField
 
@@ -38,11 +39,41 @@ class SSAMemberConflict(Exception):
 
 
 def resolve_new_member_status():
-    """Return the club's configured initial membership status for new members."""
+    """Return the club's configured initial membership status for new members.
+
+    Reads ``SiteConfiguration.new_member_status`` (wired up for #1061; the
+    field of the same name removed in siteconfig migration 0014 was never
+    consumed, so the getattr fallback keeps older code paths safe).
+    """
     config = SiteConfiguration.objects.first()
     if config and getattr(config, "new_member_status", None):
         return config.new_member_status
     return DEFAULT_NEW_MEMBER_STATUS
+
+
+def validate_new_member_status():
+    """Return the resolved new-member status after validating it exists.
+
+    Raises ValueError when the configured status does not match any known
+    membership status, so a bad setting fails loudly at approval time
+    instead of silently writing an unknown status onto new members.
+    """
+    from siteconfig.models import MembershipStatus
+
+    status = resolve_new_member_status()
+    known = set(MembershipStatus.objects.values_list("name", flat=True))
+    if not known:
+        # Legacy databases may not have populated MembershipStatus rows yet.
+        from members.constants.membership import DEFAULT_ACTIVE_STATUSES
+
+        known = set(DEFAULT_ACTIVE_STATUSES)
+    if status not in known:
+        raise ValueError(
+            f"Configured new-member status {status!r} does not match any known "
+            "membership status. Fix SiteConfiguration.new_member_status "
+            "before approving membership applications."
+        )
+    return status
 
 
 def find_member_by_ssa_number(number):
@@ -52,17 +83,25 @@ def find_member_by_ssa_number(number):
     The search deliberately includes inactive and historical members: an
     applicant may already appear in flight records under the same SSA number.
     Returns None for blank input.
+
+    The comparison mirrors the ``member_unique_nonblank_ssa_member_number_ci``
+    database constraint: trim Unicode whitespace and lowercase both sides, so
+    a stored ``" 1061 "`` matches an application's ``"1061"`` (#1061 review).
     """
     # Local import to avoid circular imports at module level.
+    from members.email_identity import EMAIL_WHITESPACE, TrimEmail
     from members.models import Member
 
-    number = (number or "").strip()
+    number = (number or "").strip(EMAIL_WHITESPACE)
     if not number:
         return None
     # Unique per member, so the ordering is only for deterministic results if
     # legacy duplicate rows ever exist.
     return (
-        Member.objects.filter(SSA_member_number__iexact=number).order_by("pk").first()
+        Member.objects.alias(ssa_identity=Lower(TrimEmail("SSA_member_number")))
+        .filter(ssa_identity=number.lower())
+        .order_by("pk")
+        .first()
     )
 
 
@@ -554,9 +593,13 @@ class MembershipApplication(models.Model):
         """
         Update or create the member's emergency contact from the application.
 
-        Does nothing when the application has no emergency contact name. On
-        the reuse path an existing contact row is updated (never duplicated)
-        and blank application fields never erase existing contact data.
+        Does nothing when the application has no emergency contact name. An
+        existing contact row is updated only when its name identifies the
+        same person (whitespace/case-insensitive); when the application names
+        a different person a separate contact row is created, so the oldest
+        contact is never overwritten with another person's details (#1061
+        review). Blank application fields never erase existing contact data
+        on the reuse path (skip_blanks).
         """
         from members.models import EmergencyContact
 
@@ -568,7 +611,12 @@ class MembershipApplication(models.Model):
             "relationship": self.emergency_contact_relationship,
             "mobile_phone": self.emergency_contact_phone,
         }
-        existing = member.emergency_contacts.order_by("id").first()
+        wanted_name = (self.emergency_contact_name or "").strip().casefold()
+        existing = None
+        for contact in member.emergency_contacts.order_by("id"):
+            if (contact.name or "").strip().casefold() == wanted_name:
+                existing = contact
+                break
         if existing:
             for field, value in values.items():
                 if skip_blanks and not (value or "").strip():
@@ -609,6 +657,37 @@ class MembershipApplication(models.Model):
             ]
         )
 
+    def _apply_reviewed_email(self, member):
+        """
+        Adopt the application's reviewed email on the reuse path (#1061 review).
+
+        The member record keeps its historical address so logins and the
+        account-setup email keep working, unless the application names a
+        different address that no other account holds. When the application's
+        email is held by another member (typically the duplicate awaiting
+        reconciliation), the stored address is kept and
+        ``self._member_email_conflict`` is set so callers can surface the
+        mismatch instead of emailing the historical address silently.
+        """
+        from members.email_identity import email_matches, normalize_email
+        from members.models import Member
+
+        self._member_email_conflict = False
+        application_email = normalize_email(self.email)
+        if not application_email:
+            return
+        if application_email.casefold() == (member.email or "").casefold():
+            return
+        if (
+            email_matches(Member.objects.all(), application_email)
+            .exclude(pk=member.pk)
+            .exists()
+        ):
+            self._member_email_conflict = True
+            return
+        # Member.save() re-validates availability as a final race guard.
+        member.email = application_email
+
     def _approve_into_existing_member(self, member, reviewed_by):
         """
         Approve the application by reusing an existing member record (#1061).
@@ -616,10 +695,13 @@ class MembershipApplication(models.Model):
         Preserves the member's ID, credentials, role flags and all related
         records (flight history etc.). Applies the application's reviewed
         contact information without erasing existing data on blank fields,
-        reactivates the account, and sets the configured new-member status.
+        adopts the reviewed email when it is not held by another account,
+        and either retains an already-active member's status or reactivates
+        the account with the configured new-member status.
         """
         # Local imports to avoid circular imports at module level.
         from members.models import Member
+        from members.utils.membership import get_active_membership_statuses
 
         with transaction.atomic():
             # Serialize concurrent approvals of the same application and lock
@@ -645,11 +727,23 @@ class MembershipApplication(models.Model):
 
             self._apply_application_fields(member, skip_blanks=True)
             self._sync_emergency_contact(member, skip_blanks=True)
+            self._apply_reviewed_email(member)
 
-            # Reuse sets the club's configured new-member status. Member.save()
-            # then reconciles is_active with the club's active-status policy.
-            member.membership_status = resolve_new_member_status()
-            member.is_active = True
+            if (
+                member.is_active
+                and member.membership_status in get_active_membership_statuses()
+            ):
+                # Already an active member under an active status: retain it
+                # rather than silently downgrading (e.g. Full Member ->
+                # Probationary), which could revoke status-owned roles via
+                # Member.save() (#1061 review).
+                pass
+            else:
+                # Otherwise set the club's configured new-member status
+                # (validated to be a real status) and reactivate. Member.save()
+                # then reconciles is_active with the active-status policy.
+                member.membership_status = validate_new_member_status()
+                member.is_active = True
             member.save()
 
             self._record_approval(member, reviewed_by)
@@ -661,6 +755,12 @@ class MembershipApplication(models.Model):
         """
         Approve the application and create (or reuse) a member account.
         Returns the Member instance linked to the application.
+
+        The whole operation runs in a single transaction: the application row
+        is locked and its persisted state re-checked before either branch, and
+        the member account, member save and approval record all commit or roll
+        back together — an approval that hits the SSA-race backstop below
+        leaves no half-created member behind (#1061 review).
 
         Raises SSAMemberConflict when the application's SSA member number
         already belongs to an existing member and ``confirm_existing_member``
@@ -678,9 +778,7 @@ class MembershipApplication(models.Model):
         # avoid sending a duplicate account-setup email when a concurrent or
         # stale submission finds the row already linked under the lock.
         self._member_link_was_new = False
-
-        if self.status == "approved" and self.member_account:
-            return self.member_account
+        self._member_email_conflict = False
 
         # Local imports to avoid circular imports at module level (this module is
         # part of the members app, so top-level imports of Member/utils would be
@@ -690,84 +788,122 @@ class MembershipApplication(models.Model):
         from members.models import Member
         from members.utils.username import MAX_USERNAME_RETRIES, generate_username
 
-        # Check the SSA number against ALL existing members (including
-        # inactive/historical records) BEFORE creating anything, so a
-        # duplicate-member approval can never silently succeed or fail with a
-        # raw database error (#1061).
-        if self.ssa_member_number and self.ssa_member_number.strip():
-            existing_member = find_member_by_ssa_number(self.ssa_member_number)
-            if existing_member is not None:
-                if not confirm_existing_member:
-                    raise SSAMemberConflict(existing_member)
-                return self._approve_into_existing_member(existing_member, reviewed_by)
+        # Fail loudly before writing anything if the configured initial status
+        # is not a real membership status (#1061 review).
+        new_member_status = validate_new_member_status()
 
-        # Create the member account, retrying if a race condition produces a
-        # username collision between generate_username()'s exists() check and
-        # the actual INSERT.  Cap retries to avoid an infinite loop if the
-        # IntegrityError is caused by a different unique constraint.
-        member = None
-        for _attempt in range(MAX_USERNAME_RETRIES):
-            candidate_username = generate_username(self.first_name, self.last_name)
+        with transaction.atomic():
+            # Lock the application row and re-check its persisted state before
+            # EITHER branch. A stale POST (e.g. an in-memory status of
+            # "pending" with a blank or unmatched SSA number) must not create a
+            # second member or replace an existing approved linkage; refresh
+            # only the concurrency-relevant fields so in-memory reviewer
+            # corrections (e.g. a corrected SSA number) survive (#1061 review).
+            locked_application = (
+                MembershipApplication.objects.select_for_update()
+                .filter(pk=self.pk)
+                .first()
+            )
+            if locked_application is None:
+                raise ValueError("Membership application no longer exists.")
+            self.status = locked_application.status
+            self.member_account_id = locked_application.member_account_id
+
+            if (
+                locked_application.status == "approved"
+                and locked_application.member_account_id
+            ):
+                # Already approved and linked under the lock: return the
+                # linked member without touching anything. Callers gate setup
+                # emails on ``self._member_link_was_new``.
+                return locked_application.member_account
+
+            # Check the SSA number against ALL existing members (including
+            # inactive/historical records) BEFORE creating anything, so a
+            # duplicate-member approval can never silently succeed or fail with a
+            # raw database error (#1061).
+            if self.ssa_member_number and self.ssa_member_number.strip():
+                existing_member = find_member_by_ssa_number(self.ssa_member_number)
+                if existing_member is not None:
+                    if not confirm_existing_member:
+                        raise SSAMemberConflict(existing_member)
+                    return self._approve_into_existing_member(
+                        existing_member, reviewed_by
+                    )
+
+            # Create the member account, retrying if a race condition produces a
+            # username collision between generate_username()'s exists() check and
+            # the actual INSERT.  Cap retries to avoid an infinite loop if the
+            # IntegrityError is caused by a different unique constraint.
+            member = None
+            for _attempt in range(MAX_USERNAME_RETRIES):
+                candidate_username = generate_username(self.first_name, self.last_name)
+                try:
+                    # Savepoint: on PostgreSQL an IntegrityError aborts the whole
+                    # enclosing transaction, so any recovery query after it needs a
+                    # rollback point to run inside it.
+                    with transaction.atomic():
+                        # Note: create_user never receives the SSA number (the
+                        # field is nullable and defaults to NULL), so an SSA
+                        # race cannot surface here — it surfaces at the
+                        # member.save() below.
+                        member = Member.objects.create_user(
+                            username=candidate_username,
+                            email=self.email,
+                            first_name=self.first_name,
+                            last_name=self.last_name,
+                        )
+                    break
+                except IntegrityError:
+                    # Only retry if this was a username race.  Any other
+                    # constraint violation should propagate immediately.
+                    if not Member.objects.filter(username=candidate_username).exists():
+                        raise
+                    if _attempt == MAX_USERNAME_RETRIES - 1:
+                        raise  # username race, but exhausted retries
+
+            if member is None:
+                raise RuntimeError("Member account creation did not succeed.")
+
+            # Set additional member fields from application
+            self._apply_application_fields(member, skip_blanks=False)
+            # Store None rather than "" so blank SSA numbers don't collide on the
+            # unique constraint.
+            member.SSA_member_number = self.ssa_member_number or None
+
+            # Set initial membership status (configurable per club, validated
+            # above).
+            member.membership_status = new_member_status
+
+            # Member starts as inactive until they complete onboarding
+            member.is_active = False
             try:
                 # Savepoint: on PostgreSQL an IntegrityError aborts the whole
-                # enclosing transaction, so any recovery query after it needs a
-                # rollback point to run inside it.
+                # enclosing transaction, so the conflict-recovery query below
+                # needs a rollback point to run inside it.
                 with transaction.atomic():
-                    # Note: create_user never receives the SSA number (the field
-                    # is nullable and defaults to NULL), so an SSA race cannot
-                    # surface here — it surfaces at the member.save() below.
-                    member = Member.objects.create_user(
-                        username=candidate_username,
-                        email=self.email,
-                        first_name=self.first_name,
-                        last_name=self.last_name,
-                    )
-                break
-            except IntegrityError:
-                # Only retry if this was a username race.  Any other constraint
-                # violation should propagate immediately.
-                if not Member.objects.filter(username=candidate_username).exists():
-                    raise
-                if _attempt == MAX_USERNAME_RETRIES - 1:
-                    raise  # username race, but exhausted retries
+                    member.save()
+            except IntegrityError as exc:
+                # Race backstop: if another approval committed a member with
+                # this SSA number between the pre-check at the top of this
+                # method and this save, surface the same actionable conflict
+                # instead of the raw database error (#1061).  The savepoint
+                # above rolls the failed member.save() back; raising out of
+                # the enclosing transaction rolls the created account back
+                # with it, so no partial member survives (#1061 review).
+                # Case-insensitive: PostgreSQL names the constraint after the
+                # column (SSA_member_number).
+                if "ssa_member_number" in str(exc).lower():
+                    conflicted = find_member_by_ssa_number(self.ssa_member_number)
+                    if conflicted is not None:
+                        raise SSAMemberConflict(conflicted) from exc
+                raise
 
-        if member is None:
-            raise RuntimeError("Member account creation did not succeed.")
+            self._sync_emergency_contact(member, skip_blanks=False)
 
-        # Set additional member fields from application
-        self._apply_application_fields(member, skip_blanks=False)
-        # Store None rather than "" so blank SSA numbers don't collide on the
-        # unique constraint.
-        member.SSA_member_number = self.ssa_member_number or None
-
-        # Set initial membership status (configurable per club)
-        member.membership_status = resolve_new_member_status()
-
-        # Member starts as inactive until they complete onboarding
-        member.is_active = False
-        try:
-            # Savepoint: on PostgreSQL an IntegrityError aborts the whole
-            # enclosing transaction, so the conflict-recovery query below needs
-            # a rollback point to run inside it.
-            with transaction.atomic():
-                member.save()
-        except IntegrityError as exc:
-            # Race backstop: if another approval committed a member with this
-            # SSA number between the pre-check at the top of this method and
-            # this save, surface the same actionable conflict instead of the
-            # raw database error (#1061).  Case-insensitive: PostgreSQL names
-            # the constraint after the column (SSA_member_number).
-            if "ssa_member_number" in str(exc).lower():
-                conflicted = find_member_by_ssa_number(self.ssa_member_number)
-                if conflicted is not None:
-                    raise SSAMemberConflict(conflicted) from exc
-            raise
-
-        self._sync_emergency_contact(member, skip_blanks=False)
-
-        # Update application status
-        self._record_approval(member, reviewed_by)
-        self._member_link_was_new = True
+            # Update application status
+            self._record_approval(member, reviewed_by)
+            self._member_link_was_new = True
 
         return member
 

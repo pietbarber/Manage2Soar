@@ -897,6 +897,17 @@ class Member(AbstractUser):
                 NullIf(Lower(TrimEmail("email")), Value("")),
                 name="member_unique_nonblank_email_ci",
             ),
+            # SSA numbers are matched case/whitespace-insensitively by
+            # find_member_by_ssa_number() during application approval (#1061);
+            # this constraint keeps concurrent writers from committing two
+            # variants that differ only in case or surrounding whitespace.
+            # The name deliberately contains "ssa_member_number" so the
+            # IntegrityError backstop in models_applications still matches
+            # database violation messages on both PostgreSQL and SQLite.
+            models.UniqueConstraint(
+                NullIf(Lower(TrimEmail("SSA_member_number")), Value("")),
+                name="member_unique_nonblank_ssa_member_number_ci",
+            ),
         ]
         permissions = [
             ("import_member", "Can import member profiles"),

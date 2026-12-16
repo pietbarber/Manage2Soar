@@ -1107,6 +1107,14 @@ class SiteConfiguration(models.Model):
             "is filled in, all three are still required."
         ),
     )
+    new_member_status = models.CharField(
+        max_length=50,
+        default="Probationary Member",
+        help_text=(
+            "Membership status assigned when a membership application is approved "
+            "and a new member account is created (#1061)."
+        ),
+    )
 
     # Mail Server Configuration
     manual_whitelist = models.TextField(

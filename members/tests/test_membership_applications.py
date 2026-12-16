@@ -14,6 +14,7 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
@@ -1995,9 +1996,11 @@ class SSAMemberConflictModelTests(TestCase):
 
     def test_reuse_updates_existing_emergency_contact_without_duplicating(self):
         existing = _make_existing_member()
+        # Same person (case/whitespace-insensitive name match), possibly
+        # stale details: the sync must update this row in place.
         EmergencyContact.objects.create(
             member=existing,
-            name="Old Contact",
+            name="  jane doe ",
             relationship="Kin",
             mobile_phone="555-111-1111",
         )
@@ -2011,6 +2014,31 @@ class SSAMemberConflictModelTests(TestCase):
         assert contact.name == "Jane Doe"
         assert contact.relationship == "Spouse"
         assert contact.mobile_phone == "555-987-6543"
+
+    def test_reuse_adds_second_contact_when_existing_is_a_different_person(self):
+        existing = _make_existing_member()
+        EmergencyContact.objects.create(
+            member=existing,
+            name="Old Contact",
+            relationship="Kin",
+            mobile_phone="555-111-1111",
+        )
+        app = _make_conflict_application()
+
+        app.approve_application(confirm_existing_member=True)
+
+        contacts = list(existing.emergency_contacts.order_by("id"))
+        assert len(contacts) == 2
+        # The unrelated row is untouched...
+        old = contacts[0]
+        assert old.name == "Old Contact"
+        assert old.relationship == "Kin"
+        assert old.mobile_phone == "555-111-1111"
+        # ...and the application's contact is a new row, not an overwrite.
+        new = contacts[1]
+        assert new.name == "Jane Doe"
+        assert new.relationship == "Spouse"
+        assert new.mobile_phone == "555-987-6543"
 
     def test_reuse_is_idempotent(self):
         existing = _make_existing_member()
@@ -2098,6 +2126,54 @@ class SSAMemberConflictModelTests(TestCase):
         assert app.member_account is None
         assert Member.objects.filter(SSA_member_number="1061").count() == 1
 
+    def test_reuse_adopts_application_email_when_unclaimed(self):
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.email == "john.doe1061@example.com"
+        assert app._member_email_conflict is False
+
+    def test_reuse_keeps_member_email_when_application_email_is_taken(self):
+        existing = _make_existing_member()
+        Member.objects.create_user(
+            username="squatter1061", email="john.doe1061@example.com"
+        )
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.email == "hist.doe@example.com"
+        assert app._member_email_conflict is True
+
+    def test_reuse_retains_active_status_of_current_member(self):
+        existing = _make_existing_member(membership_status="Full Member")
+        assert existing.is_active is True
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        # An already-active member keeps their status and active flag rather
+        # than being downgraded to the configured new-member status.
+        assert member.is_active is True
+        assert member.membership_status == "Full Member"
+
+    def test_duplicate_nonblank_ssa_number_violates_database_constraint(self):
+        # The CI-normalized unique constraint mirrors the approval pre-check:
+        # whitespace/case variants of the same number cannot coexist.
+        _make_existing_member()
+
+        with pytest.raises(IntegrityError), transaction.atomic():
+            Member.objects.create_user(
+                username="dup.ssa1061",
+                email="dup.ssa1061@example.com",
+                SSA_member_number=" 1061 ",
+            )
+
 
 class SSAConflictViewTests(TestCase):
     """Review-page conflict handling: comparison panel, gated reuse, emails."""
@@ -2155,6 +2231,45 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, existing.get_full_name())
 
+    def _login_with_hidden_contact_member(self, **role):
+        viewer = self._login(**role)
+        existing = _make_existing_member(
+            contact_visibility={"email": "hide", "phone": "hide", "address": "hide"}
+        )
+        app = _make_conflict_application()
+        return viewer, existing, app
+
+    def test_comparison_panel_masks_hidden_contact_fields_for_unprivileged_viewer(self):
+        # Directors can review applications but do not hold the privileged
+        # contact permission: the panel must honor the member's visibility.
+        _viewer, existing, app = self._login_with_hidden_contact_member(
+            username="director1061", director=True
+        )
+
+        response = self.client.get(self._detail_url(app))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, existing.get_full_name())
+        self.assertNotContains(response, existing.email)
+        self.assertNotContains(response, existing.phone)
+        self.assertContains(response, "hidden (contact visibility)")
+
+    def test_comparison_panel_shows_hidden_contact_fields_for_privileged_viewer(self):
+        # Member managers hold members.view_privileged_contact and still see
+        # the full comparison they need to confirm the match. Role flags sync
+        # groups on commit, so grant the group membership explicitly (as the
+        # contact-visibility tests do) to make the viewer privileged in-test.
+        viewer, existing, app = self._login_with_hidden_contact_member(
+            member_manager=True
+        )
+        viewer.groups.add(Group.objects.get(name="Member Managers"))
+
+        response = self.client.get(self._detail_url(app))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, existing.email)
+        self.assertContains(response, existing.phone)
+
     def test_approve_existing_member_requires_confirmation(self):
         self._login(member_manager=True)
         _make_existing_member()
@@ -2187,6 +2302,7 @@ class SSAConflictViewTests(TestCase):
             "admin_notes": "",
             "ssa_member_number": "1061",
             "confirm_same_person": "on",
+            "confirmed_member_id": str(existing.pk),
         }
         members_before = Member.objects.count()
 
@@ -2198,14 +2314,104 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(app.status, "approved")
         self.assertEqual(app.member_account_id, existing.pk)
         self.assertEqual(Member.objects.count(), members_before)
+        # The applicant's email is adopted (it was unclaimed), so the setup
+        # email goes to the new address, not the stale historical one.
+        existing.refresh_from_db()
+        self.assertEqual(existing.email, "john.doe1061@example.com")
         self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, [existing.email])
+        self.assertEqual(mail.outbox[0].to, ["john.doe1061@example.com"])
 
         # A repeated approval sends no second email.
         with self.captureOnCommitCallbacks(execute=True):
             repeat = self.client.post(self._detail_url(app), post_data)
         self.assertEqual(repeat.status_code, 302)
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_stale_post_without_ssa_key_restores_stored_number(self):
+        # An old review page whose form predates the SSA field posts without
+        # the key; the stored number must survive and still raise the conflict
+        # rather than being blanked and silently creating a duplicate.
+        self._login(member_manager=True)
+        _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve",
+                "admin_notes": "",
+                # "ssa_member_number" deliberately absent (stale form)
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "1061")
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Cannot approve", text)
+
+    def test_reuse_rejected_when_confirmed_member_no_longer_matches(self):
+        # The confirmation is tied to the member shown in the comparison: if
+        # the match changed after the page was rendered, nothing is changed.
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        other = Member.objects.create_user(
+            username="other1061", email="other1061@example.com"
+        )
+        app = _make_conflict_application()
+        members_before = Member.objects.count()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve_existing_member",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+                "confirm_same_person": "on",
+                "confirmed_member_id": str(other.pk),
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        existing.refresh_from_db()
+        self.assertFalse(existing.is_active)
+        self.assertEqual(Member.objects.count(), members_before)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_reuse_warns_and_keeps_email_when_application_email_taken(self):
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        Member.objects.create_user(
+            username="squatter1061", email="john.doe1061@example.com"
+        )
+        app = _make_conflict_application()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self._detail_url(app),
+                {
+                    "review_action": "approve_existing_member",
+                    "admin_notes": "",
+                    "ssa_member_number": "1061",
+                    "confirm_same_person": "on",
+                    "confirmed_member_id": str(existing.pk),
+                },
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        existing.refresh_from_db()
+        self.assertEqual(existing.email, "hist.doe@example.com")
+        # The setup link goes to the address the member actually has.
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["hist.doe@example.com"])
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("already used by another member account", text)
 
     def test_plain_approve_with_conflict_shows_actionable_message(self):
         self._login(member_manager=True)
@@ -2604,3 +2810,63 @@ class ReconcileApplicationMemberCommandTests(TestCase):
         self.assertEqual(app.member_account_id, keep.pk)
         self.assertEqual(app.reviewed_by_id, reviewer.pk)
         self.assertEqual(app.reviewed_at, sentinel)
+
+    def test_retry_with_mistyped_retire_id_refuses_unrelated_member(self):
+        # After a correct reconciliation, a mistyped --retire-member-id on a
+        # retry must not deactivate an unrelated member: the application is
+        # linked to the keep record, which matches neither role for the typo.
+        app, keep, duplicate = self._make_incident()
+        self._run(app, keep, duplicate, apply=True)
+
+        typo = Member.objects.create_user(
+            username="typo1061",
+            email="typo1061@example.com",
+            membership_status="Full Member",
+        )
+        with self.assertRaises(CommandError) as ctx:
+            call_command(
+                "reconcile_application_member",
+                application_id=app.application_id,
+                keep_member_id=keep.pk,
+                retire_member_id=typo.pk,
+                stdout=io.StringIO(),
+            )
+        self.assertIn("neither", str(ctx.exception))
+
+        typo.refresh_from_db()
+        self.assertTrue(typo.is_active)
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, keep.pk)
+        duplicate.refresh_from_db()
+        self.assertFalse(duplicate.is_active)
+
+    def test_apply_refuses_when_duplicate_has_blocking_activity(self):
+        app, keep, duplicate = self._make_incident()
+        # An application review is related activity outside the inert
+        # allowlist; retiring the duplicate must not silently orphan it.
+        MembershipApplication.objects.filter(pk=app.pk).update(reviewed_by=duplicate)
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("related: MembershipApplication.reviewed_applications = 1", dry)
+        self.assertIn("[blocks --apply]", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, duplicate.pk)
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_dry_run_lists_related_object_counts(self):
+        app, keep, duplicate = self._make_incident()
+
+        output = self._run(app, keep, duplicate)
+
+        # Counts enumerate Member._meta directly, so reverse relations are
+        # listed with their model-qualified labels.
+        self.assertIn("related: EmergencyContact.emergency_contacts = 1", output)
+        self.assertIn(
+            "related: MembershipApplication.membership_applications = 1", output
+        )

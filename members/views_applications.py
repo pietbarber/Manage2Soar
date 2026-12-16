@@ -32,6 +32,7 @@ from .models_applications import (
     SSAMemberConflict,
     find_member_by_ssa_number,
 )
+from .utils.permissions import can_view_contact_field
 
 logger = logging.getLogger(__name__)
 APPLICATION_WITHDRAWAL_SALT = "members.application-withdrawal"
@@ -314,30 +315,52 @@ def membership_application_detail(request, application_id):
                     # field posted by the client, so a stale review page could
                     # otherwise spoof the reviewed-status checks below. Consult
                     # the persisted row instead (also covers a second reviewer
-                    # approving/rejecting while this page was open).
-                    persisted_status = (
-                        MembershipApplication.objects.filter(pk=application.pk)
-                        .values_list("status", flat=True)
+                    # approving/rejecting while this page was open). Lock it:
+                    # the lock is held until the transaction ends, so the
+                    # status read, the corrections/notes saves and the approval
+                    # actions all run serialized against concurrent reviews of
+                    # this application (#1061 review).
+                    locked_application = (
+                        MembershipApplication.objects.select_for_update()
+                        .filter(pk=application.pk)
                         .first()
                     )
+                    if locked_application is None:
+                        raise ValueError("Membership application no longer exists.")
+                    persisted_status = locked_application.status
+
+                    # The review form's SSA field is optional, so a stale page
+                    # posted WITHOUT the key would blank the stored number via
+                    # construct_instance — bypassing the conflict check and
+                    # creating a duplicate member. Keep the stored value when
+                    # the POST omitted the field; an explicitly posted (even if
+                    # empty) value is still a valid correction (#1061 review).
+                    if "ssa_member_number" not in request.POST:
+                        application.ssa_member_number = (
+                            locked_application.ssa_member_number
+                        )
 
                     if review_action == "approve":
-                        account_already_exists = bool(
-                            application.status == "approved"
-                            and application.member_account_id
-                        )
                         # Approve the application and create member account
                         member = application.approve_application(
                             reviewed_by=request.user
                         )
-                        if not account_already_exists:
+                        # Gate the setup email (and the message) on whether
+                        # THIS call performed the link. Under the model's row
+                        # lock, a stale or concurrent submission finds the row
+                        # already approved and linked, and would otherwise
+                        # re-send the account-setup email (#1061 review).
+                        link_was_new = getattr(
+                            application, "_member_link_was_new", False
+                        )
+                        if link_was_new:
                             transaction.on_commit(
                                 lambda: _send_account_setup_email_safely(
                                     member, application.application_id
                                 )
                             )
 
-                        if account_already_exists:
+                        if not link_was_new:
                             messages.success(
                                 request,
                                 f"Application was already approved for {application.full_name}. "
@@ -379,75 +402,113 @@ def membership_application_detail(request, application_id):
                                 "it cannot be approved. Nothing has been changed.",
                             )
                         else:
-                            # Use the persisted status, not the hidden field
-                            # posted by the page: a stale tab on an
-                            # already-approved application must not re-send
-                            # the account-setup email.
-                            account_already_exists = bool(
-                                persisted_status == "approved"
-                                and application.member_account_id
-                            )
-                            # The "approve as existing member" button is only
-                            # offered while a conflict exists; if the SSA number
-                            # was corrected in the meantime, approval falls
-                            # through to creating a new member, so pick the
-                            # success message accordingly.
+                            # The confirmation must be tied to the exact member
+                            # record shown in the comparison panel (#1061
+                            # review): recompute the match from the posted SSA
+                            # number and require the confirmed member ID to
+                            # still be it, so a corrected SSA number or a
+                            # changed match cannot silently approve/reuse a
+                            # different member. The hidden ID input is only
+                            # rendered while the panel shows a conflict; its
+                            # absence (nothing matched when the page rendered)
+                            # falls through to creation below.
+                            confirmed_member_id = (
+                                request.POST.get("confirmed_member_id") or ""
+                            ).strip()
                             conflicting_member = find_member_by_ssa_number(
                                 application.ssa_member_number
                             )
-                            member = application.approve_application(
-                                reviewed_by=request.user,
-                                confirm_existing_member=True,
-                            )
-                            # Gate the email on whether THIS call actually
-                            # performed the link (the model sets the flag under
-                            # the row lock). ``account_already_exists`` comes
-                            # from an unlocked pre-read, so two concurrent
-                            # reviews of the same pending application would
-                            # otherwise both schedule a second setup email.
-                            if not account_already_exists and getattr(
-                                application, "_member_link_was_new", True
+                            if confirmed_member_id and (
+                                conflicting_member is None
+                                or str(conflicting_member.pk) != confirmed_member_id
                             ):
-                                transaction.on_commit(
-                                    lambda: _send_account_setup_email_safely(
-                                        member, application.application_id
-                                    )
-                                )
-
-                            if account_already_exists:
-                                messages.success(
+                                messages.error(
                                     request,
-                                    f"Application was already approved to existing "
-                                    f"member {member} (#{member.pk}).",
-                                )
-                            elif conflicting_member is None:
-                                messages.success(
-                                    request,
-                                    f"No member record with that SSA number was "
-                                    f"found, so a new member account was created "
-                                    f"for {application.full_name}. They have been "
-                                    f"assigned the status "
-                                    f"'{member.membership_status}'. An account "
-                                    f"setup email will be attempted after this "
-                                    f"change is saved.",
+                                    "The member record you confirmed is no "
+                                    "longer the match for this application's "
+                                    "SSA member number — it was corrected or "
+                                    "the match changed. Nothing has been "
+                                    "changed; review the updated comparison "
+                                    "and confirm again.",
                                 )
                             else:
-                                messages.success(
-                                    request,
-                                    f"Application approved as existing member "
-                                    f"{member} (#{member.pk}, "
-                                    f"'{member.membership_status}'). Their member "
-                                    f"number and history are preserved. An account "
-                                    f"setup email will be attempted after this "
-                                    f"change is saved.",
+                                member = application.approve_application(
+                                    reviewed_by=request.user,
+                                    confirm_existing_member=True,
                                 )
+                                # Gate the email on whether THIS call actually
+                                # performed the link (the model sets the flag
+                                # under the row lock), so two concurrent
+                                # reviews of the same pending application do
+                                # not both schedule a second setup email.
+                                link_was_new = getattr(
+                                    application, "_member_link_was_new", True
+                                )
+                                if link_was_new:
+                                    transaction.on_commit(
+                                        lambda: _send_account_setup_email_safely(
+                                            member, application.application_id
+                                        )
+                                    )
 
-                            logger.info(
-                                "Application %s approved as existing member %s by %s",
-                                application.application_id,
-                                member.pk,
-                                request.user,
-                            )
+                                if not link_was_new:
+                                    messages.success(
+                                        request,
+                                        f"Application was already approved to "
+                                        f"existing member {member} "
+                                        f"(#{member.pk}).",
+                                    )
+                                elif conflicting_member is None:
+                                    messages.success(
+                                        request,
+                                        f"No member record with that SSA number "
+                                        f"was found, so a new member account was "
+                                        f"created for "
+                                        f"{application.full_name}. They have "
+                                        f"been assigned the status "
+                                        f"'{member.membership_status}'. An "
+                                        f"account setup email will be attempted "
+                                        f"after this change is saved.",
+                                    )
+                                else:
+                                    messages.success(
+                                        request,
+                                        f"Application approved as existing "
+                                        f"member {member} (#{member.pk}, "
+                                        f"'{member.membership_status}'). Their "
+                                        f"member number and history are "
+                                        f"preserved. An account setup email "
+                                        f"will be attempted after this change "
+                                        f"is saved.",
+                                    )
+
+                                if getattr(
+                                    application, "_member_email_conflict", False
+                                ):
+                                    # The application's email is still owned by
+                                    # another account, so the reused member
+                                    # keeps its existing address (#1061
+                                    # review): surface it instead of letting
+                                    # the setup email go to the old address
+                                    # unnoticed.
+                                    messages.warning(
+                                        request,
+                                        f"Note: the application's email address "
+                                        f"is already used by another member "
+                                        f"account, so {member}'s email was left "
+                                        f"unchanged and the account setup link "
+                                        f"goes to the existing address. Resolve "
+                                        f"the email manually if the applicant's "
+                                        f"address should replace it.",
+                                    )
+
+                                logger.info(
+                                    "Application %s approved as existing "
+                                    "member %s by %s",
+                                    application.application_id,
+                                    member.pk,
+                                    request.user,
+                                )
 
                     elif review_action == "save_corrections":
                         # Persist reviewer corrections (e.g. a wrong SSA number)
@@ -638,6 +699,22 @@ def membership_application_detail(request, application_id):
         # Returns None for a blank SSA number.
         ssa_conflict_member = find_member_by_ssa_number(application.ssa_member_number)
 
+    # The comparison panel must not expose the existing member's hidden
+    # contact fields to read-only directors lacking the privileged-contact
+    # permission (#1061 review). Compute per-field visibility here so the
+    # template masks what this viewer may not see; "mobile" maps to the
+    # "phone" rule (can_view_contact_field supports email/phone/address).
+    ssa_contact_visibility = {}
+    if ssa_conflict_member is not None:
+        ssa_contact_visibility = {
+            field: can_view_contact_field(
+                request.user,
+                ssa_conflict_member,
+                "phone" if field == "mobile" else field,
+            )
+            for field in ("email", "phone", "mobile", "address")
+        }
+
     return render(
         request,
         "members/membership_application_detail.html",
@@ -646,6 +723,7 @@ def membership_application_detail(request, application_id):
             "review_form": review_form,
             "can_modify": can_modify,
             "ssa_conflict_member": ssa_conflict_member,
+            "ssa_contact_visibility": ssa_contact_visibility,
         },
     )
 

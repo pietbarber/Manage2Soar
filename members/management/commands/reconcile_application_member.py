@@ -8,16 +8,54 @@ uniqueness error. That created a duplicate Member for a person who already
 had a record (possibly with years of flight history). This command relinks
 the application to the survivor record and retires the duplicate.
 
-Defaults to a dry run; pass --apply to make changes.
+Defaults to a dry run; pass --apply to make changes. The dry run prints the
+full plan, including every related object on both member records. --apply is
+refused while the duplicate still holds activity that must be reviewed or
+migrated first (flights, billing, social-auth associations, etc.); only
+inert profile metadata is ignored by that check.
 """
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models.fields.reverse_related import OneToOneRel
 
 from members.models import Member
 from members.models_applications import MembershipApplication
 
 RETIREMENT_STATUS = "Non-Member"
+
+# Reverse accessors on Member whose contents may safely stay on a retired
+# duplicate: inert profile metadata or bookkeeping that holds no flight /
+# billing activity and no credentials, or that the approval flow re-syncs
+# onto the survivor record anyway. Anything NOT listed here (flights,
+# logsheet payments, billing ledger, social-auth/Google associations, role
+# assignments, ...) blocks --apply until the operator reviews or migrates
+# it — fail closed, because this command deactivates an account.
+_NON_BLOCKING_ACCESSORS = frozenset(
+    {
+        "biography",  # profile blurb
+        "member_profile",  # self-referential profile extension
+        "emergency_contacts",  # re-synced onto the survivor during relink
+        "membership_applications",  # the application being reconciled itself
+        "member_tags",  # inert labels
+        "log_entries",  # Django admin audit log, not member activity
+    }
+)
+
+
+def _reconciled_note(keep_pk, retire_pk):
+    """Audit note appended to the application, and the pair marker it
+    embeds. Built in one place so the idempotency/retry check below cannot
+    drift from the text that is actually written."""
+    pair_marker = (
+        f"relinked to Member #{keep_pk}; duplicate Member #{retire_pk} retired"
+    )
+    note = (
+        f"Reconciled SSA-conflict duplicate (#1061): application {pair_marker} "
+        f"as {RETIREMENT_STATUS!r} and deactivated."
+    )
+    return pair_marker, note
 
 
 class Command(BaseCommand):
@@ -61,31 +99,63 @@ class Command(BaseCommand):
         )
 
     def _related_object_counts(self, member):
-        """Count objects related *to* this member (reverse FK/O2O relations).
+        """Count objects related *to* this member (reverse FK/M2M/O2O).
 
-        Only auto-created (reverse) relations are counted, so forward
-        self-references on Member itself are skipped.
+        Enumerates the reverse relations on ``Member._meta`` directly. For a
+        reverse relation ``remote_field.model`` is the *declaring* model
+        (e.g. Flight), not Member, so filtering on it silently skipped every
+        reverse relation; forward fields defined on Member are excluded via
+        ``auto_created`` instead. A present reverse one-to-one counts as one
+        (``getattr`` raises rather than returning a queryset).
+
+        Returns a list of ``(label, accessor, count)`` triples.
         """
-        counts = {}
+        results = []
         for field in Member._meta.get_fields():
-            remote_field = getattr(field, "remote_field", None)
-            if not getattr(field, "auto_created", False) or remote_field is None:
+            # Reverse relations are auto-created and non-concrete; forward
+            # fields (including Member's self-referential member_profile
+            # one-to-one) are concrete and excluded.
+            if getattr(field, "concrete", False) or not getattr(
+                field, "auto_created", False
+            ):
                 continue
-            if remote_field.model is not Member:
+            accessor = field.get_accessor_name()
+            if not accessor:
                 continue
-            manager_name = field.get_accessor_name()
-            if not manager_name:
-                continue
+            related_model = getattr(field, "related_model", None)
+            label = (
+                f"{related_model.__name__}.{accessor}"
+                if related_model is not None
+                else accessor
+            )
             try:
-                related = getattr(member, manager_name)
-                count = related.count() if hasattr(related, "count") else 0
-            except Exception:  # noqa: BLE001 - reverse accessor not resolvable
+                if isinstance(field, OneToOneRel):
+                    try:
+                        getattr(member, accessor)
+                    except ObjectDoesNotExist:
+                        continue
+                    results.append((label, accessor, 1))
+                else:
+                    count = getattr(member, accessor).count()
+                    if count:
+                        results.append((label, accessor, count))
+            except Exception:  # noqa: BLE001 - accessor not resolvable here
                 continue
-            if count:
-                related_model = getattr(field, "related_model", None)
-                model_name = related_model.__name__ if related_model else "related"
-                counts[f"{model_name}.{manager_name}"] = count
-        return counts
+        return results
+
+    def _blocking_activity(self, counts):
+        """Subset of ``_related_object_counts`` output that must be reviewed
+        or migrated before the member can be retired."""
+        return [
+            (label, count)
+            for label, accessor, count in counts
+            if accessor not in _NON_BLOCKING_ACCESSORS
+        ]
+
+    def _print_counts(self, counts):
+        for label, accessor, count in sorted(counts):
+            marker = "" if accessor in _NON_BLOCKING_ACCESSORS else "  [blocks --apply]"
+            self.stdout.write(f"    related: {label} = {count}{marker}")
 
     def handle(self, *args, **options):
         application = MembershipApplication.objects.filter(
@@ -123,16 +193,32 @@ class Command(BaseCommand):
                 "application's review status."
             )
 
-        if application.member_account_id not in (
-            None,
-            keep.pk,
-            retire.pk,
-        ):
-            raise CommandError(
-                f"Application {application.application_id} is linked to member "
-                f"#{application.member_account_id}, which is neither the keep "
-                f"nor the retire record. Refusing to reconcile."
+        # The application may legitimately be linked to: nothing (not yet
+        # reconciled), the retire record (the incident state — the whole
+        # point of the command), or the keep record from a *previous*
+        # reconciliation of this exact keep/retire pair (idempotent retry).
+        # Any other linkage — including a mistyped --retire-member-id on a
+        # retry — must be refused, or the retry would deactivate an unrelated
+        # member.
+        pair_marker, audit_note = _reconciled_note(keep.pk, retire.pk)
+        linked = application.member_account_id
+        if linked not in (None, retire.pk):
+            previous_reconciliation = linked == keep.pk and pair_marker in (
+                application.admin_notes or ""
             )
+            if not previous_reconciliation:
+                raise CommandError(
+                    f"Application {application.application_id} is linked to "
+                    f"member #{linked}, which is neither the retire record "
+                    f"(#{retire.pk}) nor the keep record (#{keep.pk}) from a "
+                    "previous reconciliation of this exact pair. Refusing to "
+                    "reconcile — deactivating a linked member on a mistyped "
+                    "ID is exactly the failure this command must avoid."
+                )
+
+        keep_counts = self._related_object_counts(keep)
+        retire_counts = self._related_object_counts(retire)
+        retire_blocking = self._blocking_activity(retire_counts)
 
         self.stdout.write("Application:")
         self.stdout.write(
@@ -142,12 +228,37 @@ class Command(BaseCommand):
         )
         self.stdout.write("")
         self.stdout.write("KEEP: " + self._describe_member(keep))
-        for label, count in sorted(self._related_object_counts(keep).items()):
-            self.stdout.write(f"    related: {label} = {count}")
+        self._print_counts(keep_counts)
         self.stdout.write("")
         self.stdout.write("RETIRE: " + self._describe_member(retire))
-        for label, count in sorted(self._related_object_counts(retire).items()):
-            self.stdout.write(f"    related: {label} = {count}")
+        self._print_counts(retire_counts)
+        self.stdout.write("")
+        self.stdout.write("Plan:")
+        self.stdout.write(
+            f"    1. Relink application {application.application_id} to the "
+            f"KEEP member (re-running the approval's contact refresh)."
+        )
+        self.stdout.write(
+            f"    2. Deactivate the RETIRE member and set its status to "
+            f"{RETIREMENT_STATUS!r}."
+        )
+        self.stdout.write("    3. Append an audit note recording the KEEP/RETIRE pair.")
+        if retire_blocking:
+            self.stdout.write("")
+            self.stdout.write(
+                self.style.ERROR(
+                    "The RETIRE member still has activity that must be "
+                    "reviewed or migrated first:"
+                )
+            )
+            for label, count in sorted(retire_blocking):
+                self.stdout.write(f"    {label} = {count}")
+            self.stdout.write(
+                self.style.WARNING(
+                    "Resolve the items above (or list them as intentionally "
+                    "left behind) before running with --apply."
+                )
+            )
 
         if not options["apply"]:
             self.stdout.write("")
@@ -160,7 +271,38 @@ class Command(BaseCommand):
             )
             return
 
+        if retire_blocking:
+            raise CommandError(
+                "Refusing to retire Member "
+                f"#{retire.pk}: it still has related activity "
+                f"({', '.join(label for label, _ in sorted(retire_blocking))}). "
+                "Review or migrate it first; see the plan above."
+            )
+
         with transaction.atomic():
+            # The application's current email may still sit on the duplicate
+            # (the incident created it from the application's data). Free it
+            # on the duplicate so the survivor record can adopt it during
+            # the relink; otherwise the password-setup/contact email would
+            # stay on a deactivated account.
+            from members.email_identity import email_matches, normalize_email
+
+            application_email = normalize_email(application.email)
+            if application_email and (
+                application_email.casefold() != (keep.email or "").casefold()
+            ):
+                owns_on_retire = (
+                    email_matches(Member.objects.all(), application_email)
+                    .filter(pk=retire.pk)
+                    .exists()
+                )
+                if owns_on_retire:
+                    # Bypass Member.save(): this is deliberate surgery on an
+                    # account being retired in the same transaction, and
+                    # Member.save() would run its full status-sync machinery.
+                    Member.objects.filter(pk=retire.pk).update(email="")
+                    retire.email = ""
+
             # In the incident scenario the application was already approved
             # against the duplicate. Unlink it first so the approval logic
             # relinks it to the survivor instead of short-circuiting on the
@@ -180,17 +322,24 @@ class Command(BaseCommand):
 
             # Idempotent audit trail: re-running the command after a
             # successful apply must not append the note a second time.
-            if "Reconciled SSA-conflict duplicate" not in (
-                application.admin_notes or ""
-            ):
+            if audit_note not in (application.admin_notes or ""):
                 application.admin_notes = (
                     (application.admin_notes or "").strip()
                     + ("\n" if application.admin_notes else "")
-                    + f"Reconciled SSA-conflict duplicate (#1061): application "
-                    f"relinked to Member #{keep.pk}; duplicate Member "
-                    f"#{retire.pk} retired as {RETIREMENT_STATUS!r} and deactivated."
+                    + audit_note
                 )
                 application.save(update_fields=["admin_notes"])
+
+        if getattr(application, "_member_email_conflict", False):
+            self.stdout.write("")
+            self.stdout.write(
+                self.style.WARNING(
+                    "The application's email address is owned by a member "
+                    "account other than the KEEP record (and was not on the "
+                    "duplicate), so it was NOT applied during the relink. "
+                    "Review the email change manually."
+                )
+            )
 
         self.stdout.write("")
         self.stdout.write(

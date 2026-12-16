@@ -323,17 +323,29 @@
                         <tr>
                             <th scope="row">Email</th>
                             <td>{{ application.email }}</td>
+                            {% if ssa_contact_visibility.email %}
                             <td>{{ ssa_conflict_member.email }}</td>
+                            {% else %}
+                            <td><em class="text-muted">hidden (contact visibility)</em></td>
+                            {% endif %}
                         </tr>
                         <tr>
                             <th scope="row">Phone</th>
                             <td>{{ application.phone|default:"—" }}</td>
+                            {% if ssa_contact_visibility.phone %}
                             <td>{{ ssa_conflict_member.phone|default:"—" }}</td>
+                            {% else %}
+                            <td><em class="text-muted">hidden (contact visibility)</em></td>
+                            {% endif %}
                         </tr>
                         <tr>
                             <th scope="row">Mobile</th>
                             <td>{{ application.mobile_phone|default:"—" }}</td>
+                            {% if ssa_contact_visibility.mobile %}
                             <td>{{ ssa_conflict_member.mobile_phone|default:"—" }}</td>
+                            {% else %}
+                            <td><em class="text-muted">hidden (contact visibility)</em></td>
+                            {% endif %}
                         </tr>
                         <tr>
                             <th scope="row">Address</th>
@@ -341,17 +353,29 @@
                                 {{ application.address_line1 }}{% if application.address_line2 %}<br>{{ application.address_line2 }}{% endif %}<br>
                                 {{ application.city }}, {{ application.state }} {{ application.zip_code }}
                             </td>
+                            {% if ssa_contact_visibility.address %}
                             <td>
                                 {{ ssa_conflict_member.address|linebreaksbr }}{% if ssa_conflict_member.address %}<br>{% endif %}
                                 {{ ssa_conflict_member.city }}{% if ssa_conflict_member.state_code or ssa_conflict_member.state_freeform %}, {{ ssa_conflict_member.state_code|default:ssa_conflict_member.state_freeform }}{% endif %} {{ ssa_conflict_member.zip_code }}
                             </td>
+                            {% else %}
+                            <td><em class="text-muted">hidden (contact visibility)</em></td>
+                            {% endif %}
                         </tr>
                         <tr>
                             <th scope="row">Emergency Contact</th>
-                            <td>{{ application.emergency_contact_name|default:"—" }}</td>
+                            <td>
+                                {{ application.emergency_contact_name|default:"—" }}{% if application.emergency_contact_relationship %} ({{ application.emergency_contact_relationship }}){% endif %}<br>
+                                {{ application.emergency_contact_phone|default:"" }}
+                            </td>
                             <td>
                                 {% with ec=ssa_conflict_member.emergency_contacts.first %}
-                                    {{ ec.name|default:"—" }}{% if ec %} ({{ ec.relationship }}){% endif %}
+                                    {% if ec %}
+                                        {{ ec.name|default:"—" }}{% if ec.relationship %} ({{ ec.relationship }}){% endif %}<br>
+                                        {{ ec.home_phone|default:ec.mobile_phone|default:"" }}
+                                    {% else %}
+                                        —
+                                    {% endif %}
                                 {% endwith %}
                             </td>
                         </tr>
@@ -418,6 +442,9 @@
                             {% endif %}
                         </div>
                         {% if ssa_conflict_member %}
+                        {# Ties the confirmation to the specific member record shown #}
+                        {# above; the view refuses approval if the match changed. #}
+                        <input type="hidden" name="confirmed_member_id" value="{{ ssa_conflict_member.pk }}">
                         <div class="form-check mb-3">
                             {{ review_form.confirm_same_person }}
                             <label class="form-check-label" for="{{ review_form.confirm_same_person.id_for_label }}">
