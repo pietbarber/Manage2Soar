@@ -366,6 +366,13 @@ def test_member_list_filters_by_custom_status_value(client):
     assert response.status_code == 200
     assert b"Guest Only" in response.content
     assert b"Active Only" not in response.content
+    assert b"(1 member)" in response.content
+
+    empty = client.get(reverse("members:member_list"), {"status_filter_applied": "1"})
+    assert b"(0 members)" in empty.content
+
+    restored = client.get(reverse("members:member_list"))
+    assert b"(2 members)" in restored.content
 
 
 @pytest.mark.django_db

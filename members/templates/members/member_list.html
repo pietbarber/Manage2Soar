@@ -11,6 +11,7 @@
   <div>
     <h1 class="display-6 fw-bold text-primary mb-1">
       <i class="bi bi-people me-2"></i>Club Members
+      <span id="memberCount" class="fs-5 text-body-secondary" aria-live="polite" data-paginated="{% if page_obj.paginator.num_pages > 1 %}true{% else %}false{% endif %}">({{ paginator.count }} member{{ paginator.count|pluralize }})</span>
     </h1>
     <p class="text-muted mb-0">Connect with fellow soaring enthusiasts</p>
   </div>
@@ -292,21 +293,35 @@ document.addEventListener('DOMContentLoaded', function() {
     const searchInput = document.getElementById('memberSearch');
     const memberItems = document.querySelectorAll('.member-item');
 
+    const count = document.getElementById('memberCount');
+    const totalLabel = count.textContent;
+    const paginated = count.dataset.paginated === 'true';
     if (searchInput) {
         searchInput.addEventListener('input', function() {
             const searchTerm = this.value.toLowerCase();
 
+            let matches = 0;
             memberItems.forEach(function(item) {
                 const name = item.dataset.name || '';
                 const email = item.dataset.email || '';
                 const roles = item.dataset.roles || '';
 
                 if (name.includes(searchTerm) || email.includes(searchTerm) || roles.includes(searchTerm)) {
+                    matches++;
                     item.style.display = '';
                 } else {
                     item.style.display = 'none';
                 }
             });
+
+            // Search only sees the cards rendered on this page.
+            if (!searchTerm) {
+                count.textContent = totalLabel;
+            } else if (paginated) {
+                count.textContent = totalLabel + ` · ${matches} on this page`;
+            } else {
+                count.textContent = `(${matches} member${matches === 1 ? '' : 's'})`;
+            }
         });
     }
 
