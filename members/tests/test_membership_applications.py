@@ -5,7 +5,7 @@ Tests for the membership application system.
 import io
 import itertools
 import re
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -855,6 +855,91 @@ class MembershipApplicationViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         app.refresh_from_db()
         self.assertEqual(app.status, "withdrawn")
+
+    def test_withdrawal_token_rejected_after_application_reviewed(self):
+        # A token issued while the application was pending must not withdraw
+        # it once a reviewer has approved it in the meantime: the status
+        # check on submission fails closed, before any withdrawal happens.
+        app = MembershipApplication.objects.create(
+            first_name="John",
+            last_name="Doe",
+            email="john@example.com",
+            phone="555-123-4567",
+            address_line1="123 Main St",
+            city="Anytown",
+            state="CA",
+            zip_code="12345",
+            emergency_contact_name="Jane Doe",
+            emergency_contact_relationship="Spouse",
+            emergency_contact_phone="555-987-6543",
+            soaring_goals="I want to learn gliding",
+            agrees_to_terms=True,
+            agrees_to_safety_rules=True,
+            agrees_to_financial_obligations=True,
+        )
+        token = _application_withdrawal_token(app)
+        MembershipApplication.objects.filter(pk=app.pk).update(status="approved")
+
+        response = self.client.post(
+            reverse("members:membership_application_status", args=[app.application_id]),
+            {"action": "withdraw", "withdrawal_token": token},
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("cannot be withdrawn with the supplied authorization", text)
+
+    def test_withdrawal_recheck_blocks_status_changed_before_lock(self):
+        # Between the view's initial read and the row-locked recheck, a
+        # reviewer may close the application. The locked read must win: no
+        # withdrawal happens and the applicant is told the link went stale.
+        app = MembershipApplication.objects.create(
+            first_name="John",
+            last_name="Doe",
+            email="john@example.com",
+            phone="555-123-4567",
+            address_line1="123 Main St",
+            city="Anytown",
+            state="CA",
+            zip_code="12345",
+            emergency_contact_name="Jane Doe",
+            emergency_contact_relationship="Spouse",
+            emergency_contact_phone="555-987-6543",
+            soaring_goals="I want to learn gliding",
+            agrees_to_terms=True,
+            agrees_to_safety_rules=True,
+            agrees_to_financial_obligations=True,
+        )
+        token = _application_withdrawal_token(app)
+        # The initial read sees the application as still pending (the link
+        # was valid when issued), while the row-locked recheck sees it
+        # approved — as it would if a reviewer's commit landed between the
+        # two reads.
+        locked_view = MembershipApplication.objects.get(pk=app.pk)
+        locked_view.status = "approved"
+        locked_queryset = Mock()
+        locked_queryset.get.return_value = locked_view
+
+        with patch.object(
+            MembershipApplication.objects,
+            "select_for_update",
+            return_value=locked_queryset,
+        ):
+            response = self.client.post(
+                reverse(
+                    "members:membership_application_status",
+                    args=[app.application_id],
+                ),
+                {"action": "withdraw", "withdrawal_token": token},
+                follow=True,
+            )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("no longer available for withdrawal", text)
 
     def test_matching_email_can_request_a_fresh_withdrawal_link(self):
         app = MembershipApplication.objects.create(
@@ -1780,7 +1865,12 @@ def test_non_us_form_allows_blank_state_and_zip():
 
 
 @pytest.mark.django_db
-def test_membership_application_rejects_an_existing_member_email():
+def test_membership_application_accepts_an_existing_member_email():
+    """Returning members (or re-registrants) may submit with their existing address.
+
+    The SSA-conflict reuse path on the review side links a new application to
+    the existing member instead of blocking submission at the form level.
+    """
     Member.objects.create_user(
         username="existing_application_email",
         email="john@example.com",
@@ -1788,8 +1878,22 @@ def test_membership_application_rejects_an_existing_member_email():
 
     form = MembershipApplicationForm(data=_valid_application_form_data())
 
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["email"] == "john@example.com"
+
+
+@pytest.mark.django_db
+def test_membership_application_rejects_duplicate_pending_application():
+    """The pending-application duplicate check still fires."""
+    MembershipApplication.objects.create(
+        **_valid_application_form_data(),
+        status="pending",
+    )
+
+    form = MembershipApplicationForm(data=_valid_application_form_data())
+
     assert not form.is_valid()
-    assert "already registered" in str(form.errors["email"])
+    assert "already a pending membership application" in str(form.errors["email"])
 
 
 @pytest.mark.django_db
@@ -1965,10 +2069,13 @@ class SSAMemberConflictModelTests(TestCase):
         assert found.pk == existing.pk
 
     def test_confirmed_reuse_preserves_member_and_applies_contact(self):
+        # towpilot, not instructor: an instructor account auto-derives
+        # is_staff, and an inactive staff account is a protected identity
+        # the reuse path refuses to modify (#1061 review).
         existing = _make_existing_member(
             mobile_phone="555-222-2222",
             city="Oldtown",
-            instructor=True,
+            towpilot=True,
         )
         existing_password = Member.objects.get(pk=existing.pk).password
         app = _make_conflict_application()  # mobile_phone blank, phone nonblank
@@ -1979,7 +2086,7 @@ class SSAMemberConflictModelTests(TestCase):
         assert member.pk == existing.pk
         assert member.username == "historical.doe"
         assert Member.objects.get(pk=member.pk).password == existing_password
-        assert member.instructor is True
+        assert member.towpilot is True
         # Reactivated with the configured new-member status.
         assert member.is_active is True
         assert member.membership_status == resolve_new_member_status()
@@ -2068,6 +2175,81 @@ class SSAMemberConflictModelTests(TestCase):
         assert app.status == "rejected"
         assert app.member_account is None
         assert Member.objects.count() == 1
+
+    def test_reuse_refuses_withdrawn_application(self):
+        """The reuse path mirrors the create path: a withdrawn
+        application must never be flipped to approved into an existing
+        member account, even with a stale in-memory status (a review
+        page open while the applicant withdraws)."""
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="withdrawn")
+        app.refresh_from_db()
+
+        with pytest.raises(ValueError, match="withdrawn"):
+            app.approve_application(confirm_existing_member=True)
+
+        existing.refresh_from_db()
+        assert existing.is_active is False
+        app.refresh_from_db()
+        assert app.status == "withdrawn"
+        assert app.member_account is None
+        assert Member.objects.count() == 1
+
+    def test_create_path_refuses_withdrawn_application(self):
+        """Defense in depth: the create-member path must never flip a
+        withdrawn application to approved, even with a stale in-memory
+        status (a review page open while the applicant withdraws)."""
+        app = _make_conflict_application(ssa_member_number="5550001")
+        MembershipApplication.objects.filter(pk=app.pk).update(status="withdrawn")
+        app.refresh_from_db()
+        members_before = Member.objects.count()
+
+        with pytest.raises(ValueError, match="withdrawn"):
+            app.approve_application()
+
+        app.refresh_from_db()
+        assert app.status == "withdrawn"
+        assert app.member_account is None
+        assert Member.objects.count() == members_before
+
+    def test_create_path_refuses_rejected_application(self):
+        """The create-member path mirrors the reuse path: a closed
+        (rejected) application cannot be resurrected by a stale review
+        page."""
+        app = _make_conflict_application(ssa_member_number="5550001")
+        MembershipApplication.objects.filter(pk=app.pk).update(status="rejected")
+        app.refresh_from_db()
+        members_before = Member.objects.count()
+
+        with pytest.raises(ValueError, match="rejected"):
+            app.approve_application()
+
+        app.refresh_from_db()
+        assert app.status == "rejected"
+        assert app.member_account is None
+        assert Member.objects.count() == members_before
+
+    def test_create_path_refuses_email_held_by_member_without_ssa_match(self):
+        """An application whose email belongs to an existing member WITHOUT
+        a matching SSA number is unapprovable on the create path (member
+        creation would fail in validate_email_available). It must fail with
+        an actionable message instead of a raw email error, leaving the
+        application pending for out-of-band resolution."""
+        existing = _make_existing_member(
+            email="john.doe1061@example.com", SSA_member_number="7777"
+        )
+        app = _make_conflict_application()  # SSA '1061' matches nobody
+        members_before = Member.objects.count()
+
+        with pytest.raises(ValueError, match="already registered"):
+            app.approve_application()
+
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.count() == members_before
+        assert Member.objects.filter(pk=existing.pk).exists()
 
     def test_link_flag_false_when_row_already_linked_under_lock(self):
         """Concurrent/stale approval: the model must report that THIS call did
@@ -2236,12 +2418,21 @@ class SSAConflictViewTests(TestCase):
         existing = _make_existing_member(
             contact_visibility={"email": "hide", "phone": "hide", "address": "hide"}
         )
+        # Third-party emergency-contact data of the existing member: gated on
+        # the same "phone" visibility rule as the member's own phones.
+        EmergencyContact.objects.create(
+            member=existing,
+            name="Regina Contact",
+            relationship="Sister",
+            home_phone="555-111-2222",
+        )
         app = _make_conflict_application()
         return viewer, existing, app
 
     def test_comparison_panel_masks_hidden_contact_fields_for_unprivileged_viewer(self):
         # Directors can review applications but do not hold the privileged
-        # contact permission: the panel must honor the member's visibility.
+        # contact permission: the panel must honor the member's visibility,
+        # including for the existing member's emergency contacts (#1061).
         _viewer, existing, app = self._login_with_hidden_contact_member(
             username="director1061", director=True
         )
@@ -2252,6 +2443,9 @@ class SSAConflictViewTests(TestCase):
         self.assertContains(response, existing.get_full_name())
         self.assertNotContains(response, existing.email)
         self.assertNotContains(response, existing.phone)
+        ec = existing.emergency_contacts.get()
+        self.assertNotContains(response, ec.name)
+        self.assertNotContains(response, ec.home_phone)
         self.assertContains(response, "hidden (contact visibility)")
 
     def test_comparison_panel_shows_hidden_contact_fields_for_privileged_viewer(self):
@@ -2269,6 +2463,11 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, existing.email)
         self.assertContains(response, existing.phone)
+        # The visibility gate must not hide emergency contacts from a
+        # privileged viewer — they need them to confirm the match.
+        ec = existing.emergency_contacts.get()
+        self.assertContains(response, ec.name)
+        self.assertContains(response, ec.home_phone)
 
     def test_approve_existing_member_requires_confirmation(self):
         self._login(member_manager=True)
@@ -2407,11 +2606,14 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         existing.refresh_from_db()
         self.assertEqual(existing.email, "hist.doe@example.com")
-        # The setup link goes to the address the member actually has.
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, ["hist.doe@example.com"])
+        # No setup email: the application's address belongs to another
+        # account, so the reused member kept their own address and the
+        # setup link would go to the wrong person (#1061 review). The
+        # reviewer is told so instead.
+        self.assertEqual(len(mail.outbox), 0)
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("already used by another member account", text)
+        self.assertIn("no account setup email", text)
 
     def test_plain_approve_with_conflict_shows_actionable_message(self):
         self._login(member_manager=True)
@@ -2446,6 +2648,9 @@ class SSAConflictViewTests(TestCase):
                 "review_action": "save_corrections",
                 "admin_notes": "Wrong SSA number on file",
                 "ssa_member_number": "9999",
+                # The review page posts a render-time snapshot of the stored
+                # value; matching it marks this correction as intentional.
+                "ssa_member_number_snapshot": "1061",
             },
             follow=True,
         )
@@ -2489,6 +2694,9 @@ class SSAConflictViewTests(TestCase):
                 "review_action": "save_notes",
                 "admin_notes": "reviewer note",
                 "ssa_member_number": "8888",
+                # The review page posts a render-time snapshot of the stored
+                # value; matching it marks this correction as intentional.
+                "ssa_member_number_snapshot": "9999",
             },
             follow=True,
         )
@@ -2550,6 +2758,125 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(app.admin_notes, "Keep me")
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("Notes cannot be saved", text)
+
+    def test_waitlist_rejected_when_stale_page_claims_pending(self):
+        # A stale review page must not flip an already-approved application
+        # to waitlisted (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="approved")
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "waitlist",
+                "admin_notes": "",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Cannot add to waiting list", text)
+
+    def test_reject_rejected_when_stale_page_claims_pending(self):
+        # A stale review page must not flip a withdrawn application to
+        # rejected (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="withdrawn")
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "reject",
+                "admin_notes": "",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "withdrawn")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Cannot reject", text)
+
+    def test_need_info_rejected_when_stale_page_claims_pending(self):
+        # A stale review page must not reopen an approved application for
+        # more information (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application()
+        MembershipApplication.objects.filter(pk=app.pk).update(status="approved")
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "need_info",
+                "admin_notes": "",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Cannot request additional information", text)
+
+    def test_save_notes_stale_page_keeps_newer_ssa_correction(self):
+        # A stale review page posts the SSA value it rendered with. When the
+        # stored value was corrected after render, Save Notes must keep the
+        # stored value instead of silently reverting the correction — and the
+        # notes themselves must still save (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        # Simulate another reviewer correcting the number after this page
+        # loaded: the stored value moves on while the page still shows the
+        # old one (its snapshot matches the old value, not the stored one).
+        MembershipApplication.objects.filter(pk=app.pk).update(ssa_member_number="5678")
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "reviewer note",
+                "ssa_member_number": "9999",
+                "ssa_member_number_snapshot": "9999",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "5678")
+        self.assertEqual(app.admin_notes, "reviewer note")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("was corrected while this review page was open", text)
+
+    def test_save_corrections_stale_page_keeps_newer_ssa_correction(self):
+        # Same stale-page protection for the corrections form: a correction
+        # saved by another reviewer must not be reverted by a stale page's
+        # Save Corrections (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(ssa_member_number="5678")
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_corrections",
+                "admin_notes": "Wrong SSA number on file",
+                "ssa_member_number": "9999",
+                "ssa_member_number_snapshot": "9999",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "5678")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("was corrected while this review page was open", text)
 
     @override_settings(EMAIL_DEV_MODE=False)
     def test_approve_existing_member_stale_tab_sends_no_second_email(self):
@@ -2865,8 +3192,132 @@ class ReconcileApplicationMemberCommandTests(TestCase):
         output = self._run(app, keep, duplicate)
 
         # Counts enumerate Member._meta directly, so reverse relations are
-        # listed with their model-qualified labels.
+        # listed with their model-qualified labels. The application being
+        # reconciled is excluded from the duplicate's application count —
+        # relinking it is the point of the command.
         self.assertIn("related: EmergencyContact.emergency_contacts = 1", output)
+        self.assertNotIn("membership_applications", output)
+
+        # A second application on the duplicate is real activity: counted,
+        # and blocking --apply.
+        import uuid
+
+        second = MembershipApplication.objects.get(pk=app.pk)
+        second.pk = None
+        second.application_id = uuid.uuid4()
+        second.status = "pending"
+        second.save()
+
+        output = self._run(app, keep, duplicate)
         self.assertIn(
             "related: MembershipApplication.membership_applications = 1", output
         )
+        self.assertIn("[blocks --apply]", output)
+
+    def test_forward_m2m_groups_are_counted_and_block_apply(self):
+        from django.contrib.auth.models import Group
+
+        app, keep, duplicate = self._make_incident()
+        group, _created = Group.objects.get_or_create(name="Stats Mongers")
+        duplicate.groups.add(group)
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("related: Group.groups = 1", dry)
+        self.assertIn("[blocks --apply]", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_refuses_unlinked_application(self):
+        app, keep, duplicate = self._make_incident()
+        MembershipApplication.objects.filter(pk=app.pk).update(member_account=None)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("not linked", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_apply_refuses_when_duplicate_has_account_state(self):
+        from django.utils import timezone
+
+        app, keep, duplicate = self._make_incident()
+        # Credentials, login history, and elevated flags must be reviewed
+        # before the duplicate is deactivated — silently retiring an account
+        # someone has logged into is not this command's job.
+        Member.objects.filter(pk=duplicate.pk).update(
+            last_login=timezone.now(), is_staff=True
+        )
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("has logged in", dry)
+        self.assertIn("has is_staff enabled", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+        self.assertIn("account state", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_apply_refuses_when_emergency_contacts_differ(self):
+        app, keep, duplicate = self._make_incident()
+        # The duplicate accumulated a second emergency contact, and the
+        # existing one carries a home phone the application never recorded.
+        # The relink carries at most one contact; anything more would be
+        # lost when the duplicate is deactivated.
+        duplicate.emergency_contacts.create(
+            name="Second Contact", relationship="Friend", mobile_phone="555-000-1111"
+        )
+        duplicate.emergency_contacts.update(home_phone="555-111-0000")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("holds 2 emergency contacts", dry)
+        self.assertIn("home phone", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_apply_refuses_when_keep_has_protected_authority(self):
+        app, keep, duplicate = self._make_incident()
+        # The relink re-runs the approval, which refuses to modify protected
+        # accounts; surface that in the plan instead of failing mid-apply.
+        Member.objects.filter(pk=keep.pk).update(is_superuser=True)
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("elevated privileges", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("keep member", str(ctx.exception))
+
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, duplicate.pk)
+
+    def test_apply_refuses_when_keep_is_disabled_with_active_status(self):
+        app, keep, duplicate = self._make_incident()
+        # An active status with is_active=False is an explicitly disabled
+        # account; the relink must not reactivate it. Set via queryset
+        # update so Member.save()'s is_active derivation does not "fix" it.
+        Member.objects.filter(pk=keep.pk).update(
+            membership_status=resolve_new_member_status()
+        )
+        keep.refresh_from_db()
+        self.assertFalse(keep.is_active)
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("disabled account", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("keep member", str(ctx.exception))

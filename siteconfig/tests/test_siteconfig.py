@@ -867,6 +867,47 @@ def test_membership_status_deletion_success():
 
 
 @pytest.mark.django_db
+def test_membership_status_delete_blanks_new_member_status_setting():
+    """Deleting the status named by new_member_status must not leave a
+    dangling reference — approvals after the delete would fail validation
+    against the stale name (#1061 review)."""
+    status = MembershipStatus.objects.create(name="Doomed Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Doomed Status",
+    )
+
+    status.delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
+def test_membership_status_blocked_delete_keeps_new_member_status_setting():
+    """When the member-count guard blocks the delete, the setting must be
+    left untouched (#1061 review)."""
+    from members.models import Member
+
+    status = MembershipStatus.objects.create(name="Busy Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Busy Status",
+    )
+    Member.objects.create(username="busy_member", membership_status="Busy Status")
+
+    with pytest.raises(ValidationError):
+        status.delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Busy Status"
+
+
+@pytest.mark.django_db
 def test_surge_threshold_defaults():
     """Test that surge thresholds have correct default values (Issue #403)."""
     config = SiteConfiguration.objects.create(

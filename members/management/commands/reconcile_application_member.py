@@ -11,35 +11,48 @@ the application to the survivor record and retires the duplicate.
 Defaults to a dry run; pass --apply to make changes. The dry run prints the
 full plan, including every related object on both member records. --apply is
 refused while the duplicate still holds activity that must be reviewed or
-migrated first (flights, billing, social-auth associations, etc.); only
-inert profile metadata is ignored by that check.
+migrated first (flights, billing, social-auth associations, account state
+such as passwords or logins, emergency contacts the application cannot
+carry over, etc.); only inert profile metadata is ignored by that check.
+
+Every check runs twice for --apply: once for the plan, then again under row
+locks inside the apply transaction, so state that changes in between cannot
+slip through.
 """
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models.fields.related import ForeignObjectRel
 from django.db.models.fields.reverse_related import OneToOneRel
 
 from members.models import Member
 from members.models_applications import MembershipApplication
+from members.services.member_administration import (
+    CLUB_ROLES,
+    has_protected_authority,
+)
+from members.utils.membership import get_active_membership_statuses
 
 RETIREMENT_STATUS = "Non-Member"
 
 # Reverse accessors on Member whose contents may safely stay on a retired
 # duplicate: inert profile metadata or bookkeeping that holds no flight /
-# billing activity and no credentials, or that the approval flow re-syncs
-# onto the survivor record anyway. Anything NOT listed here (flights,
+# billing activity and no credentials. Anything NOT listed here (flights,
 # logsheet payments, billing ledger, social-auth/Google associations, role
-# assignments, ...) blocks --apply until the operator reviews or migrates
-# it — fail closed, because this command deactivates an account.
+# assignments, admin audit and revision history, ...) blocks --apply until
+# the operator reviews or migrates it — fail closed, because this command
+# deactivates an account. ``emergency_contacts`` is exempt from the generic
+# block but gap-checked separately (see _emergency_contact_gaps);
+# ``membership_applications`` is counted with the reconciled application
+# excluded (see _retire_related_counts).
 _NON_BLOCKING_ACCESSORS = frozenset(
     {
         "biography",  # profile blurb
         "member_profile",  # self-referential profile extension
-        "emergency_contacts",  # re-synced onto the survivor during relink
-        "membership_applications",  # the application being reconciled itself
+        "emergency_contacts",  # gap-checked by _emergency_contact_gaps
         "member_tags",  # inert labels
-        "log_entries",  # Django admin audit log, not member activity
+        "tag_assignments",  # inert label assignments
     }
 )
 
@@ -99,58 +112,290 @@ class Command(BaseCommand):
         )
 
     def _related_object_counts(self, member):
-        """Count objects related *to* this member (reverse FK/M2M/O2O).
+        """Count objects related to this member.
 
-        Enumerates the reverse relations on ``Member._meta`` directly. For a
-        reverse relation ``remote_field.model`` is the *declaring* model
-        (e.g. Flight), not Member, so filtering on it silently skipped every
-        reverse relation; forward fields defined on Member are excluded via
-        ``auto_created`` instead. A present reverse one-to-one counts as one
-        (``getattr`` raises rather than returning a queryset).
+        Enumerates ``Member._meta`` and includes every reverse relation
+        (auto-created FK/M2M/O2O) plus Member's *forward* many-to-many
+        fields (``groups``, ``user_permissions`` — account credentials that
+        must be reviewed before deactivation). Forward concrete FK/O2O
+        fields defined on Member itself are excluded. For a reverse relation
+        ``remote_field.model`` is the *declaring* model (e.g. Flight), not
+        Member, so filtering on it silently skipped every reverse relation.
+        A present reverse one-to-one counts as one (``getattr`` raises
+        rather than returning a queryset).
+
+        Any failure to enumerate a relation propagates: this command fails
+        closed, so an unreadable relation must abort rather than be skipped.
 
         Returns a list of ``(label, accessor, count)`` triples.
         """
         results = []
         for field in Member._meta.get_fields():
-            # Reverse relations are auto-created and non-concrete; forward
-            # fields (including Member's self-referential member_profile
-            # one-to-one) are concrete and excluded.
-            if getattr(field, "concrete", False) or not getattr(
-                field, "auto_created", False
-            ):
+            # Keep only relations: reverse FK/M2M/O2O (auto-created) plus
+            # Member's own forward many-to-many fields (``groups``,
+            # ``user_permissions``), which carry account credentials.
+            # Forward concrete FK/O2O fields (including the self-referential
+            # user / last_updated_by links) and the primary key point away
+            # from Member and are excluded.
+            if not isinstance(field, ForeignObjectRel) and not field.many_to_many:
                 continue
-            accessor = field.get_accessor_name()
-            if not accessor:
-                continue
+            # ``get_accessor_name`` exists on reverse relations only; for a
+            # forward M2M the attribute on Member is the field name itself.
+            accessor = (
+                field.get_accessor_name()
+                if isinstance(field, ForeignObjectRel)
+                else field.name
+            )
             related_model = getattr(field, "related_model", None)
             label = (
                 f"{related_model.__name__}.{accessor}"
                 if related_model is not None
                 else accessor
             )
-            try:
-                if isinstance(field, OneToOneRel):
-                    try:
-                        getattr(member, accessor)
-                    except ObjectDoesNotExist:
-                        continue
-                    results.append((label, accessor, 1))
-                else:
-                    count = getattr(member, accessor).count()
-                    if count:
-                        results.append((label, accessor, count))
-            except Exception:  # noqa: BLE001 - accessor not resolvable here
-                continue
+            if isinstance(field, OneToOneRel):
+                try:
+                    getattr(member, accessor)
+                except ObjectDoesNotExist:
+                    continue
+                results.append((label, accessor, 1))
+            else:
+                count = getattr(member, accessor).count()
+                if count:
+                    results.append((label, accessor, count))
         return results
 
+    def _related_counts(self, member):
+        """``_related_object_counts`` wrapped so enumeration failures abort
+        the command instead of silently under-reporting activity."""
+        try:
+            return self._related_object_counts(member)
+        except ObjectDoesNotExist:
+            # One-to-one accessors already handle this; anything else that
+            # escapes means the enumeration itself is unreliable.
+            raise CommandError(
+                f"Could not enumerate related objects for Member #{member.pk}. "
+                "Refusing to continue — this command fails closed because it "
+                "deactivates an account."
+            )
+        except Exception as exc:  # noqa: BLE001 - converted to CommandError
+            raise CommandError(
+                f"Could not enumerate related objects for Member "
+                f"#{member.pk}: {exc!r}. Refusing to continue — this command "
+                "fails closed because it deactivates an account."
+            ) from exc
+
+    def _retire_related_counts(self, retire, application):
+        """Related-object counts for the retire record.
+
+        The application being reconciled is excluded from
+        ``membership_applications`` — relinking it is the point of the
+        command. Any *other* application on the duplicate is real activity
+        and blocks --apply like everything outside the inert allowlist.
+        """
+        counts = self._related_counts(retire)
+        adjusted = []
+        for label, accessor, count in counts:
+            if accessor == "membership_applications":
+                count = retire.membership_applications.exclude(
+                    pk=application.pk
+                ).count()
+                if not count:
+                    continue
+            adjusted.append((label, accessor, count))
+        return adjusted
+
     def _blocking_activity(self, counts):
-        """Subset of ``_related_object_counts`` output that must be reviewed
-        or migrated before the member can be retired."""
+        """Subset of related-object counts that must be reviewed or migrated
+        before the member can be retired."""
         return [
             (label, count)
             for label, accessor, count in counts
             if accessor not in _NON_BLOCKING_ACCESSORS
         ]
+
+    def _account_state_gaps(self, member):
+        """Account state on a member that must be reviewed before it is
+        deactivated: credentials, login history, and any authority beyond
+        inert club membership. Groups are deliberately not checked here —
+        they block via the forward-M2M related-object counts instead."""
+        gaps = []
+        if member.has_usable_password():
+            gaps.append("has a usable password set")
+        if member.last_login is not None:
+            gaps.append(
+                f"has logged in (last login {member.last_login:%Y-%m-%d %H:%M})"
+            )
+        if member.is_staff:
+            gaps.append("has is_staff enabled")
+        if member.is_superuser:
+            gaps.append("is a superuser")
+        if member.webmaster:
+            gaps.append("has the webmaster flag set")
+        if member.user_permissions.exists():
+            gaps.append(
+                f"holds {member.user_permissions.count()} explicit permission(s)"
+            )
+        for flag in sorted(CLUB_ROLES):
+            if getattr(member, flag, False):
+                gaps.append(f"has club role flag {flag!r} set")
+        return gaps
+
+    def _emergency_contact_gaps(self, application, retire):
+        """Emergency contacts on the retire record that the relink cannot
+        carry over to the survivor.
+
+        The application records at most one contact (name, relationship, one
+        phone → mobile); the survivor receives the application's contact
+        during the relink. A retire record holding anything beyond that
+        would lose data when deactivated, so it blocks --apply for manual
+        review."""
+        contacts = list(retire.emergency_contacts.all())
+        if not contacts:
+            return []
+        app_name = (application.emergency_contact_name or "").strip()
+        app_relationship = (application.emergency_contact_relationship or "").strip()
+        app_phone = (application.emergency_contact_phone or "").strip()
+
+        gaps = []
+        if len(contacts) > 1:
+            gaps.append(
+                f"holds {len(contacts)} emergency contacts "
+                "(the relink carries at most one)"
+            )
+        if not app_name:
+            gaps.append("holds an emergency contact the application does not record")
+        else:
+            contact = contacts[0]
+            if (contact.name or "").strip().casefold() != app_name.casefold():
+                gaps.append(
+                    f"emergency contact name {contact.name!r} differs from "
+                    f"the application's {application.emergency_contact_name!r}"
+                )
+            if (contact.relationship or "").strip() != app_relationship:
+                gaps.append(
+                    f"emergency contact relationship "
+                    f"{contact.relationship!r} differs from the application's "
+                    f"{application.emergency_contact_relationship!r}"
+                )
+            if (contact.mobile_phone or "").strip() != app_phone:
+                gaps.append(
+                    f"emergency contact mobile phone {contact.mobile_phone!r} "
+                    f"differs from the application's "
+                    f"{application.emergency_contact_phone!r}"
+                )
+        for contact in contacts:
+            if (contact.home_phone or "").strip():
+                gaps.append(
+                    f"emergency contact {contact.name!r} has a home phone "
+                    f"({contact.home_phone}) the application does not record"
+                )
+        return gaps
+
+    def _keep_side_gaps(self, keep):
+        """Keep-record states the relink refuses to modify. The relink
+        re-runs the approval's contact refresh and status handling, which
+        fail closed on these (#1061 review guards) — surface them in the
+        plan instead of raising mid-apply."""
+        gaps = []
+        if has_protected_authority(keep):
+            gaps.append(
+                "holds elevated privileges (superuser, webmaster, staff, "
+                "unusual groups or explicit permissions); the relink refuses "
+                "to modify protected accounts — resolve manually or have a "
+                "superuser apply the change"
+            )
+        active_statuses = get_active_membership_statuses()
+        if not keep.is_active and keep.membership_status in active_statuses:
+            gaps.append(
+                "has an active membership status but a disabled account; the "
+                "relink will not reactivate a disabled account — review the "
+                "account separately first"
+            )
+        return gaps
+
+    def _check_pair(self, application, keep, retire, pair_marker):
+        """Run every validation the reconciliation depends on.
+
+        Hard refusals — an application that is not approved, or linked to a
+        member this command must not touch — raise CommandError immediately;
+        they apply to dry runs as well as applies. Everything that must be
+        reviewed before --apply is returned as blocker items for the caller
+        to report (dry run) or refuse on (apply).
+
+        Called once for the plan, then again under row locks inside the
+        --apply transaction so nothing can change underneath us.
+        """
+        # This command reconciles applications that were approved against a
+        # member record (the #1061 incident). It must not approve applications
+        # in any other state.
+        if application.status != "approved":
+            raise CommandError(
+                f"Application {application.application_id} has status "
+                f"{application.status!r}, not 'approved'. This command only "
+                "reconciles approved applications; it will not change an "
+                "application's review status."
+            )
+
+        # The application may legitimately be linked to: the retire record
+        # (the incident state — the whole point of the command), or the keep
+        # record from a *previous* reconciliation of this exact keep/retire
+        # pair (idempotent retry, proven by the pair marker in the audit
+        # note). Any other linkage — including no linkage at all, or a
+        # mistyped --retire-member-id on a retry — must be refused, or the
+        # command would deactivate an unrelated member.
+        linked = application.member_account_id
+        if linked is None:
+            raise CommandError(
+                f"Application {application.application_id} is not linked to "
+                "any member. This command reconciles applications that were "
+                "approved against a member record (#1061); an unlinked "
+                "application must go through the normal approval flow "
+                "instead."
+            )
+        if linked == keep.pk:
+            if pair_marker not in (application.admin_notes or ""):
+                raise CommandError(
+                    f"Application {application.application_id} is linked to "
+                    f"the keep record (#{keep.pk}) but carries no "
+                    "reconciliation note for this exact pair — it matches "
+                    f"neither the retire record (#{retire.pk}) nor a previous "
+                    "reconciliation of this pair. Refusing to run."
+                )
+        elif linked != retire.pk:
+            raise CommandError(
+                f"Application {application.application_id} is linked to "
+                f"member #{linked}, which is neither the retire record "
+                f"(#{retire.pk}) nor the keep record (#{keep.pk}) from a "
+                "previous reconciliation of this exact pair. Refusing to "
+                "reconcile — deactivating a linked member on a mistyped "
+                "ID is exactly the failure this command must avoid."
+            )
+
+        retire_counts = self._retire_related_counts(retire, application)
+        return {
+            "keep_counts": self._related_counts(keep),
+            "retire_counts": retire_counts,
+            "retire_blocking": self._blocking_activity(retire_counts),
+            "account_gaps": self._account_state_gaps(retire),
+            "contact_gaps": self._emergency_contact_gaps(application, retire),
+            "keep_gaps": self._keep_side_gaps(keep),
+        }
+
+    @staticmethod
+    def _blocker_messages(check):
+        """Human-readable list of everything blocking --apply."""
+        blockers = [
+            f"related activity on the retire record ({label} = {count})"
+            for label, count in sorted(check["retire_blocking"])
+        ]
+        blockers += [
+            f"retire member account state: {gap}" for gap in check["account_gaps"]
+        ]
+        blockers += [
+            f"retire member emergency contacts: {gap}" for gap in check["contact_gaps"]
+        ]
+        blockers += [f"keep member: {gap}" for gap in check["keep_gaps"]]
+        return blockers
 
     def _print_counts(self, counts):
         for label, accessor, count in sorted(counts):
@@ -182,43 +427,11 @@ class Command(BaseCommand):
         if keep.pk == retire.pk:
             raise CommandError("--keep-member-id and --retire-member-id must differ.")
 
-        # This command reconciles applications that were approved against a
-        # member record (the #1061 incident). It must not approve applications
-        # in any other state.
-        if application.status != "approved":
-            raise CommandError(
-                f"Application {application.application_id} has status "
-                f"{application.status!r}, not 'approved'. This command only "
-                "reconciles approved applications; it will not change an "
-                "application's review status."
-            )
-
-        # The application may legitimately be linked to: nothing (not yet
-        # reconciled), the retire record (the incident state — the whole
-        # point of the command), or the keep record from a *previous*
-        # reconciliation of this exact keep/retire pair (idempotent retry).
-        # Any other linkage — including a mistyped --retire-member-id on a
-        # retry — must be refused, or the retry would deactivate an unrelated
-        # member.
         pair_marker, audit_note = _reconciled_note(keep.pk, retire.pk)
-        linked = application.member_account_id
-        if linked not in (None, retire.pk):
-            previous_reconciliation = linked == keep.pk and pair_marker in (
-                application.admin_notes or ""
-            )
-            if not previous_reconciliation:
-                raise CommandError(
-                    f"Application {application.application_id} is linked to "
-                    f"member #{linked}, which is neither the retire record "
-                    f"(#{retire.pk}) nor the keep record (#{keep.pk}) from a "
-                    "previous reconciliation of this exact pair. Refusing to "
-                    "reconcile — deactivating a linked member on a mistyped "
-                    "ID is exactly the failure this command must avoid."
-                )
 
-        keep_counts = self._related_object_counts(keep)
-        retire_counts = self._related_object_counts(retire)
-        retire_blocking = self._blocking_activity(retire_counts)
+        # Preflight: hard refusals raise (dry run included); everything that
+        # must be reviewed before --apply is collected and reported.
+        check = self._check_pair(application, keep, retire, pair_marker)
 
         self.stdout.write("Application:")
         self.stdout.write(
@@ -228,10 +441,10 @@ class Command(BaseCommand):
         )
         self.stdout.write("")
         self.stdout.write("KEEP: " + self._describe_member(keep))
-        self._print_counts(keep_counts)
+        self._print_counts(check["keep_counts"])
         self.stdout.write("")
         self.stdout.write("RETIRE: " + self._describe_member(retire))
-        self._print_counts(retire_counts)
+        self._print_counts(check["retire_counts"])
         self.stdout.write("")
         self.stdout.write("Plan:")
         self.stdout.write(
@@ -243,16 +456,18 @@ class Command(BaseCommand):
             f"{RETIREMENT_STATUS!r}."
         )
         self.stdout.write("    3. Append an audit note recording the KEEP/RETIRE pair.")
-        if retire_blocking:
+
+        blockers = self._blocker_messages(check)
+        if blockers:
             self.stdout.write("")
             self.stdout.write(
                 self.style.ERROR(
-                    "The RETIRE member still has activity that must be "
-                    "reviewed or migrated first:"
+                    "The plan cannot be applied yet — these items must be "
+                    "reviewed, migrated or resolved first:"
                 )
             )
-            for label, count in sorted(retire_blocking):
-                self.stdout.write(f"    {label} = {count}")
+            for item in blockers:
+                self.stdout.write(f"    {item}")
             self.stdout.write(
                 self.style.WARNING(
                     "Resolve the items above (or list them as intentionally "
@@ -271,15 +486,35 @@ class Command(BaseCommand):
             )
             return
 
-        if retire_blocking:
+        if blockers:
             raise CommandError(
                 "Refusing to retire Member "
-                f"#{retire.pk}: it still has related activity "
-                f"({', '.join(label for label, _ in sorted(retire_blocking))}). "
-                "Review or migrate it first; see the plan above."
+                f"#{retire.pk}: "
+                + "; ".join(blockers)
+                + ". Review or migrate them first; see the plan above."
             )
 
         with transaction.atomic():
+            # Serialize against concurrent reviews/withdrawals and against a
+            # second reconcile run: lock the application first, then the
+            # members by pk — the same order the review view locks in.
+            application = MembershipApplication.objects.select_for_update().get(
+                pk=application.pk
+            )
+            keep = Member.objects.select_for_update().get(pk=keep.pk)
+            retire = Member.objects.select_for_update().get(pk=retire.pk)
+
+            # Re-run every validation under the locks: state that changed
+            # since the preflight (a new login, a new related object, a
+            # changed linkage) must abort the transaction, not slip through.
+            recheck = self._check_pair(application, keep, retire, pair_marker)
+            locked_blockers = self._blocker_messages(recheck)
+            if locked_blockers:
+                raise CommandError(
+                    "State changed while locking; refusing to retire Member "
+                    f"#{retire.pk}: " + "; ".join(locked_blockers) + "."
+                )
+
             # The application's current email may still sit on the duplicate
             # (the incident created it from the application's data). Free it
             # on the duplicate so the survivor record can adopt it during

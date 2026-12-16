@@ -359,15 +359,16 @@ class MembershipApplicationForm(forms.ModelForm):
         self.fields["pilot_certificate_number"].required = False
 
     def clean_email(self):
-        """Reject existing account emails and duplicate pending applications."""
-        from members.email_identity import normalize_email, validate_email_available
-        from members.models import Member
+        """Reject duplicate pending applications.
+
+        Existing account emails are deliberately NOT rejected here: the
+        applicant may be an existing member re-applying (or re-registering),
+        and the SSA-conflict reuse path on the review side handles linking
+        the new application to the existing member.
+        """
+        from members.email_identity import normalize_email
 
         email = normalize_email(self.cleaned_data.get("email"))
-        try:
-            validate_email_available(Member.objects.all(), email)
-        except ValidationError as exc:
-            raise ValidationError(exc.message_dict["email"]) from exc
         if email:
             # Check if there's already a pending application with this email
             existing_app = MembershipApplication.objects.filter(

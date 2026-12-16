@@ -17,8 +17,6 @@ from siteconfig.models import SiteConfiguration
 
 US_STATE_CODES = {code for code, _ in US_STATE_CHOICES}
 
-DEFAULT_NEW_MEMBER_STATUS = "Probationary Member"
-
 
 class SSAMemberConflict(Exception):
     """
@@ -41,37 +39,59 @@ class SSAMemberConflict(Exception):
 def resolve_new_member_status():
     """Return the club's configured initial membership status for new members.
 
-    Reads ``SiteConfiguration.new_member_status`` (wired up for #1061; the
-    field of the same name removed in siteconfig migration 0014 was never
-    consumed, so the getattr fallback keeps older code paths safe).
+    Reads ``SiteConfiguration.new_member_status`` (wired up for #1061). When
+    the setting is blank, falls back to the club's FIRST ACTIVE status by
+    sort order. Statuses are defined per site, so there is no universal
+    default name: hard-coding one (e.g. "Probationary Member") would break
+    every club that does not define it (#1061 review).
     """
     config = SiteConfiguration.objects.first()
-    if config and getattr(config, "new_member_status", None):
-        return config.new_member_status
-    return DEFAULT_NEW_MEMBER_STATUS
+    configured = (
+        (getattr(config, "new_member_status", "") or "").strip() if config else ""
+    )
+    if configured:
+        return configured
+    # Local import to avoid a circular import at module load time.
+    from members.utils.membership import get_active_membership_statuses
+
+    statuses = get_active_membership_statuses()
+    if statuses:
+        # get_active_membership_statuses() preserves the status table's
+        # (sort_order, name) ordering, so the first entry is the club's
+        # default entry-level status.
+        return statuses[0]
+    raise ValueError(
+        "No new-member status is configured and this club has no active "
+        "membership statuses. Set SiteConfiguration.new_member_status or "
+        "mark a membership status active before approving applications."
+    )
 
 
 def validate_new_member_status():
-    """Return the resolved new-member status after validating it exists.
+    """Return the resolved new-member status after validating it is ACTIVE.
 
-    Raises ValueError when the configured status does not match any known
-    membership status, so a bad setting fails loudly at approval time
-    instead of silently writing an unknown status onto new members.
+    Raises ValueError when the resolved status is not one of this club's
+    active membership statuses, so a stale or inactive setting fails loudly
+    at approval time instead of handing an applicant an unknown status — or
+    an account Member.save() would immediately deactivate.
     """
     from siteconfig.models import MembershipStatus
 
     status = resolve_new_member_status()
-    known = set(MembershipStatus.objects.values_list("name", flat=True))
-    if not known:
+    active = set(
+        MembershipStatus.objects.filter(is_active=True).values_list("name", flat=True)
+    )
+    if not active:
         # Legacy databases may not have populated MembershipStatus rows yet.
         from members.constants.membership import DEFAULT_ACTIVE_STATUSES
 
-        known = set(DEFAULT_ACTIVE_STATUSES)
-    if status not in known:
+        active = set(DEFAULT_ACTIVE_STATUSES)
+    if status not in active:
         raise ValueError(
-            f"Configured new-member status {status!r} does not match any known "
-            "membership status. Fix SiteConfiguration.new_member_status "
-            "before approving membership applications."
+            f"New-member status {status!r} is not an ACTIVE membership status "
+            "for this club. Set SiteConfiguration.new_member_status to an "
+            "active status (or leave it blank to use the club's first active "
+            "status) before approving membership applications."
         )
     return status
 
@@ -557,6 +577,8 @@ class MembershipApplication(models.Model):
                 return
             setattr(member, field, value)
 
+        apply("first_name", self.first_name)
+        apply("last_name", self.last_name)
         apply("middle_initial", self.middle_initial)
         apply("name_suffix", self.name_suffix)
         apply("phone", self.phone)
@@ -565,6 +587,16 @@ class MembershipApplication(models.Model):
         # Member.address holds the street lines; city, state, ZIP and
         # recognized countries have their own fields.
         address_lines, member_country = self._map_application_country()
+        if skip_blanks and not (self.address_line2 or "").strip():
+            # The member may already have a second street line that the
+            # application does not repeat; _map_application_country() drops
+            # blank lines, so re-insert the existing second line (before the
+            # unmapped-country fallback, which must stay last) instead of
+            # silently erasing it (#1061 review).
+            existing_lines = (member.address or "").split("\n")
+            second_line = existing_lines[1].strip() if len(existing_lines) > 1 else ""
+            if second_line and second_line not in address_lines:
+                address_lines.insert(1 if len(address_lines) else 0, second_line)
         apply("address", "\n".join(address_lines))
         apply("city", self.city)
         # state_code only accepts US state codes. Anything else (a province,
@@ -583,10 +615,25 @@ class MembershipApplication(models.Model):
         elif not skip_blanks:
             member.country = ""
 
-        # Aviation information
-        if self.pilot_certificate_number:
+        # Aviation information. On the reuse path (skip_blanks) credentials
+        # the member already holds are never overwritten: the comparison
+        # panel does not show them, so approving as the existing member
+        # must not silently clobber e.g. a commercial rating with the
+        # application's "student" — fill only what the member lacks
+        # (#1061 review).
+        certificate = (self.pilot_certificate_number or "").strip()
+        if certificate and (
+            not skip_blanks
+            or not (getattr(member, "pilot_certificate_number", "") or "").strip()
+        ):
             member.pilot_certificate_number = self.pilot_certificate_number
-        if not skip_blanks or self.glider_rating != "none":
+        if not skip_blanks:
+            member.glider_rating = self.glider_rating
+        elif (
+            self.glider_rating
+            and self.glider_rating != "none"
+            and not (getattr(member, "glider_rating", "") or "").strip()
+        ):
             member.glider_rating = self.glider_rating
 
     def _sync_emergency_contact(self, member, *, skip_blanks=False):
@@ -713,35 +760,68 @@ class MembershipApplication(models.Model):
                 locked_application.member_account_id
             ):
                 return locked_application.member_account
-            if locked_application.status == "rejected":
+            if locked_application.status in ("rejected", "withdrawn"):
                 # Defense in depth: the view gates this action on the
-                # persisted status, but a rejected application must never be
+                # persisted status, but a closed application must never be
                 # flipped to approved by the reuse path, even if a caller
-                # passes a stale in-memory status.
+                # passes a stale in-memory status. Withdrawal serializes on
+                # this same row lock, so a withdrawn application cannot race
+                # an approval into an existing member (#1061 review).
                 raise ValueError(
-                    "Application has been rejected; it cannot be approved "
-                    "into an existing member."
+                    f"Application has been {locked_application.status}; it "
+                    "cannot be approved into an existing member."
                 )
 
             member = Member.objects.select_for_update().get(pk=member.pk)
+
+            # An account with authority beyond the managed club roles must
+            # not be modified by an ordinary approval: the reuse path edits
+            # contact details, status and account state on it. Fail closed
+            # (including for the reconcile command, which passes no
+            # reviewer) unless a superuser requested the approval
+            # (#1061 review).
+            from members.services.member_administration import has_protected_authority
+
+            if has_protected_authority(member) and not (
+                reviewed_by is not None and reviewed_by.is_superuser
+            ):
+                raise ValueError(
+                    f"Member #{member.pk} holds elevated privileges "
+                    "(superuser, webmaster, staff, unusual groups or "
+                    "explicit permissions). Approving as that member would "
+                    "modify a protected account; a superuser must review "
+                    "and apply these changes."
+                )
 
             self._apply_application_fields(member, skip_blanks=True)
             self._sync_emergency_contact(member, skip_blanks=True)
             self._apply_reviewed_email(member)
 
-            if (
-                member.is_active
-                and member.membership_status in get_active_membership_statuses()
-            ):
+            active_statuses = get_active_membership_statuses()
+            if member.is_active and member.membership_status in active_statuses:
                 # Already an active member under an active status: retain it
                 # rather than silently downgrading (e.g. Full Member ->
                 # Probationary), which could revoke status-owned roles via
                 # Member.save() (#1061 review).
                 pass
+            elif member.membership_status in active_statuses:
+                # Active status but is_active=False is an explicitly
+                # deactivated account — Member.save()'s policy keeps the
+                # deactivation ("an active membership cannot override an
+                # explicit account deactivation"). Approval must not silently
+                # reactivate it; re-enabling is a separate administrative
+                # decision (#1061 review).
+                raise ValueError(
+                    f"Member #{member.pk} has an active membership status "
+                    "but their account is disabled. Approving this "
+                    "application will not reactivate a disabled account; "
+                    "review the account's status separately."
+                )
             else:
                 # Otherwise set the club's configured new-member status
-                # (validated to be a real status) and reactivate. Member.save()
-                # then reconciles is_active with the active-status policy.
+                # (validated to be a real, ACTIVE status) and reactivate.
+                # Member.save() then reconciles is_active with the
+                # active-status policy.
                 member.membership_status = validate_new_member_status()
                 member.is_active = True
             member.save()
@@ -817,6 +897,16 @@ class MembershipApplication(models.Model):
                 # linked member without touching anything. Callers gate setup
                 # emails on ``self._member_link_was_new``.
                 return locked_application.member_account
+            if locked_application.status in ("rejected", "withdrawn"):
+                # Defense in depth, mirroring the reuse path below: a closed
+                # application must never be flipped to approved by the
+                # create-member path either. Withdrawal serializes on this
+                # same row lock, so a stale review page cannot resurrect a
+                # withdrawn/rejected application (#1061 review).
+                raise ValueError(
+                    f"Application has been {locked_application.status}; it "
+                    "cannot be approved."
+                )
 
             # Check the SSA number against ALL existing members (including
             # inactive/historical records) BEFORE creating anything, so a
@@ -830,6 +920,27 @@ class MembershipApplication(models.Model):
                     return self._approve_into_existing_member(
                         existing_member, reviewed_by
                     )
+
+            # The SSA check above routes matching records to the reuse path.
+            # When the application's email is held by ANOTHER member record
+            # without a matching SSA number, creating a new account would fail
+            # inside validate_email_available with a raw error the reviewer
+            # cannot act on, leaving an unapprovable dead end (#1061 review).
+            # Fail with an actionable message instead; the reviewer can then
+            # correct the SSA number (enabling the reuse path) or ask the
+            # applicant for a different email address.
+            from members.email_identity import email_matches
+
+            if email_matches(Member.objects, self.email).exists():
+                raise ValueError(
+                    "Cannot approve: the application's email address is "
+                    "already registered to another member account, and no "
+                    "existing member matches this SSA number. If this is the "
+                    "same person, correct the SSA member number so it matches "
+                    "their existing record and approve as that member; "
+                    "otherwise ask the applicant to use a different email "
+                    "address."
+                )
 
             # Create the member account, retrying if a race condition produces a
             # username collision between generate_username()'s exists() check and

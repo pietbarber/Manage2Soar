@@ -1109,10 +1109,13 @@ class SiteConfiguration(models.Model):
     )
     new_member_status = models.CharField(
         max_length=50,
-        default="Probationary Member",
+        blank=True,
+        default="",
         help_text=(
             "Membership status assigned when a membership application is approved "
-            "and a new member account is created (#1061)."
+            "and a new member account is created (#1061). Must be an active "
+            "membership status defined for this club; leave blank to use the "
+            "club's first active status."
         ),
     )
 
@@ -1319,6 +1322,32 @@ class SiteConfiguration(models.Model):
             errors["club_accounting_enabled"] = (
                 "Club accounting requires the billing app to be enabled."
             )
+
+        # The new-member status must be an ACTIVE status defined for this
+        # club: statuses are per-site, so a name that does not exist here (or
+        # one that is inactive) would produce unknown or deactivated approvals
+        # (#1061 review). Blank means "club default: first active status",
+        # resolved by members.models_applications.resolve_new_member_status().
+        new_member_status = (self.new_member_status or "").strip()
+        if new_member_status:
+            status_names = dict(
+                MembershipStatus.objects.values_list("name", "is_active")
+            )
+            if status_names:
+                if new_member_status not in status_names:
+                    errors["new_member_status"] = (
+                        f"New-member status {new_member_status!r} is not a "
+                        "membership status defined for this club. Choose an "
+                        "active status, or leave the setting blank to use the "
+                        "club's first active status."
+                    )
+                elif not status_names[new_member_status]:
+                    errors["new_member_status"] = (
+                        f"New-member status {new_member_status!r} is not an "
+                        "active membership status for this club. Activate it, "
+                        "choose a different status, or leave the setting blank "
+                        "to use the club's first active status."
+                    )
 
         if errors:
             raise ValidationError(errors)
@@ -1597,6 +1626,15 @@ class MembershipStatus(models.Model):
             Member.objects.using(using).filter(membership_status=previous_name).update(
                 membership_status=self.name
             )
+            # SiteConfiguration.new_member_status stores this status's display
+            # name, so a rename must move the setting too — otherwise every
+            # approval after the rename would fail validation against the
+            # stale name (#1061 review). Uses .update() to bypass
+            # SiteConfiguration.save()/full_clean(); the new name is a valid
+            # status by definition, so no re-validation is needed.
+            SiteConfiguration.objects.using(using).filter(
+                new_member_status=previous_name
+            ).update(new_member_status=self.name)
         from members.utils.membership import clear_active_membership_statuses_cache
 
         # Invalidate immediately so later writes in the same transaction see
@@ -1629,6 +1667,18 @@ class MembershipStatus(models.Model):
             pass
 
         result = super().delete(*args, **kwargs)
+
+        # SiteConfiguration.new_member_status stores this status's display
+        # name, so deleting the status would otherwise leave the setting
+        # pointing at a name that no longer exists — every later approval
+        # would then fail validation against the dangling name. Blank the
+        # reference so clubs fall back to the default first-active status
+        # (#1061 review). Only reached after a delete that was not blocked
+        # by the member check above.
+        SiteConfiguration.objects.filter(new_member_status=self.name).update(
+            new_member_status=""
+        )
+
         from members.utils.membership import clear_active_membership_statuses_cache
 
         clear_active_membership_statuses_cache()
@@ -1646,6 +1696,16 @@ class MembershipStatus(models.Model):
         return [
             (status.name, status.name)
             for status in cls.objects.all().order_by("sort_order", "name")
+        ]
+
+    @classmethod
+    def get_active_status_choices(cls):
+        """Get ACTIVE membership statuses as Django field choices (sorted)."""
+        return [
+            (status.name, status.name)
+            for status in cls.objects.filter(is_active=True).order_by(
+                "sort_order", "name"
+            )
         ]
 
 

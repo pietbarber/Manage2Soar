@@ -220,13 +220,24 @@ class SiteConfigurationAdminForm(forms.ModelForm):
                 or getattr(self.instance, status_field_name, None)
                 or ""
             )
-            field_choices = status_choices
+            if status_field_name == "new_member_status":
+                # Only ACTIVE statuses may serve as the approved new-member
+                # status: Member.save() deactivates accounts whose status is
+                # not active, so an inactive pick would silently create
+                # disabled members (#1061 review). Blank means "club default:
+                # the club's first active status" (see
+                # members.models_applications.resolve_new_member_status()).
+                field_choices = [
+                    ("", "Club default (first active status)")
+                ] + MembershipStatus.get_active_status_choices()
+            else:
+                field_choices = status_choices
             if current_status and current_status not in dict(field_choices):
                 field_choices = [(current_status, current_status)] + list(field_choices)
 
             self.fields[status_field_name] = forms.ChoiceField(
                 choices=field_choices,
-                required=True,
+                required=status_field_name != "new_member_status",
                 initial=current_status,
                 label=status_field.label,
                 help_text=status_field.help_text,

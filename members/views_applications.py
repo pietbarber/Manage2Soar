@@ -340,6 +340,66 @@ def membership_application_detail(request, application_id):
                             locked_application.ssa_member_number
                         )
 
+                    # Approving from a stale page must not persist a
+                    # superseded SSA number: if another reviewer saved a
+                    # correction after this page loaded, the posted value
+                    # differs from the locked stored value, and approving
+                    # would write the stale number over the correction via
+                    # _record_approval() (#1061 review). The correction
+                    # actions are exempt — saving a correction is exactly
+                    # how the value is supposed to change.
+                    if (
+                        review_action
+                        in (
+                            "approve",
+                            "approve_existing_member",
+                        )
+                        and (application.ssa_member_number or "").strip()
+                        != (locked_application.ssa_member_number or "").strip()
+                    ):
+                        raise ValueError(
+                            "The SSA member number on this review page does "
+                            "not match the saved value — it was corrected "
+                            "while you were reviewing. Nothing was changed; "
+                            "reload the page and re-check the comparison "
+                            "before approving."
+                        )
+
+                    # save_corrections/save_notes are the intended way to
+                    # correct the SSA number, so the mismatch guard above
+                    # exempts them — but a stale page posts the value it
+                    # rendered with and would silently revert a correction
+                    # saved after this page loaded. The template posts a
+                    # snapshot of the stored value as of render time: if
+                    # the stored value has moved on since the page rendered
+                    # and the posted value differs from the stored one too,
+                    # the page is stale — keep the stored value instead of
+                    # overwriting it with the stale one (#1061 review).
+                    if review_action in ("save_corrections", "save_notes"):
+                        stored_ssa = (
+                            locked_application.ssa_member_number or ""
+                        ).strip()
+                        posted_ssa = (application.ssa_member_number or "").strip()
+                        rendered_ssa = (
+                            request.POST.get("ssa_member_number_snapshot") or ""
+                        ).strip()
+                        if (
+                            "ssa_member_number" in request.POST
+                            and posted_ssa != stored_ssa
+                            and rendered_ssa != stored_ssa
+                        ):
+                            application.ssa_member_number = (
+                                locked_application.ssa_member_number
+                            )
+                            messages.warning(
+                                request,
+                                "The SSA member number was corrected while "
+                                "this review page was open, so the change you "
+                                "made to it was not saved — the current value "
+                                "was kept. Reload the page to review the "
+                                "current number.",
+                            )
+
                     if review_action == "approve":
                         # Approve the application and create member account
                         member = application.approve_application(
@@ -441,10 +501,21 @@ def membership_application_detail(request, application_id):
                                 # under the row lock), so two concurrent
                                 # reviews of the same pending application do
                                 # not both schedule a second setup email.
+                                # Also suppress it when the application's
+                                # email is held by another account: the
+                                # reused member keeps its existing address
+                                # (the model flags _member_email_conflict),
+                                # so the setup link would go to the wrong
+                                # person (#1061 review).
                                 link_was_new = getattr(
                                     application, "_member_link_was_new", True
                                 )
-                                if link_was_new:
+                                email_conflict = bool(
+                                    getattr(
+                                        application, "_member_email_conflict", False
+                                    )
+                                )
+                                if link_was_new and not email_conflict:
                                     transaction.on_commit(
                                         lambda: _send_account_setup_email_safely(
                                             member, application.application_id
@@ -477,29 +548,35 @@ def membership_application_detail(request, application_id):
                                         f"member {member} (#{member.pk}, "
                                         f"'{member.membership_status}'). Their "
                                         f"member number and history are "
-                                        f"preserved. An account setup email "
-                                        f"will be attempted after this change "
-                                        f"is saved.",
+                                        f"preserved."
+                                        + (
+                                            " An account setup email will be "
+                                            "attempted after this change is "
+                                            "saved."
+                                            if not email_conflict
+                                            else " No account setup email was "
+                                            "scheduled — the application's "
+                                            "email is held by another account "
+                                            "(see the note below)."
+                                        ),
                                     )
 
-                                if getattr(
-                                    application, "_member_email_conflict", False
-                                ):
+                                if email_conflict:
                                     # The application's email is still owned by
                                     # another account, so the reused member
                                     # keeps its existing address (#1061
-                                    # review): surface it instead of letting
-                                    # the setup email go to the old address
-                                    # unnoticed.
+                                    # review) and the setup email was
+                                    # suppressed: surface both instead of
+                                    # letting the applicant never hear back.
                                     messages.warning(
                                         request,
                                         f"Note: the application's email address "
                                         f"is already used by another member "
                                         f"account, so {member}'s email was left "
-                                        f"unchanged and the account setup link "
-                                        f"goes to the existing address. Resolve "
-                                        f"the email manually if the applicant's "
-                                        f"address should replace it.",
+                                        f"unchanged and no account setup email "
+                                        f"was scheduled. Resolve the email "
+                                        f"manually if the applicant's address "
+                                        f"should replace it.",
                                     )
 
                                 logger.info(
@@ -549,54 +626,84 @@ def membership_application_detail(request, application_id):
                             )
 
                     elif review_action == "waitlist":
-                        application.add_to_waitlist(reviewed_by=request.user)
-                        messages.success(
-                            request,
-                            f"Application added to waiting list at position {application.waitlist_position}.",
-                        )
+                        # Same stale-page guard as save_corrections/save_notes:
+                        # a closed application (approved/rejected/withdrawn)
+                        # must not be flipped to waitlisted (#1061 review).
+                        if persisted_status in ("approved", "rejected", "withdrawn"):
+                            messages.error(
+                                request,
+                                "Cannot add to waiting list: this application "
+                                "has already been reviewed.",
+                            )
+                        else:
+                            application.add_to_waitlist(reviewed_by=request.user)
+                            messages.success(
+                                request,
+                                f"Application added to waiting list at position {application.waitlist_position}.",
+                            )
 
-                        # TODO: Send waitlist email to applicant
-                        logger.info(
-                            f"Application {application.application_id} waitlisted by {request.user}"
-                        )
+                            # TODO: Send waitlist email to applicant
+                            logger.info(
+                                f"Application {application.application_id} waitlisted by {request.user}"
+                            )
 
                     elif review_action == "reject":
-                        application.reject_application(reviewed_by=request.user)
-                        messages.success(request, "Application has been rejected.")
+                        # Same stale-page guard as save_corrections/save_notes:
+                        # a closed application must not be re-decided (#1061
+                        # review).
+                        if persisted_status in ("approved", "rejected", "withdrawn"):
+                            messages.error(
+                                request,
+                                "Cannot reject: this application has already "
+                                "been reviewed.",
+                            )
+                        else:
+                            application.reject_application(reviewed_by=request.user)
+                            messages.success(request, "Application has been rejected.")
 
-                        # TODO: Send rejection email to applicant
-                        logger.info(
-                            f"Application {application.application_id} rejected by {request.user}"
-                        )
+                            # TODO: Send rejection email to applicant
+                            logger.info(
+                                f"Application {application.application_id} rejected by {request.user}"
+                            )
 
                     elif review_action == "need_info":
-                        application.status = "additional_info_needed"
-                        application.reviewed_by = request.user
-                        application.reviewed_at = timezone.now()
-                        application.admin_notes = review_form.cleaned_data.get(
-                            "admin_notes", ""
-                        )
-                        application.save(
-                            update_fields=[
-                                "status",
-                                "reviewed_by",
-                                "reviewed_at",
-                                "admin_notes",
-                            ]
-                        )
+                        # Same stale-page guard as save_corrections/save_notes:
+                        # a closed application must not be reopened for more
+                        # information (#1061 review).
+                        if persisted_status in ("approved", "rejected", "withdrawn"):
+                            messages.error(
+                                request,
+                                "Cannot request additional information: this "
+                                "application has already been reviewed.",
+                            )
+                        else:
+                            application.status = "additional_info_needed"
+                            application.reviewed_by = request.user
+                            application.reviewed_at = timezone.now()
+                            application.admin_notes = review_form.cleaned_data.get(
+                                "admin_notes", ""
+                            )
+                            application.save(
+                                update_fields=[
+                                    "status",
+                                    "reviewed_by",
+                                    "reviewed_at",
+                                    "admin_notes",
+                                ]
+                            )
 
-                        messages.success(
-                            request,
-                            f"Application marked as needing additional information. "
-                            f"Next steps: 1) Add notes below about what information is needed, "
-                            f"2) Contact {application.first_name} {application.last_name} at "
-                            f"{application.email} or {application.phone} to request the missing information.",
-                        )
+                            messages.success(
+                                request,
+                                f"Application marked as needing additional information. "
+                                f"Next steps: 1) Add notes below about what information is needed, "
+                                f"2) Contact {application.first_name} {application.last_name} at "
+                                f"{application.email} or {application.phone} to request the missing information.",
+                            )
 
-                        # TODO: Send request for more info email to applicant
-                        logger.info(
-                            f"Application {application.application_id} needs more info - marked by {request.user}"
-                        )
+                            # TODO: Send request for more info email to applicant
+                            logger.info(
+                                f"Application {application.application_id} needs more info - marked by {request.user}"
+                            )
 
                     elif review_action == "save_notes":
                         # Same guard as save_corrections: a stale page must not
@@ -966,25 +1073,47 @@ def membership_application_status(request, application_id):
     if request.method == "POST" and request.POST.get("action") == "withdraw":
         # Only allow withdrawal if application is still pending or under review
         if can_withdraw:
-            application.status = "withdrawn"
-            application.reviewed_at = timezone.now()
-            application.save()
+            # Re-check the status under a row lock: a reviewer may have
+            # approved or rejected this application between the token being
+            # issued and this submission landing.
+            with transaction.atomic():
+                locked = MembershipApplication.objects.select_for_update().get(
+                    pk=application.pk
+                )
+                if locked.status not in WITHDRAWABLE_APPLICATION_STATUSES:
+                    application = locked
+                    withdrawn = False
+                else:
+                    locked.status = "withdrawn"
+                    locked.reviewed_at = timezone.now()
+                    locked.save(update_fields=["status", "reviewed_at"])
+                    # Keep the outer instance in sync for the redirect/log.
+                    application.status = locked.status
+                    application.reviewed_at = locked.reviewed_at
+                    withdrawn = True
 
-            logger.info(
-                f"Application withdrawn by applicant: {application.email} "
-                f"({application.first_name} {application.last_name}) - ID: {application.application_id}"
-            )
+            if withdrawn:
+                logger.info(
+                    f"Application withdrawn by applicant: {application.email} "
+                    f"({application.first_name} {application.last_name}) - ID: {application.application_id}"
+                )
 
-            # Notify membership managers about the withdrawal
-            from .signals import notify_membership_managers_of_withdrawal
+                # Notify membership managers about the withdrawal
+                from .signals import notify_membership_managers_of_withdrawal
 
-            notify_membership_managers_of_withdrawal(application)
+                notify_membership_managers_of_withdrawal(application)
 
-            messages.success(
-                request,
-                "Your application has been withdrawn successfully. "
-                "Thank you for your interest in our club.",
-            )
+                messages.success(
+                    request,
+                    "Your application has been withdrawn successfully. "
+                    "Thank you for your interest in our club.",
+                )
+            else:
+                messages.error(
+                    request,
+                    "This application is no longer available for withdrawal "
+                    "(its status has changed since the link was issued).",
+                )
         else:
             messages.error(
                 request,
