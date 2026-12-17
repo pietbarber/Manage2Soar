@@ -318,7 +318,11 @@
                         <tr>
                             <th scope="row">Name</th>
                             <td>{{ application.full_name }}</td>
-                            <td>{{ ssa_conflict_member.get_full_name }}</td>
+                            {# Show the COMPLETE stored name: get_full_name() #}
+                            {# drops the middle initial and name suffix, and the #}
+                            {# reuse path applies those fields from the #}
+                            {# application (#1061 review). #}
+                            <td>{{ ssa_conflict_member.full_display_name }}</td>
                         </tr>
                         <tr>
                             <th scope="row">Email</th>

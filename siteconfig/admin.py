@@ -224,11 +224,13 @@ class SiteConfigurationAdminForm(forms.ModelForm):
                 # Only ACTIVE statuses may serve as the approved new-member
                 # status: Member.save() deactivates accounts whose status is
                 # not active, so an inactive pick would silently create
-                # disabled members (#1061 review). Blank means "club default:
-                # the club's first active status" (see
+                # disabled members (#1061 review). Blank does NOT mean a
+                # club default: application approvals fail closed when the
+                # setting is blank and never guess a status from display
+                # order (see
                 # members.models_applications.resolve_new_member_status()).
                 field_choices = [
-                    ("", "Club default (first active status)")
+                    ("", "— not set (application approvals fail closed) —")
                 ] + MembershipStatus.get_active_status_choices()
             else:
                 field_choices = status_choices

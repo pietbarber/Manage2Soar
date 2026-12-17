@@ -38,11 +38,12 @@ class SSAMemberConflict(Exception):
 def resolve_new_member_status():
     """Return the club's configured initial membership status for new members.
 
-    Reads ``SiteConfiguration.new_member_status`` (wired up for #1061). When
-    the setting is blank, falls back to the club's FIRST ACTIVE status by
-    sort order. Statuses are defined per site, so there is no universal
-    default name: hard-coding one (e.g. "Probationary Member") would break
-    every club that does not define it (#1061 review).
+    Reads ``SiteConfiguration.new_member_status`` (wired up for #1061). The
+    setting is REQUIRED: when blank, this fails closed with an actionable
+    error instead of guessing. Inferring the initial status from the first
+    active status in display order would silently enroll every new member
+    under whatever happens to sort first (e.g. "Charter Member"), which is
+    not a safe default (#1061 review).
     """
     config = SiteConfiguration.objects.first()
     configured = (
@@ -50,19 +51,10 @@ def resolve_new_member_status():
     )
     if configured:
         return configured
-    # Local import to avoid a circular import at module load time.
-    from members.utils.membership import get_active_membership_statuses
-
-    statuses = get_active_membership_statuses()
-    if statuses:
-        # get_active_membership_statuses() preserves the status table's
-        # (sort_order, name) ordering, so the first entry is the club's
-        # default entry-level status.
-        return statuses[0]
     raise ValueError(
-        "No new-member status is configured and this club has no active "
-        "membership statuses. Set SiteConfiguration.new_member_status or "
-        "mark a membership status active before approving applications."
+        "No new-member status is configured. Set "
+        "SiteConfiguration.new_member_status before approving applications; "
+        "approvals fail closed rather than guessing an initial status."
     )
 
 
@@ -77,20 +69,22 @@ def validate_new_member_status():
     from siteconfig.models import MembershipStatus
 
     status = resolve_new_member_status()
-    active = set(
-        MembershipStatus.objects.filter(is_active=True).values_list("name", flat=True)
-    )
-    if not active:
-        # Legacy databases may not have populated MembershipStatus rows yet.
+    status_rows = list(MembershipStatus.objects.values_list("name", "is_active"))
+    active = {name for name, is_active in status_rows if is_active}
+    if not status_rows:
+        # Only a COMPLETELY EMPTY table falls back to the built-in defaults
+        # (legacy databases with no MembershipStatus rows yet). An empty
+        # successful query over a populated table must fail closed: if every
+        # status was deactivated, nothing is safely assignable (#1061 review).
         from members.constants.membership import DEFAULT_ACTIVE_STATUSES
 
         active = set(DEFAULT_ACTIVE_STATUSES)
     if status not in active:
         raise ValueError(
             f"New-member status {status!r} is not an ACTIVE membership status "
-            "for this club. Set SiteConfiguration.new_member_status to an "
-            "active status (or leave it blank to use the club's first active "
-            "status) before approving membership applications."
+            "for this club. Set SiteConfiguration.new_member_status to one of "
+            "this club's active statuses before approving membership "
+            "applications."
         )
     return status
 
@@ -622,7 +616,13 @@ class MembershipApplication(models.Model):
         apply("zip_code", self.zip_code)
         if member_country:
             member.country = member_country
-        elif not skip_blanks:
+        elif not skip_blanks or (self.country or "").strip():
+            # The application explicitly names a country that does not map to
+            # a Member country code (e.g. free text or the form's "Other");
+            # the raw value was appended to the address lines above, so
+            # keeping the old member.country code would leave the country
+            # field contradicting the address. Clear it rather than silently
+            # retaining a stale or wrong country (#1061 review).
             member.country = ""
 
         # Aviation information. On the reuse path (skip_blanks) credentials
@@ -1003,6 +1003,20 @@ class MembershipApplication(models.Model):
                         raise SSAMemberConflict(existing_member)
                     return self._approve_into_existing_member(
                         existing_member, reviewed_by, confirmed_member_id
+                    )
+                elif confirmed_member_id is not None:
+                    # The reviewer confirmed reusing a SPECIFIC member, but
+                    # that match vanished between the confirmation screen and
+                    # this lookup (deleted record, edited SSA number, or a
+                    # stale/crafted POST). Falling through to CREATE would
+                    # silently create the unreviewed duplicate account the
+                    # confirmation was supposed to prevent: fail closed
+                    # instead (#1061 review).
+                    raise ValueError(
+                        "Cannot approve: the member record you confirmed "
+                        f"(#{confirmed_member_id}) no longer matches this "
+                        "application's SSA number. No member was created or "
+                        "changed; review the application again."
                     )
 
             # The SSA check above routes matching records to the reuse path.

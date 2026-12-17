@@ -303,7 +303,7 @@ class Command(BaseCommand):
                     )
         return gaps
 
-    def _profile_gaps(self, application, retire):
+    def _profile_gaps(self, application, retire, keep, already_reconciled):
         """Profile fields on the retire record that differ from the application.
 
         The relink re-runs the approval's contact refresh, so every non-blank
@@ -314,14 +314,30 @@ class Command(BaseCommand):
         application value lands on the survivor. Block --apply so the operator
         can decide which side is right first (#1061 review).
 
-        Only fields the relink actually applies are compared: blank
-        application values never overwrite on the reuse path, credentials the
-        survivor already holds are never overwritten, and the email is
-        released and adopted separately.
+        Values the application does NOT record get the same treatment: a blank
+        application value never overwrites on the reuse path, so a value that
+        exists only on the duplicate (the keep record does not have it) cannot
+        be carried over by the relink and would be lost when the duplicate is
+        deactivated (#1061 review). A retry of an already-reconciled pair is
+        exempt from this half: the operator has already seen the plan and
+        chose to leave those values behind, and re-blocking would make the
+        command non-idempotent.
+
+        Only fields the relink actually applies are compared here: aviation
+        credentials are covered by _credential_gaps() and the email is
+        released and adopted separately (see _email_gaps()).
         """
 
         def norm(value):
             return (value or "").strip().casefold()
+
+        def retire_only_gap(label, retire_value, keep_value):
+            return (
+                f"{label}: retire record has {retire_value!r} that the "
+                "application does not record and the keep record does not "
+                "have — the relink cannot carry it over and it would be lost "
+                "when the duplicate is deactivated"
+            )
 
         gaps = []
         for field in (
@@ -341,6 +357,13 @@ class Command(BaseCommand):
                     f"{field}: retire record has {retire_value!r}, "
                     f"application has {app_value!r}"
                 )
+            elif (
+                not app_value
+                and retire_value
+                and not already_reconciled
+                and norm(retire_value) != norm(getattr(keep, field, "") or "")
+            ):
+                gaps.append(retire_only_gap(field, retire_value, None))
 
         # Street address, compared as the relink would write it.
         address_lines, member_country = application._map_application_country()
@@ -350,6 +373,13 @@ class Command(BaseCommand):
                 f"address: retire record has {retire.address!r}, "
                 f"application has {app_address!r}"
             )
+        elif (
+            not app_address
+            and (retire.address or "").strip()
+            and not already_reconciled
+            and norm(retire.address) != norm(keep.address)
+        ):
+            gaps.append(retire_only_gap("address", retire.address.strip(), None))
 
         # State: the relink writes state_code for recognised US codes and
         # state_freeform otherwise, so compare the field it would write.
@@ -368,6 +398,17 @@ class Command(BaseCommand):
                     f"{retire_field}: retire record has {retire_state!r}, "
                     f"application has {app_state!r}"
                 )
+        elif not already_reconciled and (
+            (retire.state_code or "").strip() or (retire.state_freeform or "").strip()
+        ):
+            retire_state = (retire.state_code or "").strip() or (
+                retire.state_freeform or ""
+            ).strip()
+            keep_state = (keep.state_code or "").strip() or (
+                keep.state_freeform or ""
+            ).strip()
+            if norm(retire_state) != norm(keep_state):
+                gaps.append(retire_only_gap("state", retire_state, None))
 
         # Country: only the mapped two-character value is compared; an
         # unmapped country value rides in the address lines and is covered
@@ -377,7 +418,104 @@ class Command(BaseCommand):
                 f"country: retire record has {retire.country!r}, "
                 f"application maps to {member_country!r}"
             )
+        elif (
+            not member_country
+            and not already_reconciled
+            and (retire.country or "").strip()
+            and norm(retire.country) != norm(keep.country)
+        ):
+            gaps.append(retire_only_gap("country", retire.country.strip(), None))
         return gaps
+
+    def _credential_gaps(self, application, keep, retire):
+        """Aviation credentials that exist only on the duplicate (#1061 review).
+
+        The relink fills only credentials the survivor record LACKS (the
+        comparison panel does not show them, so approving as the existing
+        member must not clobber e.g. a commercial rating with the
+        application's "student"). A certificate or rating recorded only on
+        the duplicate is therefore NOT transferred by the relink and would be
+        lost when the duplicate is deactivated. Compute what the relink will
+        leave on the survivor and block when the duplicate holds a different
+        value, so the operator can carry it over first.
+        """
+
+        def norm(value):
+            return (value or "").strip().casefold()
+
+        gaps = []
+
+        # Certificate: the application's value fills a blank survivor field,
+        # otherwise the survivor keeps its own.
+        app_certificate = (application.pilot_certificate_number or "").strip()
+        keep_certificate = (keep.pilot_certificate_number or "").strip()
+        if app_certificate and not keep_certificate:
+            expected_certificate = app_certificate
+        else:
+            expected_certificate = keep_certificate
+        retire_certificate = (retire.pilot_certificate_number or "").strip()
+        if retire_certificate and norm(retire_certificate) != norm(
+            expected_certificate
+        ):
+            gaps.append(
+                f"pilot certificate {retire_certificate!r}: the relink will "
+                f"leave {expected_certificate!r} on the keep record, so this "
+                "value would be lost when the duplicate is deactivated — "
+                "copy it to the keep record first"
+            )
+
+        # Rating: same rule, but "none" means "no rating" rather than a value
+        # to carry (mirroring the reuse path in _apply_application_fields).
+        app_rating = (application.glider_rating or "").strip()
+        keep_rating = (keep.glider_rating or "").strip()
+        if app_rating and norm(app_rating) != "none" and not keep_rating:
+            expected_rating = app_rating
+        else:
+            expected_rating = keep_rating
+        retire_rating = (retire.glider_rating or "").strip()
+        if (
+            retire_rating
+            and norm(retire_rating) != "none"
+            and norm(retire_rating) != norm(expected_rating)
+        ):
+            gaps.append(
+                f"glider rating {retire_rating!r}: the relink will leave "
+                f"{expected_rating!r} on the keep record, so this value would "
+                "be lost when the duplicate is deactivated — copy it to the "
+                "keep record first"
+            )
+        return gaps
+
+    def _email_gaps(self, application, retire):
+        """Unresolved email differences between the application and the
+        duplicate (#1061 review).
+
+        The relink adopts the APPLICATION's email on the survivor, but the
+        duplicate's address is only freed when the duplicate actually holds
+        it. When the duplicate's email was changed after the bad approval, no
+        other check compares the two: the deactivated duplicate would keep a
+        divergent address while the survivor adopts the application's. Block
+        until the operator resolves which address is correct. Retry-safe by
+        construction: a successful run frees the duplicate's address only
+        when it held the application's, so a retry sees a blank address here
+        and does not re-block.
+        """
+        from members.email_identity import email_matches, normalize_email
+
+        application_email = normalize_email(application.email)
+        retire_email = (retire.email or "").strip()
+        if not application_email or not retire_email:
+            return []
+        if email_matches(
+            Member.objects.filter(pk=retire.pk), application_email
+        ).exists():
+            return []
+        return [
+            f"retire record has {retire.email!r} but the application has "
+            f"{application.email!r} — the relink frees the application's "
+            "address from the duplicate only when the duplicate holds it, "
+            "so resolve which address is correct first"
+        ]
 
     def _keep_side_gaps(self, keep):
         """Keep-record states the relink refuses to modify. The relink
@@ -460,13 +598,20 @@ class Command(BaseCommand):
             )
 
         retire_counts = self._retire_related_counts(retire, application)
+        already_reconciled = linked == keep.pk and pair_marker in (
+            application.admin_notes or ""
+        )
         return {
             "keep_counts": self._related_counts(keep),
             "retire_counts": retire_counts,
             "retire_blocking": self._blocking_activity(retire_counts),
             "account_gaps": self._account_state_gaps(retire),
             "contact_gaps": self._emergency_contact_gaps(application, retire),
-            "profile_gaps": self._profile_gaps(application, retire),
+            "profile_gaps": self._profile_gaps(
+                application, retire, keep, already_reconciled
+            ),
+            "credential_gaps": self._credential_gaps(application, keep, retire),
+            "email_gaps": self._email_gaps(application, retire),
             "keep_gaps": self._keep_side_gaps(keep),
         }
 
@@ -484,6 +629,10 @@ class Command(BaseCommand):
             f"retire member emergency contacts: {gap}" for gap in check["contact_gaps"]
         ]
         blockers += [f"retire member profile: {gap}" for gap in check["profile_gaps"]]
+        blockers += [
+            f"retire member credentials: {gap}" for gap in check["credential_gaps"]
+        ]
+        blockers += [f"retire member email: {gap}" for gap in check["email_gaps"]]
         blockers += [f"keep member: {gap}" for gap in check["keep_gaps"]]
         return blockers
 
@@ -653,6 +802,26 @@ class Command(BaseCommand):
             # lock and applies the adopted email etc. to THAT instance, and
             # the setup email below must see the fresh values.
             keep = application._approve_into_existing_member(keep, reviewed_by=None)
+
+            if getattr(application, "_member_email_protected_hold", False):
+                # The relink refused to move the application's email onto the
+                # survivor: the keep record's identity is protected (club-role
+                # flag, staff, groups or permissions) and this command records
+                # no reviewer, so the superuser exception never applies. The
+                # duplicate's address may already have been freed above —
+                # committing here would deactivate the duplicate while the
+                # survivor never adopted the address, leaving it on NEITHER
+                # account. Abort and roll the whole transaction back (#1061
+                # review).
+                raise CommandError(
+                    "The relink placed the application's email address on a "
+                    "protected hold: Member "
+                    f"#{keep.pk}'s identity is protected and the command "
+                    "records no superuser reviewer, so the address was NOT "
+                    "applied to the survivor. Rolled back — the duplicate "
+                    "was NOT retired and no data changed. Resolve the "
+                    "protected identity's email manually, then re-run."
+                )
 
             # The survivor never received the original approval's setup
             # link — it went to the duplicate that is about to be

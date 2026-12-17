@@ -464,37 +464,53 @@ def membership_application_detail(request, application_id):
                         else:
                             # The confirmation must be tied to the exact member
                             # record shown in the comparison panel (#1061
-                            # review): recompute the match from the posted SSA
-                            # number and require the confirmed member ID to
-                            # still be it, so a corrected SSA number or a
-                            # changed match cannot silently approve/reuse a
-                            # different member. The hidden ID input is only
-                            # rendered while the panel shows a conflict; its
-                            # absence (nothing matched when the page rendered)
-                            # falls through to creation below.
+                            # review): recompute the match from the persisted
+                            # SSA number and require the displayed member ID
+                            # to be present and still be the match before any
+                            # member is changed. A MISSING ID is rejected too,
+                            # not fallen through to reuse: the
+                            # approve_existing_member button only renders while
+                            # the panel shows a conflict, so a POST without the
+                            # hidden ID means the page was stale or tampered
+                            # with (#1061 review). Two paths change no member
+                            # and are allowed through: an already closed
+                            # application (the model returns the linked member
+                            # or refuses under its row lock), and a number no
+                            # member holds any more (approval falls through to
+                            # creating a new account; the model re-checks under
+                            # its lock and raises SSAMemberConflict if a match
+                            # appears in the meantime).
                             confirmed_member_id = (
                                 request.POST.get("confirmed_member_id") or ""
                             ).strip()
                             conflicting_member = find_member_by_ssa_number(
                                 application.ssa_member_number
                             )
-                            if confirmed_member_id and (
-                                conflicting_member is None
-                                or str(conflicting_member.pk) != confirmed_member_id
+                            if (
+                                conflicting_member is not None
+                                and persisted_status
+                                not in ("approved", "rejected", "withdrawn")
+                                and (
+                                    not confirmed_member_id
+                                    or str(conflicting_member.pk) != confirmed_member_id
+                                )
                             ):
                                 messages.error(
                                     request,
                                     "The member record you confirmed is no "
                                     "longer the match for this application's "
                                     "SSA member number — it was corrected or "
-                                    "the match changed. Nothing has been "
-                                    "changed; review the updated comparison "
-                                    "and confirm again.",
+                                    "the match changed (or the confirmation "
+                                    "came from a stale page). Nothing has "
+                                    "been changed; review the updated "
+                                    "comparison and confirm again.",
                                 )
                             else:
                                 member = application.approve_application(
                                     reviewed_by=request.user,
-                                    confirm_existing_member=True,
+                                    confirm_existing_member=(
+                                        conflicting_member is not None
+                                    ),
                                     confirmed_member_id=confirmed_member_id or None,
                                 )
                                 # Gate the email on whether THIS call actually
@@ -627,11 +643,18 @@ def membership_application_detail(request, application_id):
                     elif review_action == "save_corrections":
                         # Persist reviewer corrections (e.g. a wrong SSA number)
                         # without touching the application status. The form is
-                        # hidden for already-reviewed applications; guard
-                        # against direct POSTs and stale pages too, using the
-                        # persisted status (the posted hidden field is not
-                        # trustworthy).
-                        if persisted_status in ("approved", "rejected"):
+                        # hidden for closed applications; guard against direct
+                        # POSTs and stale pages too, using the persisted status
+                        # (the posted hidden field is not trustworthy). A
+                        # withdrawn application is as closed as an
+                        # approved/rejected one: it can never be approved
+                        # again, so corrections must not mutate it (#1061
+                        # review).
+                        if persisted_status in (
+                            "approved",
+                            "rejected",
+                            "withdrawn",
+                        ):
                             messages.error(
                                 request,
                                 "Corrections cannot be saved: this application "
@@ -744,10 +767,14 @@ def membership_application_detail(request, application_id):
 
                     elif review_action == "save_notes":
                         # Same guard as save_corrections: a stale page must not
-                        # write notes or an SSA correction onto an
-                        # already-reviewed application (the posted hidden
-                        # status field is not trustworthy).
-                        if persisted_status in ("approved", "rejected"):
+                        # write notes or an SSA correction onto a closed
+                        # application (approved, rejected or withdrawn) — the
+                        # posted hidden status field is not trustworthy.
+                        if persisted_status in (
+                            "approved",
+                            "rejected",
+                            "withdrawn",
+                        ):
                             messages.error(
                                 request,
                                 "Notes cannot be saved: this application "
@@ -845,6 +872,20 @@ def membership_application_detail(request, application_id):
         # this only ever runs for re-renders. The bound review_form still
         # shows the reviewer's typed edits.
         application.refresh_from_db()
+
+        # The approval-error paths recompute the hidden confirmed-member ID
+        # from the freshly reloaded application, but a re-rendered form would
+        # otherwise still show the confirmation checkbox CHECKED — the
+        # reviewer could press the approve button again against a stale
+        # comparison without re-reading it. Clear the confirmation on every
+        # re-render so approval always requires a fresh, explicit check
+        # (#1061 review). QueryDict.copy() is mutable, and ``data`` is a plain
+        # attribute on a bound form, so this does not touch the immutable
+        # request.POST.
+        if review_form.is_bound:
+            review_data = review_form.data.copy()
+            review_data.pop("confirm_same_person", None)
+            review_form.data = review_data
 
     # When the application's SSA number already belongs to an existing member,
     # surface that record for comparison (#1061). This data stays on this

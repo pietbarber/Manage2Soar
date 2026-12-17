@@ -992,6 +992,49 @@ def test_backfill_skips_when_default_status_unavailable():
 
 
 @pytest.mark.django_db
+def test_saving_other_fields_tolerates_new_member_status_deactivated_afterwards():
+    """A status deactivated after the configuration was saved must not
+    wedge unrelated saves of the configuration: validation only applies
+    when the new-member status itself changes (#1061 review round 2)."""
+    MembershipStatus.objects.create(name="Later Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Later Status",
+    )
+    MembershipStatus.objects.filter(name="Later Status").update(is_active=False)
+
+    config.refresh_from_db()
+    config.club_name = "Test Club II"
+    config.save()
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Later Status"
+    assert config.club_name == "Test Club II"
+
+
+@pytest.mark.django_db
+def test_changing_new_member_status_to_unknown_name_is_rejected():
+    """Changing the setting to a status the club has not defined is
+    rejected on save even though unrelated saves tolerate staleness
+    (#1061 review round 2)."""
+    MembershipStatus.objects.create(name="Real Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Real Status",
+    )
+
+    config.new_member_status = "Nonexistent Status"
+    with pytest.raises(ValidationError) as exc_info:
+        config.save()
+
+    assert "new_member_status" in exc_info.value.error_dict
+
+
+@pytest.mark.django_db
 def test_surge_threshold_defaults():
     """Test that surge thresholds have correct default values (Issue #403)."""
     config = SiteConfiguration.objects.create(

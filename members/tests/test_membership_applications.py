@@ -28,6 +28,7 @@ from members.models_applications import (
     resolve_new_member_status,
 )
 from members.views_applications import _application_withdrawal_token
+from siteconfig.models import SiteConfiguration
 
 
 @pytest.mark.django_db
@@ -141,6 +142,14 @@ class MembershipApplicationModelTests:
 
     def test_approve_application_creates_member(self):
         """Test that approving an application creates a member account."""
+        # Approvals fail closed without an explicitly configured new-member
+        # status (#1061 review) — never inferred from display order.
+        SiteConfiguration.objects.create(
+            club_name="Test Club",
+            club_abbreviation="TC",
+            domain_name="example.com",
+            new_member_status="Probationary Member",
+        )
         app = MembershipApplication.objects.create(
             first_name="John",
             last_name="Doe",
@@ -197,7 +206,11 @@ class MembershipApplicationModelTests:
             agrees_to_financial_obligations=True,
         )
 
-        with pytest.raises(ValidationError, match="already registered"):
+        # The pre-check raises ValueError (not ValidationError) so it survives
+        # the form layer and fails closed on every approval path (#1061
+        # review); the email-taken check runs BEFORE status validation, so the
+        # fail-closed new-member-status requirement does not mask it.
+        with pytest.raises(ValueError, match="already registered"):
             app.approve_application()
 
         app.refresh_from_db()
@@ -475,6 +488,7 @@ class MembershipApplicationViewTests(TestCase):
                 club_abbreviation="TC",
                 domain_name="testclub.com",
                 membership_application_enabled=True,
+                new_member_status="Probationary Member",
             )
 
     def _create_manager(self, username="manager", email="manager@example.com"):
@@ -1673,6 +1687,7 @@ class MembershipApplicationIntegrationTests:
 
     def test_complete_application_workflow(self):
         """Test the complete workflow from application to approval."""
+        _ensure_new_member_status_config()
         # Create a member manager who can review applications
         manager = Member.objects.create_user(
             username="manager",
@@ -1735,6 +1750,9 @@ class MembershipApplicationIntegrationTests:
 
 class ApprovalBlankSSANumberTests(TestCase):
     """SSA_member_number is unique, so blank applicant values must become NULL."""
+
+    def setUp(self):
+        _ensure_new_member_status_config()
 
     def _make_application(self, first_name, email):
         return MembershipApplication.objects.create(
@@ -1801,6 +1819,7 @@ def _set_require_emergency_contact(required):
         club_abbreviation="TC",
         domain_name="testclub.com",
         membership_application_require_emergency_contact=required,
+        new_member_status="Probationary Member",
     )
 
 
@@ -1925,12 +1944,31 @@ def test_every_application_country_has_a_member_code():
     assert codes - {"OTHER"} <= COUNTRY_CODE_TO_MEMBER.keys()
 
 
+def _ensure_new_member_status_config():
+    """Guarantee a SiteConfiguration exists with an explicit new-member status.
+
+    Approvals fail closed without one (#1061 review): they never guess an
+    initial status from display order. "Probationary Member" is seeded and
+    active by the siteconfig data migrations, so it is a valid pick here.
+    """
+    from siteconfig.models import SiteConfiguration
+
+    if not SiteConfiguration.objects.exists():
+        SiteConfiguration.objects.create(
+            club_name="Test Club",
+            club_abbreviation="TC",
+            domain_name="testclub.com",
+            new_member_status="Probationary Member",
+        )
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "country, member_country",
     [("USA", "US"), ("JPN", "JP"), ("GBR", "GB"), ("OTHER", "")],
 )
 def test_approved_member_keeps_applicant_country(country, member_country):
+    _ensure_new_member_status_config()
     app = MembershipApplication.objects.create(
         **_valid_application_form_data(country=country)
     )
@@ -1943,6 +1981,7 @@ def test_approved_member_keeps_applicant_country(country, member_country):
 
 @pytest.mark.django_db
 def test_approved_member_address_holds_only_street_lines():
+    _ensure_new_member_status_config()
     app = MembershipApplication.objects.create(
         **_valid_application_form_data(address_line2="Apt 4")
     )
@@ -1971,6 +2010,7 @@ def test_approved_member_address_holds_only_street_lines():
     ],
 )
 def test_approved_member_state(country, state, state_code, state_freeform):
+    _ensure_new_member_status_config()
     app = MembershipApplication.objects.create(
         **_valid_application_form_data(country=country, state=state)
     )
@@ -2028,6 +2068,9 @@ def _make_existing_member(**overrides):
 
 class SSAMemberConflictModelTests(TestCase):
     """Approval detects SSA conflicts before creating anything (#1061)."""
+
+    def setUp(self):
+        _ensure_new_member_status_config()
 
     def test_non_conflicting_ssa_number_creates_member(self):
         app = _make_conflict_application(ssa_member_number="9999")
@@ -2458,6 +2501,10 @@ class SSAMemberConflictModelTests(TestCase):
     def _configure_new_member_status(self, status_name):
         from siteconfig.models import SiteConfiguration
 
+        # Replace whatever setUp configured: resolve_new_member_status() reads
+        # SiteConfiguration.objects.first(), so two configs would make the
+        # tests depend on row order.
+        SiteConfiguration.objects.all().delete()
         # Set via queryset .update() on purpose: the tests below model a
         # configured status that was DEACTIVATED after the config was saved,
         # and SiteConfiguration.save()'s full_clean() would (correctly) refuse
@@ -2613,6 +2660,79 @@ class SSAMemberConflictModelTests(TestCase):
         assert app.status == "pending"
         assert Member.objects.count() == 0
 
+    def test_create_fails_closed_when_no_new_member_status_configured(self):
+        # A blank setting must fail closed instead of guessing an initial
+        # status from display order (#1061 review round 2).
+        self._configure_new_member_status("")
+        app = _make_conflict_application()
+
+        with pytest.raises(ValueError, match="No new-member status is configured"):
+            app.approve_application()
+
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.count() == 0
+
+    def test_create_refuses_when_every_status_in_the_table_is_inactive(self):
+        # The DEFAULT_ACTIVE_STATUSES fallback must not rescue a populated
+        # table whose statuses were all deactivated afterwards: validation
+        # reads the database directly and fails closed (#1061 review round 2).
+        from siteconfig.models import MembershipStatus
+
+        # setUp configured "Probationary Member"; a queryset update bypasses
+        # MembershipStatus.clean() on purpose.
+        MembershipStatus.objects.update(is_active=False)
+        app = _make_conflict_application()
+
+        with pytest.raises(ValueError, match="not an ACTIVE membership status"):
+            app.approve_application()
+
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert Member.objects.count() == 0
+
+    def test_reuse_refuses_when_confirmed_member_vanishes_before_approval(self):
+        # The confirmation names the member shown in the comparison: if that
+        # record is deleted between page render and submit, approval must not
+        # silently reuse whatever match remains (#1061 review round 2).
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        confirmed_pk = existing.pk
+
+        with pytest.raises(SSAMemberConflict):
+            app.approve_application()
+
+        existing.delete()
+
+        with pytest.raises(ValueError, match="no longer matches"):
+            app.approve_application(
+                confirm_existing_member=True,
+                confirmed_member_id=str(confirmed_pk),
+            )
+
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        assert Member.objects.count() == 0
+
+    def test_reuse_clears_member_country_when_application_country_is_unmapped(self):
+        # Skip-blank reuse still clears a stale country code when the
+        # application's country is non-blank but unmapped (#1061 review
+        # round 2): "OTHER" maps to no member country, and leaving "GB"
+        # in place would misroute the member's address.
+        existing = _make_existing_member(country="GB")
+        app = _make_conflict_application(country="OTHER")
+
+        with pytest.raises(SSAMemberConflict):
+            app.approve_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        assert member.pk == existing.pk
+        member.refresh_from_db()
+        assert member.country == ""
+
 
 class SSAConflictViewTests(TestCase):
     """Review-page conflict handling: comparison panel, gated reuse, emails."""
@@ -2628,6 +2748,7 @@ class SSAConflictViewTests(TestCase):
                 club_abbreviation="TC",
                 domain_name="testclub.com",
                 membership_application_enabled=True,
+                new_member_status="Probationary Member",
             )
 
     def _login(self, **role):
@@ -3016,6 +3137,61 @@ class SSAConflictViewTests(TestCase):
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("Notes cannot be saved", text)
 
+    def test_save_corrections_refused_for_withdrawn_application(self):
+        # A withdrawn application is as closed as an approved/rejected one:
+        # it can never be approved again, so reviewer corrections (including
+        # an SSA number) must not mutate it (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            status="withdrawn", admin_notes="Keep me"
+        )
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_corrections",
+                "admin_notes": "Changed notes",
+                "ssa_member_number": "1234",
+                # A stale page may still post the pre-withdrawal status.
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "withdrawn")
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Keep me")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Corrections cannot be saved", text)
+
+    def test_save_notes_refused_for_withdrawn_application(self):
+        # Same closed-application guard as save_corrections (#1061 review).
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="9999")
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            status="withdrawn", admin_notes="Keep me"
+        )
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "Changed notes",
+                "ssa_member_number": "1234",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "withdrawn")
+        self.assertEqual(app.ssa_member_number, "9999")
+        self.assertEqual(app.admin_notes, "Keep me")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("Notes cannot be saved", text)
+
     def test_waitlist_rejected_when_stale_page_claims_pending(self):
         # A stale review page must not flip an already-approved application
         # to waitlisted (#1061 review).
@@ -3275,9 +3451,96 @@ class SSAConflictViewTests(TestCase):
         self.assertIn("protected account (staff or club officer)", text)
         self.assertIn("no account setup email", text)
 
+    def test_conflict_error_rerender_clears_same_person_checkbox(self):
+        # The confirmation checkbox must not survive an error re-render: if
+        # the bound form comes back still carrying confirm_same_person, the
+        # page would show the box checked for a comparison the reviewer
+        # never confirmed (#1061 review round 2).
+        self._login(member_manager=True)
+        _make_existing_member()
+        app = _make_conflict_application()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+                "confirm_same_person": "on",
+            },
+        )
+
+        # The conflict path re-renders the review page in place.
+        self.assertEqual(response.status_code, 200)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("already belongs", text)
+
+        review_form = response.context["review_form"]
+        self.assertTrue(review_form.is_bound)
+        self.assertNotIn("confirm_same_person", review_form.data)
+
+        html = response.content.decode()
+        checkbox = re.search(r'<input[^>]*name="confirm_same_person"[^>]*>', html)
+        self.assertIsNotNone(checkbox)
+        self.assertNotIn("checked", checkbox.group(0))
+
+    def test_reuse_rejected_without_confirmed_member_id(self):
+        # A submit missing confirmed_member_id (stale page, truncated form)
+        # must not reuse whatever currently matches the SSA number: the
+        # confirmation has to name the member that was compared (#1061
+        # review round 2).
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        members_before = Member.objects.count()
+
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve_existing_member",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+                "confirm_same_person": "on",
+                # "confirmed_member_id" deliberately absent
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertIsNone(app.member_account)
+        existing.refresh_from_db()
+        self.assertEqual(existing.email, "hist.doe@example.com")
+        self.assertFalse(existing.is_active)
+        self.assertEqual(Member.objects.count(), members_before)
+        self.assertEqual(find_member_by_ssa_number("1061").pk, existing.pk)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("no longer the match", text)
+
+    def test_conflict_panel_shows_full_display_name(self):
+        # The comparison panel must show the member's full display name
+        # (nickname/middle initial/suffix), not just first + last (#1061
+        # review round 2).
+        self._login(member_manager=True)
+        existing = _make_existing_member(middle_initial="T")
+        app = _make_conflict_application()
+
+        response = self.client.get(self._detail_url(app))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, existing.full_display_name)
+
 
 class ReconcileApplicationMemberCommandTests(TestCase):
     """The one-time #1061 incident reconciliation command."""
+
+    def setUp(self):
+        # _make_incident() approves an application, and approvals fail
+        # closed without an explicit new-member status (#1061 review).
+        _ensure_new_member_status_config()
 
     def _make_incident(self):
         """Recreate the incident: approved application linked to a duplicate."""
@@ -3670,3 +3933,123 @@ class ReconcileApplicationMemberCommandTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             self._run(app, keep, duplicate, apply=True)
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_dry_run_flags_retire_certificate_missing_from_keep_and_app(self):
+        # A certificate held only by the retire record would be lost when
+        # the duplicate is deactivated: preflight must block the relink
+        # until it is copied to the keep record (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=duplicate.pk).update(
+            pilot_certificate_number="GL-1234"
+        )
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("pilot certificate 'GL-1234'", dry)
+        self.assertIn("retire member credentials", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_dry_run_flags_retire_glider_rating_missing_from_keep_and_app(self):
+        # The same loss check covers the glider rating (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=duplicate.pk).update(glider_rating="Silver C")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("glider rating 'Silver C'", dry)
+        self.assertIn("retire member credentials", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_dry_run_flags_retire_only_value_the_relink_cannot_carry(self):
+        # A value only the retire record has (application blank, keep
+        # blank) would be lost at deactivation; preflight must flag it
+        # instead of silently dropping it (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=duplicate.pk).update(mobile_phone="555-333-4444")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("mobile_phone: retire record has '555-333-4444'", dry)
+        self.assertIn("that the application does not record", dry)
+        self.assertIn("retire member profile", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_apply_retry_after_relink_tolerates_new_retire_only_drift(self):
+        # Once the pair marker is in the audit note, a repeat run is an
+        # allowed idempotent retry: retire-only drift added after the
+        # first relink must not wedge it (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            output = self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Applied", output)
+
+        Member.objects.filter(pk=duplicate.pk).update(mobile_phone="555-333-4444")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            retry = self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Applied", retry)
+
+        duplicate.refresh_from_db()
+        self.assertFalse(duplicate.is_active)
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, keep.pk)
+
+    def test_dry_run_flags_email_divergence_between_retire_and_application(self):
+        # The relink only frees the application's address when the
+        # duplicate still holds it; divergent addresses must be resolved
+        # before the relink (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=duplicate.pk).update(email="changed@example.com")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("retire record has 'changed@example.com'", dry)
+        self.assertIn("the application has 'john.doe1061@example.com'", dry)
+        self.assertIn("retire member email", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    def test_apply_rolls_back_when_relink_trips_protected_email_hold(self):
+        # A club-role-only keep (towpilot) passes preflight but trips the
+        # protected-email hold inside the relink; the command must roll
+        # the whole transaction back — nothing freed, unlinked or retired
+        # (#1061 review round 2).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=keep.pk).update(towpilot=True)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        message = str(ctx.exception)
+        self.assertIn("protected hold", message)
+        self.assertIn("Rolled back", message)
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+        self.assertEqual(duplicate.email, "john.doe1061@example.com")
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, duplicate.pk)
+        keep.refresh_from_db()
+        self.assertEqual(keep.email, "hist.doe@example.com")
+        self.assertEqual(len(mail.outbox), 0)

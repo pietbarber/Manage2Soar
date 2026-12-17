@@ -1114,8 +1114,9 @@ class SiteConfiguration(models.Model):
         help_text=(
             "Membership status assigned when a membership application is approved "
             "and a new member account is created (#1061). Must be an active "
-            "membership status defined for this club; leave blank to use the "
-            "club's first active status."
+            "membership status defined for this club. Application approvals fail "
+            "closed when this is blank — they never guess a status from display "
+            "order — so set it before your club starts approving applications."
         ),
     )
 
@@ -1326,28 +1327,40 @@ class SiteConfiguration(models.Model):
         # The new-member status must be an ACTIVE status defined for this
         # club: statuses are per-site, so a name that does not exist here (or
         # one that is inactive) would produce unknown or deactivated approvals
-        # (#1061 review). Blank means "club default: first active status",
-        # resolved by members.models_applications.resolve_new_member_status().
+        # (#1061 review). Validate only when the value CHANGES: a configured
+        # status can be deactivated after the fact, and save() runs
+        # full_clean() on every write, so validating unchanged values would
+        # make every unrelated SiteConfiguration save fail until someone
+        # edits this setting (#1061 review). The approval-time check in
+        # members.models_applications.validate_new_member_status() still fails
+        # closed if the configured status went inactive before an approval.
         new_member_status = (self.new_member_status or "").strip()
         if new_member_status:
-            status_names = dict(
-                MembershipStatus.objects.values_list("name", "is_active")
-            )
-            if status_names:
-                if new_member_status not in status_names:
-                    errors["new_member_status"] = (
-                        f"New-member status {new_member_status!r} is not a "
-                        "membership status defined for this club. Choose an "
-                        "active status, or leave the setting blank to use the "
-                        "club's first active status."
-                    )
-                elif not status_names[new_member_status]:
-                    errors["new_member_status"] = (
-                        f"New-member status {new_member_status!r} is not an "
-                        "active membership status for this club. Activate it, "
-                        "choose a different status, or leave the setting blank "
-                        "to use the club's first active status."
-                    )
+            unchanged = False
+            if self.pk is not None:
+                stored_status = (
+                    SiteConfiguration.objects.filter(pk=self.pk)
+                    .values_list("new_member_status", flat=True)
+                    .first()
+                )
+                unchanged = (stored_status or "").strip() == new_member_status
+            if not unchanged:
+                status_names = dict(
+                    MembershipStatus.objects.values_list("name", "is_active")
+                )
+                if status_names:
+                    if new_member_status not in status_names:
+                        errors["new_member_status"] = (
+                            f"New-member status {new_member_status!r} is not a "
+                            "membership status defined for this club. Choose "
+                            "an active status defined for this club."
+                        )
+                    elif not status_names[new_member_status]:
+                        errors["new_member_status"] = (
+                            f"New-member status {new_member_status!r} is not "
+                            "an active membership status for this club. "
+                            "Activate it or choose a different active status."
+                        )
 
         if errors:
             raise ValidationError(errors)
