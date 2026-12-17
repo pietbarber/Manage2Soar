@@ -351,12 +351,13 @@
                             <th scope="row">Address</th>
                             <td>
                                 {{ application.address_line1 }}{% if application.address_line2 %}<br>{{ application.address_line2 }}{% endif %}<br>
-                                {{ application.city }}, {{ application.state }} {{ application.zip_code }}
+                                {{ application.city }}, {{ application.state }} {{ application.zip_code }}{% if application.country and application.country != "USA" %}<br>{{ application.country }}{% endif %}
                             </td>
                             {% if ssa_contact_visibility.address %}
                             <td>
+                                {# Show the member's country too: the reviewer must see both sides of the comparison, and a US/foreign mismatch is exactly what the reuse path preserves (#1061 review). #}
                                 {{ ssa_conflict_member.address|linebreaksbr }}{% if ssa_conflict_member.address %}<br>{% endif %}
-                                {{ ssa_conflict_member.city }}{% if ssa_conflict_member.state_code or ssa_conflict_member.state_freeform %}, {{ ssa_conflict_member.state_code|default:ssa_conflict_member.state_freeform }}{% endif %} {{ ssa_conflict_member.zip_code }}
+                                {{ ssa_conflict_member.city }}{% if ssa_conflict_member.state_code or ssa_conflict_member.state_freeform %}, {{ ssa_conflict_member.state_code|default:ssa_conflict_member.state_freeform }}{% endif %} {{ ssa_conflict_member.zip_code }}{% if ssa_conflict_member.country and ssa_conflict_member.country != "US" %}<br>{{ ssa_conflict_member.country }}{% endif %}
                             </td>
                             {% else %}
                             <td><em class="text-muted">hidden (contact visibility)</em></td>

@@ -4,7 +4,6 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models, transaction
-from django.db.models.functions import Lower
 from django.utils import timezone
 from tinymce.models import HTMLField
 
@@ -109,20 +108,9 @@ def find_member_by_ssa_number(number):
     a stored ``" 1061 "`` matches an application's ``"1061"`` (#1061 review).
     """
     # Local import to avoid circular imports at module level.
-    from members.email_identity import EMAIL_WHITESPACE, TrimEmail
     from members.models import Member
 
-    number = (number or "").strip(EMAIL_WHITESPACE)
-    if not number:
-        return None
-    # Unique per member, so the ordering is only for deterministic results if
-    # legacy duplicate rows ever exist.
-    return (
-        Member.objects.alias(ssa_identity=Lower(TrimEmail("SSA_member_number")))
-        .filter(ssa_identity=number.lower())
-        .order_by("pk")
-        .first()
-    )
+    return Member.find_by_normalized_ssa(number)
 
 
 class MembershipApplication(models.Model):
@@ -587,16 +575,38 @@ class MembershipApplication(models.Model):
         # Member.address holds the street lines; city, state, ZIP and
         # recognized countries have their own fields.
         address_lines, member_country = self._map_application_country()
-        if skip_blanks and not (self.address_line2 or "").strip():
-            # The member may already have a second street line that the
-            # application does not repeat; _map_application_country() drops
-            # blank lines, so re-insert the existing second line (before the
-            # unmapped-country fallback, which must stay last) instead of
-            # silently erasing it (#1061 review).
+        app_street = (self.address_line1 or "").strip()
+        if skip_blanks and not (self.address_line2 or "").strip() and app_street:
+            # The member may already have continuation lines (unit/suite,
+            # building, free text) the application does not repeat;
+            # _map_application_country() drops blank lines, so re-insert the
+            # member's continuation lines instead of silently erasing them
+            # (#1061 review). ONLY when the application's street line still
+            # matches the member's first address line: with a NEW street, the
+            # member's old unit belongs to the old address and must not be
+            # appended to it (#1061 review).
             existing_lines = (member.address or "").split("\n")
-            second_line = existing_lines[1].strip() if len(existing_lines) > 1 else ""
-            if second_line and second_line not in address_lines:
-                address_lines.insert(1 if len(address_lines) else 0, second_line)
+            if (
+                existing_lines
+                and existing_lines[0].strip().casefold() == app_street.casefold()
+            ):
+                continuation = []
+                for line in existing_lines[1:]:
+                    line = line.strip()
+                    if line and line not in address_lines and line not in continuation:
+                        continuation.append(line)
+                if continuation:
+                    # An unmapped country value was appended last by
+                    # _map_application_country(); keep it the last line.
+                    unmapped_country_last = (
+                        bool((self.country or "").strip()) and member_country is None
+                    )
+                    insert_at = (
+                        len(address_lines) - 1
+                        if unmapped_country_last
+                        else len(address_lines)
+                    )
+                    address_lines[insert_at:insert_at] = continuation
         apply("address", "\n".join(address_lines))
         apply("city", self.city)
         # state_code only accepts US state codes. Anything else (a province,
@@ -704,7 +714,7 @@ class MembershipApplication(models.Model):
             ]
         )
 
-    def _apply_reviewed_email(self, member):
+    def _apply_reviewed_email(self, member, reviewed_by=None):
         """
         Adopt the application's reviewed email on the reuse path (#1061 review).
 
@@ -715,11 +725,22 @@ class MembershipApplication(models.Model):
         reconciliation), the stored address is kept and
         ``self._member_email_conflict`` is set so callers can surface the
         mismatch instead of emailing the historical address silently.
+
+        A protected identity (any club-role flag, staff, webmaster, groups or
+        explicit permissions) likewise keeps its historical email unless a
+        superuser requested the approval: adopting the application's address
+        would route the account-setup and password-reset links to the mailbox
+        the applicant controls — an account-takeover path past the
+        identity-edit policy in members.services.member_administration
+        (#1061 review). In that case the stored address is kept and
+        ``self._member_email_protected_hold`` is set so callers can surface
+        the mismatch.
         """
         from members.email_identity import email_matches, normalize_email
         from members.models import Member
 
         self._member_email_conflict = False
+        self._member_email_protected_hold = False
         application_email = normalize_email(self.email)
         if not application_email:
             return
@@ -732,10 +753,24 @@ class MembershipApplication(models.Model):
         ):
             self._member_email_conflict = True
             return
+        # Identity-edit policy, enforced under the member row lock (#1061
+        # review): an ordinary approver must not adopt the application's
+        # email onto a protected identity. Fail closed when no reviewer is
+        # recorded (the reconcile command), mirroring the authority guard in
+        # _approve_into_existing_member().
+        from members.services.member_administration import protected_identity
+
+        if protected_identity(member) and not (
+            reviewed_by is not None and reviewed_by.is_superuser
+        ):
+            self._member_email_protected_hold = True
+            return
         # Member.save() re-validates availability as a final race guard.
         member.email = application_email
 
-    def _approve_into_existing_member(self, member, reviewed_by):
+    def _approve_into_existing_member(
+        self, member, reviewed_by, confirmed_member_id=None
+    ):
         """
         Approve the application by reusing an existing member record (#1061).
 
@@ -745,6 +780,10 @@ class MembershipApplication(models.Model):
         adopts the reviewed email when it is not held by another account,
         and either retains an already-active member's status or reactivates
         the account with the configured new-member status.
+
+        ``confirmed_member_id`` is the pk of the record the reviewer saw and
+        confirmed on the conflict screen (the review view passes it); the
+        member row lock re-verifies it below.
         """
         # Local imports to avoid circular imports at module level.
         from members.models import Member
@@ -774,6 +813,33 @@ class MembershipApplication(models.Model):
 
             member = Member.objects.select_for_update().get(pk=member.pk)
 
+            # The conflict lookup that routed us here (and the review view's
+            # pre-check) both ran BEFORE this lock. Re-run the normalized SSA
+            # lookup under the member row lock and require it to still resolve
+            # to the member being edited — and, when the reviewer confirmed a
+            # specific record, to that exact record. A concurrent change to
+            # either member's SSA number must not let a stale confirmation
+            # authorize editing a record the reviewer never saw (#1061
+            # review). Applications with a blank SSA number (reconciled by
+            # name at an operator's direction) skip the lookup re-check.
+            ssa = (self.ssa_member_number or "").strip()
+            if ssa:
+                current = find_member_by_ssa_number(ssa)
+                if current is None or current.pk != member.pk:
+                    raise ValueError(
+                        "The member matching this application's SSA member "
+                        "number changed while the approval was in progress. "
+                        "Review the conflict again before approving."
+                    )
+            if confirmed_member_id is not None and str(confirmed_member_id) != str(
+                member.pk
+            ):
+                raise ValueError(
+                    "The member you confirmed no longer matches the record "
+                    "this approval would edit. Review the conflict again "
+                    "before approving."
+                )
+
             # An account with authority beyond the managed club roles must
             # not be modified by an ordinary approval: the reuse path edits
             # contact details, status and account state on it. Fail closed
@@ -795,7 +861,7 @@ class MembershipApplication(models.Model):
 
             self._apply_application_fields(member, skip_blanks=True)
             self._sync_emergency_contact(member, skip_blanks=True)
-            self._apply_reviewed_email(member)
+            self._apply_reviewed_email(member, reviewed_by)
 
             active_statuses = get_active_membership_statuses()
             if member.is_active and member.membership_status in active_statuses:
@@ -818,11 +884,22 @@ class MembershipApplication(models.Model):
                     "review the account's status separately."
                 )
             else:
-                # Otherwise set the club's configured new-member status
-                # (validated to be a real, ACTIVE status) and reactivate.
-                # Member.save() then reconciles is_active with the
-                # active-status policy.
-                member.membership_status = validate_new_member_status()
+                # Otherwise set the club's configured new-member status and
+                # reactivate. Member.save() then reconciles is_active with
+                # the active-status policy.
+                new_status = validate_new_member_status()
+                # Implicitly assigning the configured status must never also
+                # grant its mapped roles: validate_new_member() refuses a
+                # status that carries enabled role mappings, mirroring the
+                # create path and the create-member policy in the
+                # member-admin UI.  The check is deliberately reviewer-
+                # independent (application reviewers may not hold member-
+                # administration rights at all), so it must not run through
+                # validate_changes()' restricted-fields gate (#1061 review).
+                member.membership_status = new_status
+                from members.services.member_administration import validate_new_member
+
+                validate_new_member(member)
                 member.is_active = True
             member.save()
 
@@ -831,7 +908,13 @@ class MembershipApplication(models.Model):
 
         return member
 
-    def approve_application(self, reviewed_by=None, *, confirm_existing_member=False):
+    def approve_application(
+        self,
+        reviewed_by=None,
+        *,
+        confirm_existing_member=False,
+        confirmed_member_id=None,
+    ):
         """
         Approve the application and create (or reuse) a member account.
         Returns the Member instance linked to the application.
@@ -847,6 +930,10 @@ class MembershipApplication(models.Model):
         is not set; the caller must then show the reviewer the existing record
         and retry with confirmation once they have verified it is the same
         person.
+
+        ``confirmed_member_id`` (the pk the reviewer saw on the conflict
+        screen) is re-verified against the normalized SSA lookup under the
+        member row lock before the reuse path edits anything (#1061 review).
         """
         if not self.can_be_approved():
             raise ValueError(
@@ -859,6 +946,7 @@ class MembershipApplication(models.Model):
         # stale submission finds the row already linked under the lock.
         self._member_link_was_new = False
         self._member_email_conflict = False
+        self._member_email_protected_hold = False
 
         # Local imports to avoid circular imports at module level (this module is
         # part of the members app, so top-level imports of Member/utils would be
@@ -867,10 +955,6 @@ class MembershipApplication(models.Model):
 
         from members.models import Member
         from members.utils.username import MAX_USERNAME_RETRIES, generate_username
-
-        # Fail loudly before writing anything if the configured initial status
-        # is not a real membership status (#1061 review).
-        new_member_status = validate_new_member_status()
 
         with transaction.atomic():
             # Lock the application row and re-check its persisted state before
@@ -918,7 +1002,7 @@ class MembershipApplication(models.Model):
                     if not confirm_existing_member:
                         raise SSAMemberConflict(existing_member)
                     return self._approve_into_existing_member(
-                        existing_member, reviewed_by
+                        existing_member, reviewed_by, confirmed_member_id
                     )
 
             # The SSA check above routes matching records to the reuse path.
@@ -941,6 +1025,15 @@ class MembershipApplication(models.Model):
                     "otherwise ask the applicant to use a different email "
                     "address."
                 )
+
+            # Fail loudly before creating anything if the configured initial
+            # status is not a real, ACTIVE membership status (#1061 review).
+            # Only the CREATE path resolves it here: the reuse path above
+            # retains an existing member's own status (or validates the
+            # configured status when it must assign one), so a since-deactivated
+            # configured status must not block approving into a still-valid
+            # member record (#1061 review).
+            new_member_status = validate_new_member_status()
 
             # Create the member account, retrying if a race condition produces a
             # username collision between generate_username()'s exists() check and
@@ -982,9 +1075,15 @@ class MembershipApplication(models.Model):
             # unique constraint.
             member.SSA_member_number = self.ssa_member_number or None
 
-            # Set initial membership status (configurable per club, validated
-            # above).
+            # Set initial membership status (configurable per club, resolved
+            # and validated to be ACTIVE above). The reviewer must also be
+            # allowed to grant it: validate_new_member() refuses to implicitly
+            # assign a status that carries enabled role mappings, mirroring
+            # the create-member policy in the member-admin UI (#1061 review).
             member.membership_status = new_member_status
+            from members.services.member_administration import validate_new_member
+
+            validate_new_member(member)
 
             # Member starts as inactive until they complete onboarding
             member.is_active = False

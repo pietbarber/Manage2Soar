@@ -2356,6 +2356,263 @@ class SSAMemberConflictModelTests(TestCase):
                 SSA_member_number=" 1061 ",
             )
 
+    def test_reuse_holds_email_for_protected_identity(self):
+        # A staff/club-officer account keeps its own email address unless a
+        # superuser reviews the change: the identity-edit policy must apply
+        # to the reuse path too, not just direct profile edits (#1061 review).
+        existing = _make_existing_member(towpilot=True)
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.email == "hist.doe@example.com"
+        assert app._member_email_protected_hold is True
+        assert app._member_email_conflict is False
+
+    def test_reuse_adopts_email_for_protected_identity_with_superuser(self):
+        # A superuser reviewer is explicitly allowed to change a protected
+        # identity's email.
+        _make_existing_member(towpilot=True)
+        reviewer = Member.objects.create_user(
+            username="root1061",
+            email="root1061@example.com",
+            password="old-password-hash",
+            is_superuser=True,
+            membership_status="Full Member",
+        )
+        app = _make_conflict_application()
+
+        member = app.approve_application(
+            reviewed_by=reviewer, confirm_existing_member=True
+        )
+
+        member.refresh_from_db()
+        assert member.email == "john.doe1061@example.com"
+        assert app._member_email_protected_hold is False
+
+    def test_reuse_rejects_stale_confirmed_member_id(self):
+        # A stale confirmation id (the match changed after the review page
+        # rendered) must fail closed even though the SSA number still
+        # matches the stored record (#1061 review).
+        existing = _make_existing_member()
+        other = Member.objects.create_user(
+            username="other1061", email="other1061@example.com"
+        )
+        app = _make_conflict_application()
+
+        with pytest.raises(ValueError) as exc_info:
+            app.approve_application(
+                confirm_existing_member=True, confirmed_member_id=other.pk
+            )
+
+        assert "no longer matches" in str(exc_info.value)
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        existing.refresh_from_db()
+        assert existing.is_active is False
+        assert Member.objects.count() == 2
+
+    def test_reuse_reraises_when_ssa_match_changes_under_lock(self):
+        # Between the pre-check and the under-lock re-verification another
+        # transaction may repoint the conflict; the re-check must notice and
+        # abort instead of editing the wrong member (#1061 review).
+        existing = _make_existing_member()
+        other = Member.objects.create_user(
+            username="other1061", email="other1061@example.com"
+        )
+        app = _make_conflict_application()
+
+        # The pre-check finds the real match so the approval routes into the
+        # reuse path; the under-lock re-verification then sees a different
+        # member and must abort (#1061 review).
+        with patch(
+            "members.models_applications.find_member_by_ssa_number",
+            side_effect=[existing, other],
+        ) as mocked_find:
+            with pytest.raises(ValueError) as exc_info:
+                app.approve_application(confirm_existing_member=True)
+
+        assert "changed while the approval was in progress" in str(exc_info.value)
+        assert mocked_find.call_count == 2  # pre-check + under-lock recheck
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+
+    def _grant_status_with_roles(self, status_name="Historian Status"):
+        """A membership status whose activation grants a non-club role group."""
+        from members.models import RoleMetadata
+        from siteconfig.models import MembershipStatus, MembershipStatusRoleMapping
+
+        status = MembershipStatus.objects.create(name=status_name, is_active=True)
+        group = Group.objects.create(name=f"{status_name} Group")
+        RoleMetadata.objects.create(
+            group=group, key=f"{status_name}_key", display_name=status_name
+        )
+        MembershipStatusRoleMapping.objects.create(
+            membership_status=status, role=group, enabled=True
+        )
+        return status
+
+    def _configure_new_member_status(self, status_name):
+        from siteconfig.models import SiteConfiguration
+
+        # Set via queryset .update() on purpose: the tests below model a
+        # configured status that was DEACTIVATED after the config was saved,
+        # and SiteConfiguration.save()'s full_clean() would (correctly) refuse
+        # to persist such a configuration directly.
+        config = SiteConfiguration.objects.create(
+            club_name="Historian Club",
+            club_abbreviation="HC",
+            domain_name="historian.org",
+        )
+        SiteConfiguration.objects.filter(pk=config.pk).update(
+            new_member_status=status_name
+        )
+
+    def test_create_refuses_default_status_that_grants_roles(self):
+        # The configured new-member status is validated even on the create
+        # path: a non-superuser approval must not grant role-bearing status
+        # just because there is no existing member to reuse (#1061 review).
+        self._grant_status_with_roles()
+        self._configure_new_member_status("Historian Status")
+        app = _make_conflict_application(ssa_member_number="9999")
+        members_before = Member.objects.count()
+
+        with pytest.raises(ValidationError) as exc_info:
+            app.approve_application()
+
+        assert "grants roles" in str(exc_info.value)
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert Member.objects.count() == members_before
+
+    def test_reuse_refuses_role_granting_new_member_status(self):
+        # Relinking onto a role-granting configured status is refused for the
+        # same reason the create path refuses it: implicitly assigning the
+        # status would implicitly grant its mapped roles.  The refusal is
+        # configuration-driven, so even a reviewer who can manage members is
+        # stopped — roles must be granted explicitly by a superuser (#1061
+        # review).
+        from django.contrib.auth.models import Permission
+
+        self._grant_status_with_roles()
+        self._configure_new_member_status("Historian Status")
+        reviewer = _make_existing_member(
+            username="reviewer1061",
+            email="reviewer1061@example.com",
+            SSA_member_number="2061",
+            membership_status="Full Member",
+            member_manager=True,
+        )
+        reviewer.user_permissions.add(
+            Permission.objects.get(
+                codename="change_member", content_type__app_label="members"
+            )
+        )
+        target = _make_existing_member()
+        app = _make_conflict_application()
+
+        with pytest.raises(ValidationError) as exc_info:
+            app.approve_application(reviewed_by=reviewer, confirm_existing_member=True)
+
+        assert "grants roles" in str(exc_info.value)
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert app.member_account is None
+        target.refresh_from_db()
+        assert target.is_active is False
+
+    def test_find_by_normalized_ssa_matches_padded_values_and_excludes(self):
+        # The under-lock re-verification mirrors the database constraint's
+        # normalization, so padded legacy rows still match (#1061 review).
+        member = _make_existing_member()
+        Member.objects.filter(pk=member.pk).update(SSA_member_number=" AbC-1061 ")
+
+        found = Member.find_by_normalized_ssa("abc-1061")
+        assert found is not None
+        assert found.pk == member.pk
+        assert Member.find_by_normalized_ssa("abc-1061", exclude_pk=member.pk) is None
+        assert Member.find_by_normalized_ssa("  ") is None
+        assert Member.find_by_normalized_ssa(None) is None
+
+    def test_reuse_preserves_address_continuation_when_street_matches(self):
+        # A continuation line (unit/building) belongs to the SAME street:
+        # relinking must not drop it (#1061 review).
+        existing = _make_existing_member()
+        Member.objects.filter(pk=existing.pk).update(
+            address="123 Main St\nUnit 4\nBuilding C"
+        )
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.address == "123 Main St\nUnit 4\nBuilding C"
+
+    def test_reuse_drops_address_continuation_when_street_changed(self):
+        # A continuation line from a DIFFERENT street must not be appended
+        # to the new address — that would mail paperwork to the wrong unit
+        # (#1061 review).
+        existing = _make_existing_member()
+        Member.objects.filter(pk=existing.pk).update(address="123 Main St\nUnit 4")
+        app = _make_conflict_application(address_line1="456 New St")
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.address == "456 New St"
+
+    def test_reuse_keeps_unmapped_country_as_last_address_line(self):
+        # When the application's country does not map to a member country,
+        # it is appended as the final address line — after any preserved
+        # continuation lines (#1061 review).
+        existing = _make_existing_member()
+        Member.objects.filter(pk=existing.pk).update(address="123 Main St\nUnit 4")
+        app = _make_conflict_application(country="Nowhere")
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.address == "123 Main St\nUnit 4\nNowhere"
+
+    def test_reuse_into_active_member_ignores_invalid_new_member_status(self):
+        # An already-active reused member keeps their status: validating
+        # the club's new-member setting here would wrongly block unrelated
+        # approvals (#1061 review).
+        from siteconfig.models import MembershipStatus
+
+        MembershipStatus.objects.create(name="Broken Status", is_active=False)
+        self._configure_new_member_status("Broken Status")
+        existing = _make_existing_member(membership_status="Full Member")
+        assert existing.is_active is True
+        app = _make_conflict_application()
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.is_active is True
+        assert member.membership_status == "Full Member"
+
+    def test_create_refuses_inactive_configured_new_member_status(self):
+        # The new-member setting is only consulted for members an approval
+        # creates; an inactive configured status must fail the create path
+        # before anything is written (#1061 review).
+        from siteconfig.models import MembershipStatus
+
+        MembershipStatus.objects.create(name="Broken Status", is_active=False)
+        self._configure_new_member_status("Broken Status")
+        app = _make_conflict_application(ssa_member_number="9999")
+
+        with pytest.raises(ValueError) as exc_info:
+            app.approve_application()
+
+        assert "not an ACTIVE membership status" in str(exc_info.value)
+        app.refresh_from_db()
+        assert app.status == "pending"
+        assert Member.objects.count() == 0
+
 
 class SSAConflictViewTests(TestCase):
     """Review-page conflict handling: comparison panel, gated reuse, emails."""
@@ -2985,6 +3242,39 @@ class SSAConflictViewTests(TestCase):
         self.assertNotContains(response, existing.email)
         self.assertNotContains(response, "Approve as Existing Member")
 
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_reuse_warns_when_protected_member_email_held(self):
+        # A protected account (staff/club officer) keeps its own email; the
+        # reviewer sees a warning, and no setup email is sent to the stale
+        # protected address (#1061 review).
+        self._login(member_manager=True)
+        existing = _make_existing_member(towpilot=True)
+        app = _make_conflict_application()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self._detail_url(app),
+                {
+                    "review_action": "approve_existing_member",
+                    "admin_notes": "",
+                    "ssa_member_number": "1061",
+                    "confirm_same_person": "on",
+                    "confirmed_member_id": str(existing.pk),
+                },
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "approved")
+        self.assertEqual(app.member_account_id, existing.pk)
+        existing.refresh_from_db()
+        self.assertEqual(existing.email, "hist.doe@example.com")
+        self.assertEqual(len(mail.outbox), 0)
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("protected account (staff or club officer)", text)
+        self.assertIn("no account setup email", text)
+
 
 class ReconcileApplicationMemberCommandTests(TestCase):
     """The one-time #1061 incident reconciliation command."""
@@ -3321,3 +3611,62 @@ class ReconcileApplicationMemberCommandTests(TestCase):
         with self.assertRaises(CommandError) as ctx:
             self._run(app, keep, duplicate, apply=True)
         self.assertIn("keep member", str(ctx.exception))
+
+    def test_dry_run_flags_retire_profile_fields_missing_from_application(self):
+        # The preflight must compare the retire record's profile against the
+        # application, not just its contacts: fields present only on the
+        # retire record would be lost when it is deactivated (#1061 review).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=duplicate.pk).update(phone="555-999-8888")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("retire record has '555-999-8888'", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        app.refresh_from_db()
+        self.assertEqual(app.member_account_id, duplicate.pk)
+
+    def test_dry_run_flags_retire_emergency_contact_detail_fields(self):
+        # The contact-gap check covers address and preferred-contact-method
+        # fields too, not only phone numbers (#1061 review).
+        app, keep, duplicate = self._make_incident()
+        duplicate.emergency_contacts.update(
+            address="789 Oak Ave",
+            preferred_contact_method="email",
+            preferred_contact_details="jane@example.com",
+        )
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("an address", dry)
+        self.assertIn("a preferred contact method", dry)
+        self.assertIn("preferred contact details", dry)
+
+        with self.assertRaises(CommandError) as ctx:
+            self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Refusing to retire", str(ctx.exception))
+
+        duplicate.refresh_from_db()
+        self.assertTrue(duplicate.is_active)
+
+    @override_settings(EMAIL_DEV_MODE=False)
+    def test_apply_emails_setup_link_to_surviving_member_once(self):
+        # After the relink the surviving member needs a fresh account-setup
+        # link — the old one pointed at the retired duplicate's account
+        # (#1061 review). A repeated (idempotent) run must not re-send it.
+        app, keep, duplicate = self._make_incident()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            output = self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Applied", output)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["john.doe1061@example.com"])
+
+        # The second run is an allowed idempotent retry (the pair marker in
+        # the audit note lets the preflight accept the relinked application)
+        # and must leave the outbox untouched.
+        with self.captureOnCommitCallbacks(execute=True):
+            self._run(app, keep, duplicate, apply=True)
+        self.assertEqual(len(mail.outbox), 1)

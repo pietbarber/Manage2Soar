@@ -495,6 +495,7 @@ def membership_application_detail(request, application_id):
                                 member = application.approve_application(
                                     reviewed_by=request.user,
                                     confirm_existing_member=True,
+                                    confirmed_member_id=confirmed_member_id or None,
                                 )
                                 # Gate the email on whether THIS call actually
                                 # performed the link (the model sets the flag
@@ -515,7 +516,23 @@ def membership_application_detail(request, application_id):
                                         application, "_member_email_conflict", False
                                     )
                                 )
-                                if link_was_new and not email_conflict:
+                                # The model also refuses to move a protected
+                                # identity's email (staff/club-role accounts)
+                                # without superuser review; the setup link must
+                                # not go to that account's unchanged address
+                                # either (#1061 review).
+                                email_protected_hold = bool(
+                                    getattr(
+                                        application,
+                                        "_member_email_protected_hold",
+                                        False,
+                                    )
+                                )
+                                if (
+                                    link_was_new
+                                    and not email_conflict
+                                    and not email_protected_hold
+                                ):
                                     transaction.on_commit(
                                         lambda: _send_account_setup_email_safely(
                                             member, application.application_id
@@ -554,11 +571,31 @@ def membership_application_detail(request, application_id):
                                             "attempted after this change is "
                                             "saved."
                                             if not email_conflict
+                                            and not email_protected_hold
                                             else " No account setup email was "
-                                            "scheduled — the application's "
-                                            "email is held by another account "
-                                            "(see the note below)."
+                                            "scheduled — the reused member's "
+                                            "email was left unchanged (see the "
+                                            "note below)."
                                         ),
+                                    )
+
+                                if email_protected_hold:
+                                    # The reused account is a protected
+                                    # identity (staff or club-role holder)
+                                    # and the application's email differs
+                                    # from the one it already has; the model
+                                    # refused to re-point it, so surface that
+                                    # rather than silently keeping the old
+                                    # address (#1061 review).
+                                    messages.warning(
+                                        request,
+                                        f"Note: {member} is a protected "
+                                        f"account (staff or club officer) and "
+                                        f"the application lists a different "
+                                        f"email address, so the email was not "
+                                        f"changed and no account setup email "
+                                        f"was scheduled. A superuser needs to "
+                                        f"review the contact change.",
                                     )
 
                                 if email_conflict:
@@ -797,6 +834,17 @@ def membership_application_detail(request, application_id):
                 )
     else:
         review_form = MembershipApplicationReviewForm(instance=application)
+
+    if request.method == "POST":
+        # A POST that fails validation or an errored action re-renders this
+        # page, but review_form.save(commit=False) already copied the posted
+        # (and unsaved) edits onto the in-memory instance. Reload the row so
+        # the conflict lookup, the hidden snapshot fields and any template
+        # logic use the persisted application, not the failed submission's
+        # values (#1061 review). Success paths redirect before this point, so
+        # this only ever runs for re-renders. The bound review_form still
+        # shows the reviewer's typed edits.
+        application.refresh_from_db()
 
     # When the application's SSA number already belongs to an existing member,
     # surface that record for comparison (#1061). This data stays on this

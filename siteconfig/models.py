@@ -1666,23 +1666,14 @@ class MembershipStatus(models.Model):
             # During migrations, Member model might not be available
             pass
 
-        result = super().delete(*args, **kwargs)
-
         # SiteConfiguration.new_member_status stores this status's display
         # name, so deleting the status would otherwise leave the setting
         # pointing at a name that no longer exists — every later approval
-        # would then fail validation against the dangling name. Blank the
-        # reference so clubs fall back to the default first-active status
-        # (#1061 review). Only reached after a delete that was not blocked
-        # by the member check above.
-        SiteConfiguration.objects.filter(new_member_status=self.name).update(
-            new_member_status=""
-        )
-
-        from members.utils.membership import clear_active_membership_statuses_cache
-
-        clear_active_membership_statuses_cache()
-        transaction.on_commit(clear_active_membership_statuses_cache)
+        # would then fail validation against the dangling name. The cleanup
+        # (and cache invalidation) lives in siteconfig/signals.py as a
+        # post_delete receiver so queryset-level deletes — which bypass this
+        # override entirely — are covered too (#1061 review).
+        result = super().delete(*args, **kwargs)
         return result
 
     @classmethod

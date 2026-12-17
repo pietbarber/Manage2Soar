@@ -908,6 +908,90 @@ def test_membership_status_blocked_delete_keeps_new_member_status_setting():
 
 
 @pytest.mark.django_db
+def test_membership_status_queryset_delete_blanks_new_member_status_setting():
+    """Queryset deletes bypass per-instance hooks; the post_delete signal
+    must still clear the dangling reference (#1061 review)."""
+    status = MembershipStatus.objects.create(name="Bulk Doomed Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Bulk Doomed Status",
+    )
+
+    MembershipStatus.objects.filter(pk=status.pk).delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
+def test_backfill_sets_default_when_new_member_status_blank():
+    """The 0062 data migration backfills a blank new_member_status setting
+    with the safe default (#1061 review)."""
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Probationary Member"
+
+
+@pytest.mark.django_db
+def test_backfill_leaves_preconfigured_new_member_status_untouched():
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Full Member",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Full Member"
+
+
+@pytest.mark.django_db
+def test_backfill_skips_when_default_status_unavailable():
+    """Clubs that deleted the default status keep a blank setting: the
+    backfill must not point approvals at a status that no longer exists
+    (#1061 review)."""
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    MembershipStatus.objects.filter(name="Probationary Member").delete()
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
 def test_surge_threshold_defaults():
     """Test that surge thresholds have correct default values (Issue #403)."""
     config = SiteConfiguration.objects.create(

@@ -14,6 +14,7 @@ from tinymce.models import HTMLField
 from members.constants.locations import US_STATE_CHOICES
 from members.constants.membership import MEMBERSHIP_STATUS_CHOICES
 from members.email_identity import (
+    EMAIL_WHITESPACE,
     TrimEmail,
     canonical_email,
     normalize_email,
@@ -394,6 +395,29 @@ class MemberTag(models.Model):
 
 class Member(AbstractUser):
     objects = MemberManager()
+
+    @classmethod
+    def find_by_normalized_ssa(cls, number, exclude_pk=None):
+        """Return the Member whose SSA member number matches ``number``.
+
+        The comparison mirrors the ``member_unique_nonblank_ssa_member_number_ci``
+        constraint: Unicode whitespace is trimmed and both sides are
+        lowercased, so a stored ``" 1061 "`` matches ``"1061"`` (#1061
+        review). Inactive and historical members are deliberately included:
+        a caller checking availability must see every row the unique index
+        protects. Returns None for blank input or no match.
+        """
+        number = (number or "").strip(EMAIL_WHITESPACE)
+        if not number:
+            return None
+        queryset = cls.objects.alias(
+            ssa_identity=Lower(TrimEmail("SSA_member_number"))
+        ).filter(ssa_identity=number.lower())
+        if exclude_pk is not None:
+            queryset = queryset.exclude(pk=exclude_pk)
+        # Unique per member, so the ordering only makes any legacy duplicate
+        # rows deterministic.
+        return queryset.order_by("pk").first()
 
     pilot_certificate_number = models.CharField(
         max_length=32,

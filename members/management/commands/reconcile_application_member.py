@@ -27,7 +27,7 @@ from django.db.models.fields.related import ForeignObjectRel
 from django.db.models.fields.reverse_related import OneToOneRel
 
 from members.models import Member
-from members.models_applications import MembershipApplication
+from members.models_applications import US_STATE_CODES, MembershipApplication
 from members.services.member_administration import (
     CLUB_ROLES,
     has_protected_authority,
@@ -283,12 +283,100 @@ class Command(BaseCommand):
                     f"differs from the application's "
                     f"{application.emergency_contact_phone!r}"
                 )
+        # Fields the application does not record at all: the relink carries
+        # only name, relationship and mobile phone, so anything else on the
+        # contact would be left behind on the duplicate — block for manual
+        # review exactly as a home phone does (#1061 review).
+        unrecorded_fields = (
+            ("home_phone", "a home phone"),
+            ("address", "an address"),
+            ("preferred_contact_method", "a preferred contact method"),
+            ("preferred_contact_details", "preferred contact details"),
+        )
         for contact in contacts:
-            if (contact.home_phone or "").strip():
+            for field, label in unrecorded_fields:
+                value = (getattr(contact, field) or "").strip()
+                if value:
+                    gaps.append(
+                        f"emergency contact {contact.name!r} has {label} "
+                        f"({value}) the application does not record"
+                    )
+        return gaps
+
+    def _profile_gaps(self, application, retire):
+        """Profile fields on the retire record that differ from the application.
+
+        The relink re-runs the approval's contact refresh, so every non-blank
+        application value overwrites the survivor's current value. When the
+        duplicate's record was corrected after the (bad) approval — a fixed
+        phone number, a moved address — that newer data exists only on the
+        duplicate and would be lost when it is deactivated, while the older
+        application value lands on the survivor. Block --apply so the operator
+        can decide which side is right first (#1061 review).
+
+        Only fields the relink actually applies are compared: blank
+        application values never overwrite on the reuse path, credentials the
+        survivor already holds are never overwritten, and the email is
+        released and adopted separately.
+        """
+
+        def norm(value):
+            return (value or "").strip().casefold()
+
+        gaps = []
+        for field in (
+            "first_name",
+            "last_name",
+            "middle_initial",
+            "name_suffix",
+            "phone",
+            "mobile_phone",
+            "city",
+            "zip_code",
+        ):
+            app_value = (getattr(application, field, "") or "").strip()
+            retire_value = (getattr(retire, field, "") or "").strip()
+            if app_value and norm(app_value) != norm(retire_value):
                 gaps.append(
-                    f"emergency contact {contact.name!r} has a home phone "
-                    f"({contact.home_phone}) the application does not record"
+                    f"{field}: retire record has {retire_value!r}, "
+                    f"application has {app_value!r}"
                 )
+
+        # Street address, compared as the relink would write it.
+        address_lines, member_country = application._map_application_country()
+        app_address = "\n".join(address_lines)
+        if app_address and norm(app_address) != norm(retire.address):
+            gaps.append(
+                f"address: retire record has {retire.address!r}, "
+                f"application has {app_address!r}"
+            )
+
+        # State: the relink writes state_code for recognised US codes and
+        # state_freeform otherwise, so compare the field it would write.
+        state = (application.state or "").strip()
+        if state:
+            if application.country in ("USA", "US") and state.upper() in US_STATE_CODES:
+                app_state = state.upper()
+                retire_state = (retire.state_code or "").strip()
+                retire_field = "state_code"
+            else:
+                app_state = state
+                retire_state = (retire.state_freeform or "").strip()
+                retire_field = "state_freeform"
+            if norm(app_state) != norm(retire_state):
+                gaps.append(
+                    f"{retire_field}: retire record has {retire_state!r}, "
+                    f"application has {app_state!r}"
+                )
+
+        # Country: only the mapped two-character value is compared; an
+        # unmapped country value rides in the address lines and is covered
+        # by the address comparison above.
+        if member_country and norm(member_country) != norm(retire.country):
+            gaps.append(
+                f"country: retire record has {retire.country!r}, "
+                f"application maps to {member_country!r}"
+            )
         return gaps
 
     def _keep_side_gaps(self, keep):
@@ -378,6 +466,7 @@ class Command(BaseCommand):
             "retire_blocking": self._blocking_activity(retire_counts),
             "account_gaps": self._account_state_gaps(retire),
             "contact_gaps": self._emergency_contact_gaps(application, retire),
+            "profile_gaps": self._profile_gaps(application, retire),
             "keep_gaps": self._keep_side_gaps(keep),
         }
 
@@ -394,6 +483,7 @@ class Command(BaseCommand):
         blockers += [
             f"retire member emergency contacts: {gap}" for gap in check["contact_gaps"]
         ]
+        blockers += [f"retire member profile: {gap}" for gap in check["profile_gaps"]]
         blockers += [f"keep member: {gap}" for gap in check["keep_gaps"]]
         return blockers
 
@@ -496,13 +586,24 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             # Serialize against concurrent reviews/withdrawals and against a
-            # second reconcile run: lock the application first, then the
-            # members by pk — the same order the review view locks in.
+            # second reconcile run: lock the application first, then the two
+            # member rows in ASCENDING pk order. That is the order
+            # MembershipStatus.save()'s rename sync locks member rows in
+            # (ascending pk), so the two paths cannot deadlock each other,
+            # and the application-first ordering still matches the review
+            # view (#1061 review).
             application = MembershipApplication.objects.select_for_update().get(
                 pk=application.pk
             )
-            keep = Member.objects.select_for_update().get(pk=keep.pk)
-            retire = Member.objects.select_for_update().get(pk=retire.pk)
+            keep_pk, retire_pk = keep.pk, retire.pk
+            locked_members = {
+                locked.pk: locked
+                for locked in Member.objects.select_for_update()
+                .filter(pk__in=[keep_pk, retire_pk])
+                .order_by("pk")
+            }
+            keep = locked_members[keep_pk]
+            retire = locked_members[retire_pk]
 
             # Re-run every validation under the locks: state that changed
             # since the preflight (a new login, a new related object, a
@@ -547,8 +648,30 @@ class Command(BaseCommand):
                 application.save(update_fields=["member_account"])
 
             # Relink the application using the same approval logic as the
-            # review page (contact refresh, status, reactivation).
-            application._approve_into_existing_member(keep, reviewed_by=None)
+            # review page (contact refresh, status, reactivation). Capture
+            # the returned instance: the relink re-fetches the member under
+            # lock and applies the adopted email etc. to THAT instance, and
+            # the setup email below must see the fresh values.
+            keep = application._approve_into_existing_member(keep, reviewed_by=None)
+
+            # The survivor never received the original approval's setup
+            # link — it went to the duplicate that is about to be
+            # deactivated. When the relink adopted the account fresh (not a
+            # retry of an already-linked application) and the email was
+            # applied cleanly, send the survivor a setup email so they can
+            # set a password (#1061 review).
+            if (
+                getattr(application, "_member_link_was_new", False)
+                and not getattr(application, "_member_email_conflict", False)
+                and not getattr(application, "_member_email_protected_hold", False)
+            ):
+                from members.views_applications import _send_account_setup_email_safely
+
+                transaction.on_commit(
+                    lambda: _send_account_setup_email_safely(
+                        keep, application.application_id
+                    )
+                )
 
             # Retire the duplicate account.
             retire.is_active = False
