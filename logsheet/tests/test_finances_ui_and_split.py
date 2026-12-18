@@ -99,7 +99,7 @@ def test_summary_by_flight_table_layout(client, active_member, logsheet_with_fli
 def test_summary_by_flight_footer_includes_instruction_when_present(
     client, active_member, logsheet_with_flights
 ):
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None
 
     flight.tow_cost_actual = Decimal("40.00")
@@ -286,7 +286,7 @@ def test_finalized_legacy_null_instruction_snapshot_stays_zero(
         },
     )
 
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None
     flight.instructor = member_instructor
     flight.tow_cost_actual = Decimal("30.00")
@@ -338,7 +338,7 @@ def test_finalized_legacy_null_instruction_snapshot_stays_zero(
 def test_finances_uses_computed_duration_when_duration_is_null(
     client, active_member, logsheet_with_flights, another_member
 ):
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None, "Test setup failed: no Flight created."
 
     # Render the finalized View Split modal path where data-duration is used.
@@ -370,7 +370,7 @@ def test_finances_uses_computed_duration_when_duration_is_null(
 def test_finances_preserves_zero_computed_duration(
     client, active_member, logsheet_with_flights
 ):
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None, "Test setup failed: no Flight created."
 
     # A true zero-duration flight should render as 0:00:00, not the fallback em-dash.
@@ -395,7 +395,7 @@ def test_finances_preserves_zero_computed_duration(
 def test_update_flight_split_ajax(
     client, active_member, logsheet_with_flights, another_member
 ):
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None, "Test setup failed: no Flight created."
     assert another_member is not None, "Test setup failed: another_member missing."
     url = reverse("logsheet:update_flight_split", args=[flight.pk])
@@ -415,7 +415,7 @@ def test_update_flight_split_ajax(
 
 @pytest.mark.django_db
 def test_update_flight_split_ajax_invalid(client, active_member, logsheet_with_flights):
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None, "Test setup failed: no Flight created."
     url = reverse("logsheet:update_flight_split", args=[flight.pk])
     client.force_login(active_member)
@@ -430,7 +430,7 @@ def test_update_flight_split_ajax_invalid(client, active_member, logsheet_with_f
 @pytest.mark.django_db
 def test_clear_flight_split_ajax(client, active_member, logsheet_with_flights):
     """Clearing the split via AJAX should succeed and remove split_with and split_type."""
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     assert flight is not None, "Test setup failed: no Flight created."
     url = reverse("logsheet:update_flight_split", args=[flight.pk])
     client.force_login(active_member)
@@ -455,7 +455,7 @@ def test_finalized_split_request_corrects_only_after_partner_accepts(
     )
     config.billing_app_enabled = True
     config.save(update_fields=["billing_app_enabled"])
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     flight.tow_cost_actual = Decimal("20.00")
     flight.rental_cost_actual = Decimal("10.00")
     flight.save(update_fields=["tow_cost_actual", "rental_cost_actual"])
@@ -524,7 +524,7 @@ def test_finalized_split_request_rejects_self_as_partner(
     )
     config.billing_app_enabled = True
     config.save(update_fields=["billing_app_enabled"])
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     flight.tow_cost_actual = Decimal("20.00")
     flight.save(update_fields=["tow_cost_actual"])
     logsheet_with_flights.finalized = True
@@ -558,7 +558,7 @@ def test_closing_period_requires_pending_split_requests_to_be_resolved(
 ):
     active_member.treasurer = True
     active_member.save(update_fields=["treasurer"])
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     split_request = FlightSplitRequest.objects.create(
         flight=flight,
         requester=active_member,
@@ -591,7 +591,7 @@ def test_treasurer_can_accept_open_split_request_with_reason(
     )
     config.billing_app_enabled = True
     config.save(update_fields=["billing_app_enabled"])
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     flight.tow_cost_actual = Decimal("20.00")
     flight.rental_cost_actual = Decimal("10.00")
     flight.save(update_fields=["tow_cost_actual", "rental_cost_actual"])
@@ -649,7 +649,7 @@ def test_split_request_model_rejects_self_as_partner(
 ):
     with pytest.raises(ValidationError, match="cannot request a split with themselves"):
         FlightSplitRequest.objects.create(
-            flight=Flight.objects.filter(logsheet=logsheet_with_flights).first(),
+            flight=Flight.objects.filter(logsheet=logsheet_with_flights).get(),
             requester=active_member,
             requested_member=active_member,
             split_type="even",
@@ -663,7 +663,7 @@ def test_split_request_can_be_cancelled_or_expires(
     client, active_member, another_member, logsheet_with_flights
 ):
     request = FlightSplitRequest.objects.create(
-        flight=Flight.objects.filter(logsheet=logsheet_with_flights).first(),
+        flight=Flight.objects.filter(logsheet=logsheet_with_flights).get(),
         requester=active_member,
         requested_member=another_member,
         split_type="even",
@@ -717,7 +717,7 @@ def test_misc_charges_integration(client, active_member, logsheet_with_flights):
     )
 
     # Get a member who has flights (to verify charge is added to their total)
-    flight = Flight.objects.filter(logsheet=logsheet_with_flights).first()
+    flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     member = flight.pilot if (flight and flight.pilot) else active_member
 
     # Create a member charge linked to the logsheet
@@ -784,7 +784,7 @@ def test_misc_charges_column_not_shown_when_empty(
 
 @pytest.mark.django_db
 def test_finances_excludes_commercial_ride_from_member_charges(
-    client, active_member, another_member, logsheet_with_flights
+    client, active_member, another_member, logsheet_with_flights, glider
 ):
     from logsheet.models import CommercialRide, CommercialTicket
     from members.models import Member
@@ -800,7 +800,7 @@ def test_finances_excludes_commercial_ride_from_member_charges(
     commercial_flight = Flight.objects.create(
         logsheet=logsheet_with_flights,
         pilot=commercial_only_member,
-        glider=Flight.objects.filter(logsheet=logsheet_with_flights).first().glider,
+        glider=glider,
         flight_type="intro",
         commercial_ride=True,
         launch_time=time(10, 0),
@@ -1079,6 +1079,7 @@ def test_guest_payment_note_truncated_to_model_max_length(
 ):
     payment = LogsheetGuestPayment.objects.get(pk=guest_payment_row.pk)
     max_length = LogsheetGuestPayment._meta.get_field("note").max_length
+    assert max_length is not None
     long_note = "x" * (max_length + 25)
 
     url = reverse("logsheet:manage_logsheet_finances", args=[logsheet_with_flights.pk])

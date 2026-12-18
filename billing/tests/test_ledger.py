@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -74,7 +75,7 @@ def test_even_split_preserves_odd_cents(member, actor):
 
 
 def test_source_posting_is_idempotent(member, actor):
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         member=member,
         actor=actor,
         amount="25",
@@ -89,7 +90,7 @@ def test_source_posting_is_idempotent(member, actor):
 
 
 def test_blank_source_key_is_not_persisted_as_an_idempotency_key(member, actor):
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         member=member,
         actor=actor,
         amount="25",

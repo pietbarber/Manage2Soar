@@ -499,6 +499,8 @@ def post_member_entry(
         # Setup already counted it in the opening entry's Member Receivables.
         return None
     start = books_start_date()
+    if start is None:  # Defensive: member_books_live() above guarantees a start date.
+        raise ValidationError(BOOKS_NOT_STARTED)
     date = max(entry.effective_date, start)
     note = entry.internal_note
     if date != entry.effective_date:
@@ -834,6 +836,8 @@ def go_live(*, actor, start_date, rows):
     require_manual_transaction_access(actor)
     # The books lock (see lock_books()), held until the opening entry is saved.
     config = SiteConfiguration.objects.select_for_update().first()
+    if config is None:  # Defensive: _require_club_accounting() passed above.
+        raise ClubAccountingDisabledError("Club accounting is disabled for this site.")
     if go_live_locked():
         raise ValidationError(
             "The books already have entries posted after setup. Correct opening "
