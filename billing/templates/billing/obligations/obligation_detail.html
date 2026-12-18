@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% load billing_extras %}
+
+{% block title %}{{ obligation.name }}{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+  <a href="{% url 'billing:obligation_list' %}" class="btn btn-link ps-0 text-decoration-none">&larr; Club Obligations</a>
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+    <div>
+      <h1 class="h3 mb-1">{{ obligation.name }}</h1>
+      {% if obligation.agency %}<div class="text-muted">{{ obligation.agency }}</div>{% endif %}
+    </div>
+    {% if can_manage %}
+    <a class="btn btn-sm btn-outline-secondary" href="{% url 'billing:obligation_edit' obligation.pk %}"><i class="bi bi-pencil me-1"></i>Edit</a>
+    {% endif %}
+  </div>
+  {% include "billing/books/_messages.html" %}
+
+  <div class="row g-4">
+    <div class="col-lg-7">
+      <div class="card border-0 shadow-sm mb-4">
+        <div class="card-body">
+          <dl class="row mb-0">
+            <dt class="col-sm-4">Next due</dt>
+            <dd class="col-sm-8">{% if obligation.is_active %}{{ obligation.next_due_date|date:"F j, Y" }} {% endif %}{% include "billing/obligations/_status_badge.html" %}</dd>
+            <dt class="col-sm-4">Repeats</dt>
+            <dd class="col-sm-8">{{ obligation.interval }}</dd>
+            <dt class="col-sm-4">Responsible</dt>
+            <dd class="col-sm-8">{% if obligation.responsible %}{{ obligation.responsible.full_display_name|default:obligation.responsible.username }}{% else %}Treasurers{% endif %}</dd>
+            <dt class="col-sm-4">Reminders</dt>
+            <dd class="col-sm-8">{% if obligation.reminder_day_list %}{{ obligation.reminder_days }} days before, then weekly while overdue{% else %}On the due date, then weekly while overdue{% endif %}</dd>
+            {% if obligation.expected_cost is not None %}
+            <dt class="col-sm-4">Expected cost</dt>
+            <dd class="col-sm-8">{{ obligation.expected_cost|money }}</dd>
+            {% endif %}
+            {% if obligation.link %}
+            <dt class="col-sm-4">Website</dt>
+            <dd class="col-sm-8 text-break"><a href="{{ obligation.link }}" target="_blank" rel="noopener noreferrer">{{ obligation.link }}</a></dd>
+            {% endif %}
+          </dl>
+          {% if obligation.instructions %}
+          <hr>
+          <h2 class="h6">How to complete it</h2>
+          <div class="mb-0">{{ obligation.instructions|linebreaks }}</div>
+          {% endif %}
+        </div>
+      </div>
+
+      <h2 class="h5">History</h2>
+      <div class="card border-0 shadow-sm">
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th scope="col" class="text-start">Was due</th>
+                <th scope="col" class="text-start">Completed</th>
+                <th scope="col" class="text-start">By</th>
+                <th scope="col" class="text-end">Paid</th>
+                <th scope="col" class="text-start">Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for completion in completions %}
+              <tr>
+                <td class="text-start text-nowrap">{{ completion.due_date|date:"M j, Y" }}</td>
+                <td class="text-start text-nowrap">{{ completion.completed_on|date:"M j, Y" }}</td>
+                <td class="text-start">{% if completion.completed_by %}{{ completion.completed_by.full_display_name|default:completion.completed_by.username }}{% endif %}</td>
+                <td class="text-end text-nowrap">{% if completion.amount_paid is not None %}{{ completion.amount_paid|money }}{% endif %}</td>
+                <td class="text-start small">
+                  {% if completion.confirmation %}<div>Confirmation: {{ completion.confirmation }}</div>{% endif %}
+                  {% if completion.document_link %}<div><a href="{{ completion.document_link }}" target="_blank" rel="noopener noreferrer">Filed document</a></div>{% endif %}
+                  {% if completion.notes %}<div class="text-muted">{{ completion.notes|linebreaksbr }}</div>{% endif %}
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="5" class="text-start text-muted">Not completed yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-5">
+      {% if obligation.is_active %}
+      <form method="post" action="{% url 'billing:obligation_complete' obligation.pk %}" class="card border-0 shadow-sm">
+        <div class="card-body">
+          <h2 class="h5">Mark as done</h2>
+          <p class="small text-muted">
+            Records this cycle{% if obligation.interval_months %} and moves the due date to the next one{% else %}. This is a one-time obligation, so it then becomes inactive{% endif %}.
+            This doesn't post anything to the books: record any fee the club paid as an expense too.
+          </p>
+          {% csrf_token %}
+          {% include "billing/books/_form_errors.html" %}
+          {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+          {% for field in form.visible_fields %}{% include "billing/books/_field.html" %}{% endfor %}
+          <button class="btn btn-success" type="submit"><i class="bi bi-check2-circle me-1"></i>Mark as done</button>
+        </div>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -157,6 +157,7 @@ Completed (club-local helper based):
 - [x] `duty_roster/management/commands/send_duty_preop_emails.py`
 - [x] `duty_roster/management/commands/send_maintenance_digest.py`
 - [x] `duty_roster/management/commands/report_duty_delinquents.py`
+- [x] `billing/management/commands/send_obligation_reminders.py`
 
 Remaining (still using UTC/server date anchors):
 - [ ] `instructors/management/commands/notify_late_sprs.py`

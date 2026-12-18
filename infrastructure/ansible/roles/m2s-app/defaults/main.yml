@@ -39,6 +39,10 @@ m2s_scheduled_jobs:
     command: notify_aging_logsheets
     calendar: "*-*-* 08:00:00 UTC"
     timeout: 900
+  - name: send-obligation-reminders
+    command: send_obligation_reminders
+    calendar: "*-*-* 08:00:00 UTC"
+    timeout: 900
   - name: process-finalization-email-outbox
     command: process_finalization_email_outbox
     arguments: "--limit=200"

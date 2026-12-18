@@ -31,6 +31,13 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 - **Timeout**: 15 minutes
 - **Testing**: Found 1 aging logsheet in production data
 
+#### `send_obligation_reminders` (8:00 AM UTC)
+- **Purpose**: Remind officers about Club Obligations (recurring filings and payments) as each reminder date arrives, and weekly while one is overdue
+- **Recipients**: The obligation's responsible member, or the treasurers when none is set (email plus an in-app notification)
+- **Frequency**: Daily
+- **Timeout**: 15 minutes
+- **Note**: Does nothing while the billing app is disabled; see `billing/docs/obligations.md`
+
 #### `send_duty_preop_emails` (6:00 AM UTC)
 - **Purpose**: Send pre-operation emails to duty officers for next day
 - **Recipients**: Tomorrow's duty officers

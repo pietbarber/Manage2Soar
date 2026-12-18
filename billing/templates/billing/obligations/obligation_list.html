@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% load billing_extras %}
+
+{% block title %}Club Obligations{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-3">
+    <div>
+      <p class="text-uppercase text-muted small mb-1">Club Finances</p>
+      <h1 class="h3 mb-0">Club Obligations</h1>
+    </div>
+    {% if can_manage %}
+    <a class="btn btn-sm btn-primary" href="{% url 'billing:obligation_create' %}"><i class="bi bi-plus-lg me-1"></i>Add obligation</a>
+    {% endif %}
+  </div>
+  {% include "billing/books/_messages.html" %}
+
+  <p class="text-muted">
+    Recurring filings, renewals and payments the club must not miss.
+    {% if not can_manage %}You see the obligations assigned to you.{% endif %}
+  </p>
+
+  {% if active %}
+  <div class="d-flex flex-wrap gap-2 mb-3" aria-label="Summary">
+    <span class="badge text-bg-danger">{{ counts.overdue }} overdue</span>
+    <span class="badge text-bg-warning">{{ counts.due_soon }} due soon</span>
+    <span class="badge text-bg-success">{{ counts.on_track }} on track</span>
+  </div>
+
+  <div class="card border-0 shadow-sm mb-4">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col" class="text-start">Obligation</th>
+            <th scope="col" class="text-start">Due</th>
+            <th scope="col" class="text-start">Status</th>
+            <th scope="col" class="text-start">Repeats</th>
+            <th scope="col" class="text-start">Responsible</th>
+            <th scope="col" class="text-end">Expected cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for obligation in active %}
+          <tr>
+            <td class="text-start">
+              <a href="{% url 'billing:obligation_detail' obligation.pk %}">{{ obligation.name }}</a>
+              {% if obligation.agency %}<div class="small text-muted">{{ obligation.agency }}</div>{% endif %}
+            </td>
+            <td class="text-start text-nowrap">{{ obligation.next_due_date|date:"M j, Y" }}</td>
+            <td class="text-start text-nowrap">
+              {% include "billing/obligations/_status_badge.html" %}
+            </td>
+            <td class="text-start">{{ obligation.interval }}</td>
+            <td class="text-start">{% if obligation.responsible %}{{ obligation.responsible.full_display_name|default:obligation.responsible.username }}{% else %}Treasurers{% endif %}</td>
+            <td class="text-end text-nowrap">{% if obligation.expected_cost is not None %}{{ obligation.expected_cost|money }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <div class="card border-0 shadow-sm mb-4">
+    <div class="card-body text-muted">
+      No active obligations yet.
+      {% if can_manage %}Add the club's recurring filings, such as the yearly IRS Form 990, state registrations, insurance renewals and aircraft property tax, to get reminders before each is due.{% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if inactive %}
+  <details>
+    <summary class="text-muted mb-2">Inactive and completed one-time obligations ({{ inactive|length }})</summary>
+    <ul class="list-group">
+      {% for obligation in inactive %}
+      <li class="list-group-item"><a href="{% url 'billing:obligation_detail' obligation.pk %}">{{ obligation.name }}</a>{% if obligation.agency %} <span class="text-muted small">· {{ obligation.agency }}</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</div>
+{% endblock %}

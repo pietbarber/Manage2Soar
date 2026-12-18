@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Club Obligation Reminder</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f4f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+        <td align="center" style="padding:20px 0;">
+            <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 2px 4px rgba(0,0,0,.1)">
+                <tr>
+                    <td style="padding:28px 36px;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);text-align:center;">
+                        {% if club_logo_url %}
+                        <img src="{{ club_logo_url }}" alt="{{ club_name }}" style="max-height:60px;max-width:200px;height:auto;margin-bottom:12px;">
+                        {% endif %}
+                        <h1 style="margin:0;color:#fff;font-size:24px;">Club Obligation Reminder</h1>
+                        <p style="margin:8px 0 0 0;color:#e6e6e6;font-size:16px;">
+                            {{ obligation.name }} · due {{ obligation.next_due_date|date:"F j, Y" }}
+                        </p>
+                    </td>
+                </tr>
+
+                {% if days_until < 0 %}
+                <tr>
+                    <td style="padding:14px 36px;background:#dc3545;color:#fff;font-weight:bold;text-align:center;">
+                        Overdue by {{ days_overdue }} day{{ days_overdue|pluralize }}
+                    </td>
+                </tr>
+                {% elif days_until == 0 %}
+                <tr>
+                    <td style="padding:14px 36px;background:#fd7e14;color:#fff;font-weight:bold;text-align:center;">
+                        Due today
+                    </td>
+                </tr>
+                {% endif %}
+
+                <tr>
+                    <td style="padding:32px 36px;">
+                        <p style="margin:0 0 16px 0;color:#2d3748;font-size:16px;line-height:1.6;">
+                            Hi{% if recipient.first_name %} {{ recipient.first_name }}{% endif %},
+                        </p>
+
+                        <p style="margin:0 0 16px 0;color:#2d3748;font-size:16px;line-height:1.6;">
+                            {% if days_until < 0 %}
+                            <strong>{{ obligation.name }}</strong> was due on <strong>{{ obligation.next_due_date|date:"l, F j, Y" }}</strong> and hasn't been marked as done.
+                            {% elif days_until == 0 %}
+                            <strong>{{ obligation.name }}</strong> is due today.
+                            {% else %}
+                            <strong>{{ obligation.name }}</strong> is due on <strong>{{ obligation.next_due_date|date:"l, F j, Y" }}</strong>, in {{ days_until }} day{{ days_until|pluralize }}.
+                            {% endif %}
+                        </p>
+
+                        <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px 0;color:#4a5568;font-size:15px;line-height:1.6;">
+                            {% if obligation.agency %}<tr><td style="padding-right:12px;"><strong>Filed with</strong></td><td>{{ obligation.agency }}</td></tr>{% endif %}
+                            <tr><td style="padding-right:12px;"><strong>Repeats</strong></td><td>{{ interval }}</td></tr>
+                            {% if obligation.expected_cost is not None %}<tr><td style="padding-right:12px;"><strong>Expected cost</strong></td><td>${{ obligation.expected_cost }}</td></tr>{% endif %}
+                            {% if obligation.link %}<tr><td style="padding-right:12px;"><strong>Website</strong></td><td><a href="{{ obligation.link }}">{{ obligation.link }}</a></td></tr>{% endif %}
+                        </table>
+
+                        {% if obligation.instructions %}
+                        <div style="background:#f7fafc;border-left:4px solid #667eea;padding:14px 16px;margin:0 0 18px 0;color:#4a5568;">
+                            <p style="margin:0 0 6px 0;font-weight:bold;">How to complete it</p>
+                            {{ obligation.instructions|linebreaks }}
+                        </div>
+                        {% endif %}
+
+                        <div style="text-align:center;margin:26px 0;">
+                            <a href="{{ obligation_url }}" style="display:inline-block;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);color:#fff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;">
+                                View / Mark as Done
+                            </a>
+                        </div>
+
+                        <p style="margin:0;color:#718096;font-size:13px;line-height:1.6;">
+                            You're receiving this because you're responsible for this obligation or are a club treasurer.
+                            Reminders stop once it is marked as done.
+                        </p>
+                    </td>
+                </tr>
+
+                <tr>
+                    <td style="background:#f4f4f4;padding:18px;text-align:center;color:#666;font-size:12px;">
+                        This is an automated message from {{ club_name }}.
+                    </td>
+                </tr>
+            </table>
+        </td>
+    </tr>
+</table>
+</body>
+</html>

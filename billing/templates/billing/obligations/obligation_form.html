@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}{% if obligation %}Edit {{ obligation.name }}{% else %}Add obligation{% endif %}{% endblock %}
+
+{% block content %}
+<div class="container py-4" style="max-width: 640px">
+  {% if obligation %}
+  <a href="{% url 'billing:obligation_detail' obligation.pk %}" class="btn btn-link ps-0 text-decoration-none">&larr; {{ obligation.name }}</a>
+  {% else %}
+  <a href="{% url 'billing:obligation_list' %}" class="btn btn-link ps-0 text-decoration-none">&larr; Club Obligations</a>
+  {% endif %}
+  <h1 class="h3 mb-3">{% if obligation %}Edit {{ obligation.name }}{% else %}Add obligation{% endif %}</h1>
+  <form method="post" class="card border-0 shadow-sm">
+    <div class="card-body">
+      {% csrf_token %}
+      {% include "billing/books/_form_errors.html" %}
+      {% for field in form %}{% include "billing/books/_field.html" %}{% endfor %}
+      <button class="btn btn-primary" type="submit">Save obligation</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

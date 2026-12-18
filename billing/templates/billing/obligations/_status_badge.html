@@ -1,0 +1,13 @@
+{% comment %}
+An obligation's status badge with how far off the due date is.
+Usage: {% include "billing/obligations/_status_badge.html" %} with "obligation" in context.
+{% endcomment %}
+{% if obligation.status == "overdue" %}
+<span class="badge text-bg-danger">Overdue</span> <span class="small text-danger">{{ obligation.days_late }} day{{ obligation.days_late|pluralize }} late</span>
+{% elif obligation.status == "due_soon" %}
+<span class="badge text-bg-warning">Due soon</span> <span class="small text-muted">{% if obligation.days_until == 0 %}today{% else %}in {{ obligation.days_until }} day{{ obligation.days_until|pluralize }}{% endif %}</span>
+{% elif obligation.status == "on_track" %}
+<span class="badge text-bg-success">On track</span> <span class="small text-muted">in {{ obligation.days_until }} days</span>
+{% else %}
+<span class="badge text-bg-secondary">Inactive</span>
+{% endif %}
