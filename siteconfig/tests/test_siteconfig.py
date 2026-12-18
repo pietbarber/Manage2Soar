@@ -867,6 +867,174 @@ def test_membership_status_deletion_success():
 
 
 @pytest.mark.django_db
+def test_membership_status_delete_blanks_new_member_status_setting():
+    """Deleting the status named by new_member_status must not leave a
+    dangling reference — approvals after the delete would fail validation
+    against the stale name (#1061 review)."""
+    status = MembershipStatus.objects.create(name="Doomed Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Doomed Status",
+    )
+
+    status.delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
+def test_membership_status_blocked_delete_keeps_new_member_status_setting():
+    """When the member-count guard blocks the delete, the setting must be
+    left untouched (#1061 review)."""
+    from members.models import Member
+
+    status = MembershipStatus.objects.create(name="Busy Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Busy Status",
+    )
+    Member.objects.create(username="busy_member", membership_status="Busy Status")
+
+    with pytest.raises(ValidationError):
+        status.delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Busy Status"
+
+
+@pytest.mark.django_db
+def test_membership_status_queryset_delete_blanks_new_member_status_setting():
+    """Queryset deletes bypass per-instance hooks; the post_delete signal
+    must still clear the dangling reference (#1061 review)."""
+    status = MembershipStatus.objects.create(name="Bulk Doomed Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Bulk Doomed Status",
+    )
+
+    MembershipStatus.objects.filter(pk=status.pk).delete()
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
+def test_backfill_sets_default_when_new_member_status_blank():
+    """The 0062 data migration backfills a blank new_member_status setting
+    with the safe default (#1061 review)."""
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Probationary Member"
+
+
+@pytest.mark.django_db
+def test_backfill_leaves_preconfigured_new_member_status_untouched():
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Full Member",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Full Member"
+
+
+@pytest.mark.django_db
+def test_backfill_skips_when_default_status_unavailable():
+    """Clubs that deleted the default status keep a blank setting: the
+    backfill must not point approvals at a status that no longer exists
+    (#1061 review)."""
+    from django.apps import apps as global_apps
+
+    migration = importlib.import_module(
+        "siteconfig.migrations.0062_siteconfiguration_new_member_status"
+    )
+    MembershipStatus.objects.filter(name="Probationary Member").delete()
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="",
+    )
+
+    migration.backfill_new_member_status(global_apps, MagicMock())
+
+    config.refresh_from_db()
+    assert config.new_member_status == ""
+
+
+@pytest.mark.django_db
+def test_saving_other_fields_tolerates_new_member_status_deactivated_afterwards():
+    """A status deactivated after the configuration was saved must not
+    wedge unrelated saves of the configuration: validation only applies
+    when the new-member status itself changes (#1061 review round 2)."""
+    MembershipStatus.objects.create(name="Later Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Later Status",
+    )
+    MembershipStatus.objects.filter(name="Later Status").update(is_active=False)
+
+    config.refresh_from_db()
+    config.club_name = "Test Club II"
+    config.save()
+
+    config.refresh_from_db()
+    assert config.new_member_status == "Later Status"
+    assert config.club_name == "Test Club II"
+
+
+@pytest.mark.django_db
+def test_changing_new_member_status_to_unknown_name_is_rejected():
+    """Changing the setting to a status the club has not defined is
+    rejected on save even though unrelated saves tolerate staleness
+    (#1061 review round 2)."""
+    MembershipStatus.objects.create(name="Real Status", is_active=True)
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.org",
+        club_abbreviation="TC",
+        new_member_status="Real Status",
+    )
+
+    config.new_member_status = "Nonexistent Status"
+    with pytest.raises(ValidationError) as exc_info:
+        config.save()
+
+    assert "new_member_status" in exc_info.value.error_dict
+
+
+@pytest.mark.django_db
 def test_surge_threshold_defaults():
     """Test that surge thresholds have correct default values (Issue #403)."""
     config = SiteConfiguration.objects.create(

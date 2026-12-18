@@ -1107,6 +1107,18 @@ class SiteConfiguration(models.Model):
             "is filled in, all three are still required."
         ),
     )
+    new_member_status = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text=(
+            "Membership status assigned when a membership application is approved "
+            "and a new member account is created (#1061). Must be an active "
+            "membership status defined for this club. Application approvals fail "
+            "closed when this is blank — they never guess a status from display "
+            "order — so set it before your club starts approving applications."
+        ),
+    )
 
     # Mail Server Configuration
     manual_whitelist = models.TextField(
@@ -1311,6 +1323,44 @@ class SiteConfiguration(models.Model):
             errors["club_accounting_enabled"] = (
                 "Club accounting requires the billing app to be enabled."
             )
+
+        # The new-member status must be an ACTIVE status defined for this
+        # club: statuses are per-site, so a name that does not exist here (or
+        # one that is inactive) would produce unknown or deactivated approvals
+        # (#1061 review). Validate only when the value CHANGES: a configured
+        # status can be deactivated after the fact, and save() runs
+        # full_clean() on every write, so validating unchanged values would
+        # make every unrelated SiteConfiguration save fail until someone
+        # edits this setting (#1061 review). The approval-time check in
+        # members.models_applications.validate_new_member_status() still fails
+        # closed if the configured status went inactive before an approval.
+        new_member_status = (self.new_member_status or "").strip()
+        if new_member_status:
+            unchanged = False
+            if self.pk is not None:
+                stored_status = (
+                    SiteConfiguration.objects.filter(pk=self.pk)
+                    .values_list("new_member_status", flat=True)
+                    .first()
+                )
+                unchanged = (stored_status or "").strip() == new_member_status
+            if not unchanged:
+                status_names = dict(
+                    MembershipStatus.objects.values_list("name", "is_active")
+                )
+                if status_names:
+                    if new_member_status not in status_names:
+                        errors["new_member_status"] = (
+                            f"New-member status {new_member_status!r} is not a "
+                            "membership status defined for this club. Choose "
+                            "an active status defined for this club."
+                        )
+                    elif not status_names[new_member_status]:
+                        errors["new_member_status"] = (
+                            f"New-member status {new_member_status!r} is not "
+                            "an active membership status for this club. "
+                            "Activate it or choose a different active status."
+                        )
 
         if errors:
             raise ValidationError(errors)
@@ -1589,6 +1639,15 @@ class MembershipStatus(models.Model):
             Member.objects.using(using).filter(membership_status=previous_name).update(
                 membership_status=self.name
             )
+            # SiteConfiguration.new_member_status stores this status's display
+            # name, so a rename must move the setting too — otherwise every
+            # approval after the rename would fail validation against the
+            # stale name (#1061 review). Uses .update() to bypass
+            # SiteConfiguration.save()/full_clean(); the new name is a valid
+            # status by definition, so no re-validation is needed.
+            SiteConfiguration.objects.using(using).filter(
+                new_member_status=previous_name
+            ).update(new_member_status=self.name)
         from members.utils.membership import clear_active_membership_statuses_cache
 
         # Invalidate immediately so later writes in the same transaction see
@@ -1620,11 +1679,14 @@ class MembershipStatus(models.Model):
             # During migrations, Member model might not be available
             pass
 
+        # SiteConfiguration.new_member_status stores this status's display
+        # name, so deleting the status would otherwise leave the setting
+        # pointing at a name that no longer exists — every later approval
+        # would then fail validation against the dangling name. The cleanup
+        # (and cache invalidation) lives in siteconfig/signals.py as a
+        # post_delete receiver so queryset-level deletes — which bypass this
+        # override entirely — are covered too (#1061 review).
         result = super().delete(*args, **kwargs)
-        from members.utils.membership import clear_active_membership_statuses_cache
-
-        clear_active_membership_statuses_cache()
-        transaction.on_commit(clear_active_membership_statuses_cache)
         return result
 
     @classmethod
@@ -1638,6 +1700,16 @@ class MembershipStatus(models.Model):
         return [
             (status.name, status.name)
             for status in cls.objects.all().order_by("sort_order", "name")
+        ]
+
+    @classmethod
+    def get_active_status_choices(cls):
+        """Get ACTIVE membership statuses as Django field choices (sorted)."""
+        return [
+            (status.name, status.name)
+            for status in cls.objects.filter(is_active=True).order_by(
+                "sort_order", "name"
+            )
         ]
 
 

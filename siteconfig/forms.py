@@ -183,11 +183,12 @@ class VisitingPilotSignupForm(forms.Form):
             last_name = cleaned_data.get("last_name")
             ssa_number = cleaned_data.get("ssa_member_number")
 
-            # First check if SSA number is already in use (most definitive check)
+            # First check if SSA number is already in use (most definitive
+            # check). Compare with the same normalization as the unique
+            # index, so a stored " 1061 " is still caught here instead of
+            # surfacing later as an unhandled IntegrityError (#1061 review).
             if ssa_number:
-                existing_with_ssa = Member.objects.filter(
-                    SSA_member_number=ssa_number
-                ).first()
+                existing_with_ssa = Member.find_by_normalized_ssa(ssa_number)
                 if existing_with_ssa:
                     errors.append(
                         f"You appear to already be registered as {existing_with_ssa.first_name} {existing_with_ssa.last_name} "
@@ -406,10 +407,14 @@ class VisitingPilotReturningUpdateForm(forms.Form):
                 raise ValidationError(
                     "SSA member number cannot be '0'. Please enter your actual SSA member number."
                 )
-            existing = Member.objects.filter(SSA_member_number=ssa_number)
-            if self.member:
-                existing = existing.exclude(pk=self.member.pk)
-            if existing.exists():
+            # Compare with the same normalization as the unique index
+            # (member_unique_nonblank_ssa_member_number_ci) so a stored
+            # " 1061 " is reported here instead of failing the member save
+            # with an unhandled IntegrityError (#1061 review).
+            existing = Member.find_by_normalized_ssa(
+                ssa_number, exclude_pk=self.member.pk if self.member else None
+            )
+            if existing:
                 raise ValidationError(
                     "That SSA member number is already registered to a different member."
                 )

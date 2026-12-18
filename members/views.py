@@ -1301,7 +1301,32 @@ def visiting_pilot_returning_confirm(request, token):
                 member.is_active = config.visiting_pilot_auto_approve
                 status_upgraded = True
 
-            member.save()
+            try:
+                member.save()
+            except IntegrityError as exc:
+                # The form's SSA duplicate check now uses the same
+                # normalization as the unique index, but a concurrent
+                # registration or a legacy row variant could still slip
+                # past it. Report it on the field instead of 500ing
+                # (#1061 review).
+                if "ssa_member_number" not in str(exc).lower():
+                    raise
+                form.add_error(
+                    "ssa_member_number",
+                    "That SSA member number is already registered to a "
+                    "different member. If this is you, contact the duty "
+                    "officer for assistance.",
+                )
+                return render(
+                    request,
+                    "members/visiting_pilot_returning_confirm.html",
+                    {
+                        "form": form,
+                        "config": config,
+                        "member": member,
+                        "token": token,
+                    },
+                )
 
             glider_created = False
             glider = None
@@ -1465,7 +1490,24 @@ def visiting_pilot_signup(request, token):
                             # No password set - account cannot be logged in via password until reset
                         )
                         break
-                    except IntegrityError:
+                    except IntegrityError as exc:
+                        # The SSA duplicate check uses the same normalization
+                        # as the unique index, but a concurrent registration
+                        # could still slip past it. Report it on the field
+                        # instead of 500ing (#1061 review).
+                        if "ssa_member_number" in str(exc).lower():
+                            form.add_error(
+                                "ssa_member_number",
+                                "That SSA member number is already registered "
+                                "to a different member. If this is you, go "
+                                'back and choose "I\'ve flown here before" '
+                                "instead of this form.",
+                            )
+                            return render(
+                                request,
+                                "members/visiting_pilot_signup.html",
+                                {"form": form, "config": config},
+                            )
                         # Only retry if this was a username race (the candidate
                         # was claimed between generate_username()'s exists() check
                         # and the INSERT). Any other constraint violation should

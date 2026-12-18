@@ -11,7 +11,7 @@ from members.admin import (
 from members.models import EmergencyContact, Member
 from members.models_applications import MembershipApplication
 from members.utils.membership import clear_active_membership_statuses_cache
-from siteconfig.models import MembershipStatus
+from siteconfig.models import MembershipStatus, SiteConfiguration
 
 
 @pytest.fixture
@@ -49,6 +49,15 @@ def test_emergency_contacts_are_structured_and_member_scoped():
 
 @pytest.mark.django_db
 def test_approved_application_creates_structured_emergency_contact():
+    # Approvals fail closed without an explicit new-member status
+    # configured (#1061 review): "Probationary Member" is seeded and
+    # active by the siteconfig data migrations.
+    SiteConfiguration.objects.create(
+        club_name="Test Club",
+        club_abbreviation="TC",
+        domain_name="testclub.com",
+        new_member_status="Probationary Member",
+    )
     application = MembershipApplication.objects.create(
         first_name="New",
         last_name="Member",

@@ -208,27 +208,41 @@ class SiteConfigurationAdminForm(forms.ModelForm):
                 ),
             )
 
-        visiting_pilot_status_field = self.fields.get("visiting_pilot_status")
-        if visiting_pilot_status_field:
-            from siteconfig.models import MembershipStatus
+        from siteconfig.models import MembershipStatus
 
-            status_choices = MembershipStatus.get_all_status_choices()
+        status_choices = MembershipStatus.get_all_status_choices()
+        for status_field_name in ("visiting_pilot_status", "new_member_status"):
+            status_field = self.fields.get(status_field_name)
+            if not status_field:
+                continue
             current_status = (
-                self.initial.get("visiting_pilot_status")
-                or getattr(self.instance, "visiting_pilot_status", None)
+                self.initial.get(status_field_name)
+                or getattr(self.instance, status_field_name, None)
                 or ""
             )
-            if current_status and current_status not in dict(status_choices):
-                status_choices = [(current_status, current_status)] + list(
-                    status_choices
-                )
+            if status_field_name == "new_member_status":
+                # Only ACTIVE statuses may serve as the approved new-member
+                # status: Member.save() deactivates accounts whose status is
+                # not active, so an inactive pick would silently create
+                # disabled members (#1061 review). Blank does NOT mean a
+                # club default: application approvals fail closed when the
+                # setting is blank and never guess a status from display
+                # order (see
+                # members.models_applications.resolve_new_member_status()).
+                field_choices = [
+                    ("", "— not set (application approvals fail closed) —")
+                ] + MembershipStatus.get_active_status_choices()
+            else:
+                field_choices = status_choices
+            if current_status and current_status not in dict(field_choices):
+                field_choices = [(current_status, current_status)] + list(field_choices)
 
-            self.fields["visiting_pilot_status"] = forms.ChoiceField(
-                choices=status_choices,
-                required=True,
+            self.fields[status_field_name] = forms.ChoiceField(
+                choices=field_choices,
+                required=status_field_name != "new_member_status",
                 initial=current_status,
-                label=visiting_pilot_status_field.label,
-                help_text=visiting_pilot_status_field.help_text,
+                label=status_field.label,
+                help_text=status_field.help_text,
             )
 
     def _post_clean(self):
@@ -570,6 +584,7 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                 "fields": (
                     "membership_application_enabled",
                     "membership_application_require_emergency_contact",
+                    "new_member_status",
                     "membership_application_terms",
                 ),
                 "description": (
