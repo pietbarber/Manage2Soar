@@ -1,0 +1,18 @@
+{% autoescape off %}Hi{% if recipient.first_name %} {{ recipient.first_name }}{% endif %},
+
+{% if days_until < 0 %}{{ obligation.name }} was due on {{ obligation.next_due_date|date:"l, F j, Y" }} and is now {{ days_overdue }} day{{ days_overdue|pluralize }} overdue.{% elif days_until == 0 %}{{ obligation.name }} is due today.{% else %}{{ obligation.name }} is due on {{ obligation.next_due_date|date:"l, F j, Y" }}, in {{ days_until }} day{{ days_until|pluralize }}.{% endif %}
+{% if obligation.agency %}
+Filed with: {{ obligation.agency }}{% endif %}
+Repeats: {{ interval }}{% if obligation.expected_cost is not None %}
+Expected cost: ${{ obligation.expected_cost }}{% endif %}{% if obligation.link %}
+Website: {{ obligation.link }}{% endif %}
+{% if obligation.instructions %}
+How to complete it:
+{{ obligation.instructions }}
+{% endif %}
+View it or mark it as done: {{ obligation_url }}
+
+Reminders stop once it is marked as done.
+
+This is an automated message from {{ club_name }}.
+{% endautoescape %}

@@ -605,3 +605,138 @@ class JournalLine(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Posted journal lines cannot be deleted.")
+
+
+def validate_reminder_days(value):
+    """Accept a comma-separated list of whole days, such as "60, 30, 7"."""
+    parse_reminder_days(value)
+
+
+def parse_reminder_days(value):
+    """Return the reminder lead days as a sorted list, largest first."""
+    days = set()
+    for part in (value or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit() or int(part) < 1 or int(part) > 730:
+            raise ValidationError(
+                "Enter whole numbers of days from 1 to 730, separated by commas."
+            )
+        days.add(int(part))
+    return sorted(days, reverse=True)
+
+
+class ClubObligation(models.Model):
+    """A recurring piece of club paperwork, such as a tax or state filing."""
+
+    name = models.CharField(max_length=200)
+    agency = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Who it is filed with or paid to, such as the IRS.",
+    )
+    instructions = models.TextField(
+        blank=True,
+        help_text="How to complete it: website, account to use, forms, tips.",
+    )
+    link = models.URLField(
+        blank=True, help_text="The website where it is filed or paid."
+    )
+    interval_months = models.PositiveSmallIntegerField(
+        blank=True,
+        null=True,
+        help_text="How often it repeats, in months. Leave blank for one-time items.",
+    )
+    next_due_date = models.DateField()
+    responsible = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="club_obligations",
+        help_text="Who gets the reminders. Leave blank to remind the treasurers.",
+    )
+    reminder_days = models.CharField(
+        max_length=100,
+        default="60, 30, 7",
+        blank=True,
+        validators=[validate_reminder_days],
+        help_text=(
+            "Days before the due date to send reminders, separated by commas. "
+            "Leave blank to remind only on the due date."
+        ),
+    )
+    expected_cost = models.DecimalField(
+        max_digits=12, decimal_places=2, blank=True, null=True
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Inactive obligations are kept for their history but not reminded.",
+    )
+    # Reminder state for the current due date. Both reset when it moves.
+    reminder_stage_sent = models.PositiveSmallIntegerField(blank=True, null=True)
+    last_reminded_on = models.DateField(blank=True, null=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("next_due_date", "name")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(interval_months__isnull=True)
+                | models.Q(interval_months__gte=1),
+                name="club_obligation_interval_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def reminder_day_list(self):
+        return parse_reminder_days(self.reminder_days)
+
+
+class ObligationCompletion(models.Model):
+    """One completed cycle of a club obligation, kept as its history."""
+
+    obligation = models.ForeignKey(
+        ClubObligation, on_delete=models.PROTECT, related_name="completions"
+    )
+    due_date = models.DateField(help_text="The due date this completion satisfied.")
+    completed_on = models.DateField()
+    completed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="+",
+    )
+    amount_paid = models.DecimalField(
+        max_digits=12, decimal_places=2, blank=True, null=True
+    )
+    confirmation = models.CharField(max_length=200, blank=True)
+    document_link = models.URLField(blank=True)
+    notes = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="+",
+    )
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-due_date", "-recorded_at")
+
+    def __str__(self):
+        return f"{self.obligation} completed {self.completed_on:%Y-%m-%d}"
