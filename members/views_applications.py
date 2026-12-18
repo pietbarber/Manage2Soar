@@ -903,6 +903,20 @@ def membership_application_detail(request, application_id):
         if review_form.is_bound:
             review_data = review_form.data.copy()
             review_data.pop("confirm_same_person", None)
+            # A POST that omitted ssa_member_number (legacy/cached review
+            # page) would re-render a BLANK bound input — the key is simply
+            # absent from the form data. A follow-up Save Notes/Save
+            # Corrections from that page would then post an explicit blank,
+            # which the staleness guard cannot recognise as stale (the hidden
+            # snapshot matches the stored value), so the blank would be saved
+            # as an intentional correction and erase the stored number —
+            # letting a later approval create a duplicate member (#1061
+            # review). Refill the omitted field from the refreshed stored
+            # value; the hidden snapshot falls back to that same value, so
+            # the rendered pair stays in sync. An explicitly posted (even if
+            # empty) value is left alone — it is a real correction.
+            if "ssa_member_number" not in review_data:
+                review_data["ssa_member_number"] = application.ssa_member_number or ""
             review_form.data = review_data
 
     # When the application's SSA number already belongs to an existing member,

@@ -3438,6 +3438,56 @@ class SSAConflictViewTests(TestCase):
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("was corrected while this review page was open", text)
 
+    def test_conflict_rerender_refills_omitted_ssa_before_followup(self):
+        # A legacy POST that omits ssa_member_number re-renders the page when
+        # the approval hits a conflict. The re-render must refill the bound
+        # input (and keep the hidden snapshot on the stored value) from the
+        # refreshed application, NOT render a blank input: a blank would be
+        # posted back by a follow-up Save Notes as an "intentional"
+        # correction the staleness guard cannot catch (its snapshot matches
+        # the stored value), erasing the stored number and letting a later
+        # approval create a duplicate member (#1061 review).
+        self._login(member_manager=True)
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+
+        # Legacy review page: posts the approve action WITHOUT the
+        # ssa_member_number key (and without the snapshot field).
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve",
+                "admin_notes": "",
+                "status": "pending",
+            },
+            follow=True,
+        )
+
+        # The conflict re-render refills the bound input and the hidden
+        # snapshot with the stored number.
+        self.assertContains(response, 'name="ssa_member_number" value="1061"')
+        self.assertContains(response, 'name="ssa_member_number_snapshot" value="1061"')
+
+        # Save Notes from that re-rendered page posts exactly the refilled
+        # pair; the stored number and the pending status must survive, and
+        # the conflicting member record must stay the only holder of "1061".
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "reviewer note",
+                "ssa_member_number": "1061",
+                "ssa_member_number_snapshot": "1061",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "1061")
+        self.assertEqual(app.admin_notes, "reviewer note")
+        self.assertEqual(app.status, "pending")
+        self.assertEqual(Member.objects.filter(SSA_member_number="1061").count(), 1)
+
     @override_settings(EMAIL_DEV_MODE=False)
     def test_approve_existing_member_stale_tab_sends_no_second_email(self):
         # The account_already_exists check must use the persisted status: a
