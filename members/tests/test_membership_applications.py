@@ -2342,6 +2342,60 @@ class SSAMemberConflictModelTests(TestCase):
         app.approve_application()
         self.assertTrue(app._member_link_was_new)
 
+    def test_create_path_applies_concurrent_edit_committed_after_load(self):
+        """A correction committed after this instance was loaded must win.
+
+        Another reviewer edited the phone/address (SSA unchanged) while this
+        review page was open; approving from the stale instance must apply
+        the persisted values to the member, not overwrite them with the
+        stale in-memory copy (#1061 review)."""
+        app = _make_conflict_application(ssa_member_number="9998")
+        stale = MembershipApplication.objects.get(pk=app.pk)
+        MembershipApplication.objects.filter(pk=app.pk).update(
+            phone="555-010-9999", address_line1="9 Edited Way", city="Editville"
+        )
+
+        member = stale.approve_application()
+
+        member.refresh_from_db()
+        assert member.phone == "555-010-9999"
+        assert member.address == "9 Edited Way"
+        assert member.city == "Editville"
+
+    def test_create_path_refuses_concurrent_edit_blanking_required_field(self):
+        """Validation runs against the refreshed state, not the pre-lock one.
+
+        An edit that blanks a required field after this instance was loaded
+        makes the application unapprovable: approval must refuse instead of
+        applying a member record with a blank required contact field
+        (#1061 review)."""
+        app = _make_conflict_application(ssa_member_number="9997")
+        stale = MembershipApplication.objects.get(pk=app.pk)
+        MembershipApplication.objects.filter(pk=app.pk).update(phone="")
+        members_before = Member.objects.count()
+
+        with pytest.raises(ValueError, match="cannot be approved"):
+            stale.approve_application()
+
+        stale.refresh_from_db()
+        assert stale.status == "pending"
+        assert stale.member_account is None
+        assert Member.objects.count() == members_before
+
+    def test_reuse_path_applies_concurrent_edit_committed_after_load(self):
+        """The reuse path reads the same in-memory instance for its SSA
+        matching and member updates, so a concurrent contact edit must win
+        there too (#1061 review)."""
+        existing = _make_existing_member()
+        app = _make_conflict_application()
+        stale = MembershipApplication.objects.get(pk=app.pk)
+        MembershipApplication.objects.filter(pk=app.pk).update(phone="555-010-8888")
+
+        member = stale.approve_application(confirm_existing_member=True)
+
+        member.refresh_from_db()
+        assert member.phone == "555-010-8888"
+
     def test_race_backstop_on_ssa_write_raises_conflict(self):
         """An SSA number committed after the pre-check surfaces SSAMemberConflict.
 

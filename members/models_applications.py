@@ -962,12 +962,22 @@ class MembershipApplication(models.Model):
         from members.utils.username import MAX_USERNAME_RETRIES, generate_username
 
         with transaction.atomic():
-            # Lock the application row and re-check its persisted state before
-            # EITHER branch. A stale POST (e.g. an in-memory status of
-            # "pending" with a blank or unmatched SSA number) must not create a
-            # second member or replace an existing approved linkage; refresh
-            # only the concurrency-relevant fields so in-memory reviewer
-            # corrections (e.g. a corrected SSA number) survive (#1061 review).
+            # Lock the application row, adopt its persisted state in full, and
+            # re-check it before EITHER branch. A stale POST (e.g. an in-memory
+            # status of "pending" with a blank or unmatched SSA number) must
+            # not create a second member or replace an existing approved
+            # linkage. EVERY persisted field is copied off the locked row
+            # because everything downstream reads from ``self``: the SSA
+            # lookup, the email pre-checks, ``_apply_application_fields()``
+            # and the emergency-contact sync. Refreshing only status and the
+            # member link would let a concurrent edit committed after this
+            # instance was loaded (another reviewer correcting a phone number
+            # or address while this review page was open) be overwritten on
+            # the member record with stale values. No explicitly submitted
+            # correction needs separate handling on the approval path: the
+            # review view rejects an approval whose posted SSA number differs
+            # from the stored one, and approval itself persists only the
+            # review stamp and the SSA number (#1061 review).
             locked_application = (
                 MembershipApplication.objects.select_for_update()
                 .filter(pk=self.pk)
@@ -975,8 +985,19 @@ class MembershipApplication(models.Model):
             )
             if locked_application is None:
                 raise ValueError("Membership application no longer exists.")
-            self.status = locked_application.status
-            self.member_account_id = locked_application.member_account_id
+            # Same attname-by-attname copy ``refresh_from_db()`` performs,
+            # from the row we already hold locked. Relation caches are
+            # carried over (or dropped) exactly as refresh_from_db() does so
+            # a cached related object from before the lock cannot survive.
+            for field in locked_application._meta.concrete_fields:
+                setattr(self, field.attname, getattr(locked_application, field.attname))
+                if field.is_relation:
+                    if field.is_cached(locked_application):
+                        field.set_cached_value(
+                            self, field.get_cached_value(locked_application)
+                        )
+                    elif field.is_cached(self):
+                        field.delete_cached_value(self)
 
             if (
                 locked_application.status == "approved"
@@ -995,6 +1016,20 @@ class MembershipApplication(models.Model):
                 raise ValueError(
                     f"Application has been {locked_application.status}; it "
                     "cannot be approved."
+                )
+
+            # Re-validate against the refreshed state. The check above ran on
+            # the pre-lock instance; a concurrent edit may have blanked a
+            # required field (or withdrawn an emergency-contact detail) since
+            # it was loaded. Validate the values we are about to apply, not
+            # the ones the caller happened to hold (#1061 review). Placed
+            # after the closed-status branches so an already-approved
+            # application still returns its member idempotently.
+            if not self.can_be_approved():
+                raise ValueError(
+                    "Application cannot be approved - missing required "
+                    "information (the application was edited after this "
+                    "review was loaded; reload and review it again)."
                 )
 
             # Check the SSA number against ALL existing members (including
