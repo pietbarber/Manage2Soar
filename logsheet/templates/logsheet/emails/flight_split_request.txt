@@ -1,0 +1,14 @@
+{{ title }}
+
+{{ intro }}
+
+Flight: Flight #{{ split_request.flight_id }}
+Logbook entry: {{ flight_url }}
+Requested split: {{ split_request.get_split_type_display }}
+{% if split_request.reason %}Reason: {{ split_request.reason }}
+{% endif %}{% if resolution_reason %}Decision note: {{ resolution_reason }}
+{% endif %}
+{{ action_label }}: {{ request_url }}
+
+This is an automated message from {{ club_name }}.
+{{ site_url }}

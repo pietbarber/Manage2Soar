@@ -7,6 +7,11 @@ app_name = "billing"
 urlpatterns = [
     path("ledgers/", views.ledger_list, name="ledger_list"),
     path("periods/", views.billing_period_list, name="period_list"),
+    path(
+        "periods/<int:period_id>/",
+        views.billing_period_detail,
+        name="period_detail",
+    ),
     path("periods/close/", views.close_billing_period, name="period_close"),
     path(
         "periods/<int:period_id>/reopen/",

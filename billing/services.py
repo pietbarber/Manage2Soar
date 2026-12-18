@@ -6,6 +6,7 @@ from django.db import IntegrityError, transaction
 
 from billing.exceptions import BillingDisabledError
 from billing.models import FlightChargeSnapshot, Ledger, LedgerEntry
+from billing.periods import lock_period_for_correction
 from billing.permissions import require_audit_text, require_manual_transaction_access
 
 MONEY_QUANTUM = Decimal("0.01")
@@ -44,11 +45,19 @@ def _money(amount):
     return amount
 
 
-def _post_to_books(entry, *, actor, account=None, reference=""):
+def _post_to_books(
+    entry, *, actor, account=None, reference="", allow_automatic_cutoff=False
+):
     """Post the club-books side of a new member entry (a no-op before setup)."""
     from billing.ledger_services import post_member_entry
 
-    return post_member_entry(entry, actor=actor, account=account, reference=reference)
+    return post_member_entry(
+        entry,
+        actor=actor,
+        account=account,
+        reference=reference,
+        allow_automatic_cutoff=allow_automatic_cutoff,
+    )
 
 
 def _lock_books():
@@ -238,9 +247,18 @@ def post_entry(
 
 
 @transaction.atomic
-def post_flight_charges(*, flight, actor, allocations, correction_group=None):
+def post_flight_charges(
+    *,
+    flight,
+    actor,
+    allocations,
+    correction_group=None,
+    effective_date=None,
+    allow_automatic_cutoff=False,
+):
     """Record frozen Logsheet allocations exactly once per billed member."""
     _require_billing_enabled()
+    effective_date = effective_date or flight.logsheet.log_date
     posted = []
     for allocation in allocations:
         if Decimal(str(allocation["total"])) <= 0:
@@ -257,7 +275,7 @@ def post_flight_charges(*, flight, actor, allocations, correction_group=None):
             kind=LedgerEntry.Kind.FLIGHT_CHARGE,
             effect=LedgerEntry.Effect.DEBIT,
             amount=total,
-            effective_date=flight.logsheet.log_date,
+            effective_date=effective_date,
             description=f"Flight charge #{flight.pk}",
             source_key=source_key,
             flight=flight,
@@ -296,7 +314,9 @@ def post_flight_charges(*, flight, actor, allocations, correction_group=None):
                         "Existing flight charge snapshot conflicts with allocation."
                     )
         # Revenue splits by the snapshot, so the books post once it exists.
-        _post_to_books(entry, actor=actor)
+        _post_to_books(
+            entry, actor=actor, allow_automatic_cutoff=allow_automatic_cutoff
+        )
         posted.append(entry)
     return posted
 
@@ -306,6 +326,7 @@ def correct_flight_charges(*, flight, actor, allocations, effective_date, reason
     """Replace every active charge for one flight with a complete allocation."""
     _require_billing_enabled()
     _lock_books()
+    lock_period_for_correction(effective_date)
     if not allocations:
         raise ValidationError("A correction requires replacement allocations.")
     versions = {allocation.get("allocation_version") for allocation in allocations}
@@ -336,6 +357,7 @@ def correct_flight_charges(*, flight, actor, allocations, effective_date, reason
             effective_date=effective_date,
             reason=reason,
             correction_group=correction_group,
+            allow_automatic_cutoff=True,
         )
         for entry in originals
     ]
@@ -344,6 +366,8 @@ def correct_flight_charges(*, flight, actor, allocations, effective_date, reason
         actor=actor,
         allocations=allocations,
         correction_group=correction_group,
+        effective_date=effective_date,
+        allow_automatic_cutoff=True,
     )
     return reversals, replacements
 
@@ -695,7 +719,15 @@ def reverse_manual_entry(*, entry, actor, effective_date, reason):
 
 
 @transaction.atomic
-def reverse_entry(*, entry, actor, effective_date, reason, correction_group=None):
+def reverse_entry(
+    *,
+    entry,
+    actor,
+    effective_date,
+    reason,
+    correction_group=None,
+    allow_automatic_cutoff=False,
+):
     _require_billing_enabled()
     _lock_books()
     if actor is None:
@@ -738,7 +770,7 @@ def reverse_entry(*, entry, actor, effective_date, reason, correction_group=None
     )
     reversal._service_created = True
     reversal.save()
-    _post_to_books(reversal, actor=actor)
+    _post_to_books(reversal, actor=actor, allow_automatic_cutoff=allow_automatic_cutoff)
     return reversal
 
 
@@ -755,11 +787,72 @@ def get_statement_rows(ledger):
     if ledger is None:
         return []
 
+    from django.db.models import OuterRef, Subquery, Sum
+
+    full_flight_cost = (
+        FlightChargeSnapshot.objects.filter(
+            flight_id=OuterRef("flight_id"),
+            allocation_version=OuterRef("flight_snapshot__allocation_version"),
+        )
+        .values("flight_id")
+        .annotate(total=Sum("total_amount"))
+        .values("total")
+    )
+    entries = list(
+        ledger.entries.select_related(
+            "created_by", "flight", "flight_snapshot__billed_member"
+        )
+        .annotate(flight_full_cost=Subquery(full_flight_cost))
+        .order_by("effective_date", "created_at", "id")
+    )
+    flight_ids = {entry.flight_id for entry in entries if entry.flight_id}
+    snapshots_by_version = {}
+    for snapshot in FlightChargeSnapshot.objects.filter(
+        flight_id__in=flight_ids
+    ).select_related("billed_member"):
+        snapshots_by_version.setdefault(
+            (snapshot.flight_id, snapshot.allocation_version), []
+        ).append(snapshot)
+    counterpart_ids = {
+        member_id
+        for snapshot in (
+            snapshot
+            for snapshots in snapshots_by_version.values()
+            for snapshot in snapshots
+        )
+        for member_id in (
+            snapshot.allocation_snapshot.get("pilot_id"),
+            snapshot.allocation_snapshot.get("split_with_id"),
+        )
+        if member_id and member_id != snapshot.billed_member_id
+    }
+    from django.contrib.auth import get_user_model
+
+    counterpart_members = get_user_model().objects.in_bulk(counterpart_ids)
+
     balance = Decimal("0.00")
     rows = []
-    for entry in ledger.entries.select_related("created_by").order_by(
-        "effective_date", "created_at", "id"
-    ):
+    for entry in entries:
         balance += entry.signed_amount
-        rows.append({"entry": entry, "running_balance": balance})
+        snapshot = getattr(entry, "flight_snapshot", None)
+        split_partners = []
+        if snapshot:
+            split_partners = [
+                counterpart_members[member_id]
+                for member_id in (
+                    snapshot.allocation_snapshot.get("pilot_id"),
+                    snapshot.allocation_snapshot.get("split_with_id"),
+                )
+                if member_id
+                and member_id != snapshot.billed_member_id
+                and member_id in counterpart_members
+            ]
+        rows.append(
+            {
+                "entry": entry,
+                "running_balance": balance,
+                "flight_full_cost": entry.flight_full_cost,
+                "flight_split_partners": split_partners,
+            }
+        )
     return rows

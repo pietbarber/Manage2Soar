@@ -7,6 +7,7 @@ two requests at the same moment would, so these tests use transaction=True.
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from django.db import close_old_connections, connection
@@ -16,7 +17,9 @@ from django.utils import timezone
 
 from billing import periods
 from billing.models import BillingPeriod
+from billing.services import post_flight_charges
 from logsheet.models import Airfield, Flight, FlightSplitRequest, Logsheet
+from logsheet.utils.flight_charges import get_billing_allocations
 from members.models import Member
 from siteconfig.models import MembershipStatus, SiteConfiguration
 from siteconfig.timezone_utils import get_club_today
@@ -66,7 +69,16 @@ def test_split_approval_and_period_close_at_once_do_not_deadlock(monkeypatch):
         created_by=treasurer,
         finalized=True,
     )
-    flight = Flight.objects.create(logsheet=logsheet, pilot=pilot, flight_type="solo")
+    flight = Flight.objects.create(
+        logsheet=logsheet,
+        pilot=pilot,
+        flight_type="solo",
+        tow_cost_actual=Decimal("20.00"),
+    )
+    post_flight_charges(
+        flight=flight, actor=treasurer, allocations=get_billing_allocations(flight)
+    )
+    period = BillingPeriod.objects.create(year=log_date.year, month=log_date.month)
     split_request = FlightSplitRequest.objects.create(
         flight=flight,
         requester=pilot,
@@ -80,22 +92,22 @@ def test_split_approval_and_period_close_at_once_do_not_deadlock(monkeypatch):
     period_locked = threading.Event()
     approval_resuming = threading.Event()
     original = periods.lock_period_for_date
-    original_save = BillingPeriod.save
+    original_unresolved = periods.unresolved_split_requests_for_period
 
     def slow(period_date):
         assert period_locked.wait(5), "period close did not acquire its lock"
         approval_resuming.set()
         return original(period_date)
 
-    def signal_period_lock(self, *args, **kwargs):
-        result = original_save(self, *args, **kwargs)
-        if self.is_closed:
-            period_locked.set()
-            assert approval_resuming.wait(5), "approval did not resume"
-        return result
+    def signal_period_lock(*args, **kwargs):
+        period_locked.set()
+        assert approval_resuming.wait(5), "approval did not resume"
+        return original_unresolved(*args, **kwargs)
 
     monkeypatch.setattr(periods, "lock_period_for_date", slow)
-    monkeypatch.setattr(BillingPeriod, "save", signal_period_lock)
+    monkeypatch.setattr(
+        periods, "unresolved_split_requests_for_period", signal_period_lock
+    )
 
     @threaded
     def approve():
@@ -118,12 +130,12 @@ def test_split_approval_and_period_close_at_once_do_not_deadlock(monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as executor:
         approved = executor.submit(approve)
         closed = executor.submit(close)
-        # Either call raises if the database had to break a deadlock.
-        closed.result()
+        with pytest.raises(periods.UnresolvedSplitRequestsError):
+            closed.result()
         assert approved.result() == 302
 
-    # The close won the race: the approval saw the closed month and stopped,
-    # and the still-pending request was locked for a treasurer to decide.
-    assert BillingPeriod.objects.get(year=log_date.year, month=log_date.month).is_closed
+    # Close kept the period open, then approval acquired the lock and applied the split.
+    period.refresh_from_db()
+    assert not period.is_closed
     split_request.refresh_from_db()
-    assert split_request.status == FlightSplitRequest.Status.LOCKED
+    assert split_request.status == FlightSplitRequest.Status.ACCEPTED

@@ -69,7 +69,7 @@ def receivables():
     return Account.objects.get(system_role=Account.Role.MEMBER_RECEIVABLES)
 
 
-def start_books(treasurer, amount="1000"):
+def start_books(treasurer, amount: Decimal = D("1000")):
     return go_live(
         actor=treasurer,
         start_date=TODAY(),
@@ -113,7 +113,7 @@ def test_go_live_folds_member_balances_into_the_opening_entry(
     charge(member, treasurer, "60", when=yesterday)
     payment(other_member, treasurer, "100", when=yesterday)
 
-    opening = start_books(treasurer, amount="1000")
+    opening = start_books(treasurer, amount=D("1000"))
 
     lines = {
         line.member_id: line for line in opening.lines.filter(member__isnull=False)
@@ -133,7 +133,7 @@ def test_go_live_folds_member_balances_into_the_opening_entry(
 def test_go_live_with_no_bank_balance_opens_with_member_balances(treasurer, member):
     charge(member, treasurer, "60", when=TODAY() - timedelta(days=1))
 
-    start_books(treasurer, amount="0")
+    start_books(treasurer, amount=D("0"))
 
     assert account_balance(receivables()) == D("60.00")
     general_fund = Account.objects.get(system_role=Account.Role.GENERAL_FUND)
@@ -293,6 +293,42 @@ def test_member_can_accept_a_split_once_books_are_live(
     assert verify_books() == []
 
 
+def test_split_correction_rejects_persistently_closed_period_with_live_books(
+    treasurer, member, other_member, live
+):
+    logsheet = Logsheet.objects.create(
+        log_date=TODAY(),
+        airfield=Airfield.objects.create(identifier="KMB3", name="Closed Split Field"),
+        created_by=treasurer,
+    )
+    flight = Flight.objects.create(logsheet=logsheet, pilot=member, flight_type="solo")
+    post_flight_charges(
+        flight=flight,
+        actor=treasurer,
+        allocations=[flight_allocation(flight, member, 1, "40.00")],
+    )
+    BillingPeriod.objects.update_or_create(
+        year=TODAY().year,
+        month=TODAY().month,
+        defaults={"is_closed": True},
+    )
+
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        correct_flight_charges(
+            flight=flight,
+            actor=other_member,
+            allocations=[
+                flight_allocation(flight, member, 2, "20.00"),
+                flight_allocation(flight, other_member, 2, "20.00"),
+            ],
+            effective_date=TODAY(),
+            reason="Approved split request #1",
+        )
+
+    assert LedgerEntry.objects.filter(flight=flight).count() == 1
+    assert JournalEntry.objects.filter(member_entry__flight=flight).count() == 1
+
+
 def test_reversal_mirrors_the_posted_entry(treasurer, member, live):
     entry = payment(member, treasurer, "100", book_account=account("110"))
     reversal = reverse_manual_entry(
@@ -343,7 +379,7 @@ def test_cleared_start_date_falls_back_to_the_opening_entry(
         go_live(
             actor=treasurer,
             start_date=TODAY() - timedelta(days=1),
-            rows=[BankBalance(account=account("110"), name="Checking", amount="1")],
+            rows=[BankBalance(account=account("110"), name="Checking", amount=D("1"))],
         )
 
 
@@ -429,7 +465,7 @@ def test_closed_month_refuses_member_entry_once_books_are_live(treasurer, member
 def test_go_live_rerun_keeps_member_activity(treasurer, member, live):
     charge(member, treasurer, "60")
 
-    start_books(treasurer, amount="1200")
+    start_books(treasurer, amount=D("1200"))
 
     assert account_balance(account("110")) == D("1200.00")
     assert account_balance(receivables()) == D("60.00")
@@ -438,7 +474,7 @@ def test_go_live_rerun_keeps_member_activity(treasurer, member, live):
         go_live(
             actor=treasurer,
             start_date=TODAY() - timedelta(days=1),
-            rows=[BankBalance(account=account("110"), name="Checking", amount="1")],
+            rows=[BankBalance(account=account("110"), name="Checking", amount=D("1"))],
         )
 
 

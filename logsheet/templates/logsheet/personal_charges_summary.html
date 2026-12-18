@@ -47,7 +47,18 @@
           <tr>
             <td class="text-nowrap">{{ row.entry.effective_date }}</td>
             <td>{{ row.entry.get_kind_display }}</td>
-            <td>{{ row.entry.member_description }}</td>
+            <td>
+              {% if row.entry.kind == 'flight_charge' and row.entry.flight_id %}
+              <div class="d-flex flex-column lh-sm">
+                {% include "logsheet/billing_flight_button.html" with flight_id=row.entry.flight_id only %}
+                {% if row.flight_split_partners %}
+                <span class="small text-muted text-nowrap" style="font-size: 0.7rem;">Split · {% for partner in row.flight_split_partners %}{{ partner.full_display_name }}{% if not forloop.last %}, {% endif %}{% endfor %} · full {{ row.flight_full_cost|money }}</span>
+                {% endif %}
+              </div>
+              {% else %}
+              {{ row.entry.member_description }}
+              {% endif %}
+            </td>
             <td class="text-end text-danger">{% if row.entry.effect == "debit" %}{{ row.entry.amount|money }}{% endif %}</td>
             <td class="text-end text-success">{% if row.entry.effect == "credit" %}{{ row.entry.amount|money }}{% endif %}</td>
             <td class="text-end fw-semibold {% if row.running_balance > 0 %}text-danger{% elif row.running_balance < 0 %}text-success{% endif %}">{{ row.running_balance|money }}</td>
@@ -142,4 +153,5 @@
   </div>
   {% endif %}
 </div>
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}
