@@ -31,6 +31,7 @@
     # Fallback only; inventory/group_vars may override m2s_share_apt_cache.
     m2s_apt_cache_sharing_default: true
     # This playbook verifies Postfix before publishing the staged environment.
+    m2s_manage_gunicorn_activation: true
     m2s_stage_mail_environment: "{{ m2s_use_local_list_submission | bool }}"
 
   pre_tasks:
@@ -127,6 +128,20 @@
         - m2s_use_local_list_submission | bool
         - not (m2s_smtp_host_is_local | bool)
       tags: [app, application, mail, postfix]
+
+    - name: Require outbound relay credentials before the SMTP cutover
+      ansible.builtin.assert:
+        that:
+          - smtp_relay_username | default(vault_smtp_relay_username | default('')) | default('', true) | trim | length > 0
+          - smtp_relay_password | default(vault_smtp_relay_password | default('')) | default('', true) | trim | length > 0
+        quiet: true
+        fail_msg: "Set a nonblank username and password for the configured Postfix relay."
+      when:
+        - m2s_use_local_list_submission | bool
+        - smtp_relay_host | default('') | trim | length > 0
+        - ansible_run_tags | intersect(['all', 'tagged', 'app', 'application', 'mail', 'postfix']) | length > 0
+      # Keep the preflight selected when the app runs with mail tags excluded.
+      tags: [always]
 
   roles:
     # PostgreSQL database
@@ -278,7 +293,7 @@
             from siteconfig.models import SiteConfiguration
 
             recipients, mode = _get_finalization_recipients(SiteConfiguration.objects.first())
-            if mode == "mailing-list":
+            if mode == "mailing-list" and recipients:
                 print(recipients[0])
         chdir: "{{ m2s_app_home }}/app"
       become_user: "{{ m2s_app_user }}"

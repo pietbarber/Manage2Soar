@@ -127,6 +127,9 @@ m2s_db_conn_max_age: 300
 
 # Only a playbook that verifies and publishes the staged environment opts in.
 m2s_stage_mail_environment: false
+m2s_defer_gunicorn_activation: >-
+  {{ (m2s_stage_mail_environment | bool)
+     or (m2s_app_pending_restart | default({})).get('stat', {}).get('exists', false) }}
 m2s_gunicorn_restart_marker_dir: /var/lib/m2s
 m2s_gunicorn_restart_marker: "{{ m2s_gunicorn_restart_marker_dir }}/gunicorn-restart-pending"
 m2s_app_preparation_markers:

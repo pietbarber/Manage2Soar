@@ -147,6 +147,26 @@
     state: started
     enabled: true
 
+- name: Check unfinished application preparation
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ m2s_app_preparation_markers.migrate }}"
+    - "{{ m2s_app_preparation_markers.collectstatic }}"
+  register: m2s_preparation_status
+
+- name: Record application preparation before updating the checkout
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+  loop: "{{ m2s_app_preparation_markers.values() | list }}"
+
 - name: Clone or update application repository
   ansible.builtin.git:
     repo: "{{ m2s_git_repo }}"
@@ -168,17 +188,8 @@
     group: root
     mode: "0600"
   when:
-    - m2s_stage_mail_environment | bool
-    - git_result.changed
-
-- name: Check unfinished application preparation
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    get_checksum: false
-  loop:
-    - "{{ m2s_app_preparation_markers.migrate }}"
-    - "{{ m2s_app_preparation_markers.collectstatic }}"
-  register: m2s_preparation_status
+    - m2s_manage_gunicorn_activation | default(false) | bool
+    - git_result.changed or (m2s_preparation_status.results | selectattr('stat.exists') | list | length > 0)
 
 - name: Select application preparation steps for this deployment
   ansible.builtin.set_fact:
@@ -189,21 +200,18 @@
       {{ git_result.changed or m2s_preparation_status.results[1].stat.exists
          or (m2s_force_collectstatic | default(false) | bool) }}
 
-- name: Record application preparation before running it
+- name: Clear preparation markers for work skipped on an unchanged checkout
   ansible.builtin.file:
     path: "{{ item.path }}"
-    state: touch
-    owner: root
-    group: root
-    mode: "0600"
-    access_time: preserve
-    modification_time: preserve
+    state: absent
   loop:
     - path: "{{ m2s_app_preparation_markers.migrate }}"
       required: "{{ m2s_run_migrations }}"
     - path: "{{ m2s_app_preparation_markers.collectstatic }}"
       required: "{{ m2s_run_collectstatic }}"
-  when: item.required | bool
+  when:
+    - not (item.required | bool)
+    - not ansible_check_mode
 
 - name: Deploy single-host settings module
   ansible.builtin.template:
@@ -439,13 +447,20 @@
     - m2s_run_collectstatic | bool
     - not ansible_check_mode
 
+- name: Check whether the single-host playbook must activate Gunicorn
+  ansible.builtin.stat:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    get_checksum: false
+  register: m2s_app_pending_restart
+  when: m2s_manage_gunicorn_activation | default(false) | bool
+
 - name: Enable and start Gunicorn service
   ansible.builtin.systemd:
     name: gunicorn
     state: started
     enabled: true
     daemon_reload: true
-  when: not (m2s_stage_mail_environment | bool)
+  when: not (m2s_defer_gunicorn_activation | bool)
 
 - name: Configure Django scheduled jobs
   ansible.builtin.import_tasks: scheduled_jobs.yml

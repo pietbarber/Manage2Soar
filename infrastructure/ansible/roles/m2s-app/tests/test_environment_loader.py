@@ -97,7 +97,23 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         for task in tasks
         if task.get("name") == "Enable and start Gunicorn service"
     )
-    assert enable_gunicorn["when"] == "not (m2s_stage_mail_environment | bool)"
+    assert enable_gunicorn["when"] == "not (m2s_defer_gunicorn_activation | bool)"
+    defaults = yaml.safe_load((ROLE_DIR / "defaults/main.yml").read_text())
+    env = Environment()
+    env.filters["bool"] = bool
+    defer = env.from_string(defaults["m2s_defer_gunicorn_activation"])
+    for staged, pending, expected in (
+        (False, False, "False"),
+        (False, True, "True"),
+        (True, False, "True"),
+    ):
+        assert (
+            defer.render(
+                m2s_stage_mail_environment=staged,
+                m2s_app_pending_restart={"stat": {"exists": pending}},
+            )
+            == expected
+        )
 
 
 def test_mail_only_tags_do_not_change_the_application():
@@ -115,7 +131,7 @@ def test_mail_only_tags_do_not_change_the_application():
     handlers = yaml.safe_load((ROLE_DIR / "handlers/main.yml").read_text())
     restart = next(task for task in handlers if task.get("name") == "Restart gunicorn")
     assert restart["ansible.builtin.systemd"]["daemon_reload"] is True
-    assert restart["when"] == "not (m2s_stage_mail_environment | bool)"
+    assert restart["when"] == "not (m2s_defer_gunicorn_activation | bool)"
 
     playbook = yaml.safe_load(
         (
@@ -124,6 +140,11 @@ def test_mail_only_tags_do_not_change_the_application():
     )[0]
     for task in playbook["pre_tasks"]:
         if (
+            task.get("name")
+            == "Require outbound relay credentials before the SMTP cutover"
+        ):
+            assert task["tags"] == ["always"]
+        elif (
             task.get("name", "").startswith("Require ")
             and "SMTP" in task.get("name", "")
             or task.get("name") == "Require mail API credentials for inbound lists"
@@ -324,12 +345,14 @@ def test_application_preparation_retries_without_a_new_checkout():
     assert by_name["Run Django migrations"]["when"] == "m2s_run_migrations | bool"
     names = list(by_name)
     assert (
-        names.index("Record application preparation before running it")
+        names.index("Check unfinished application preparation")
+        < names.index("Record application preparation before updating the checkout")
+        < names.index("Clone or update application repository")
         < names.index("Run Django migrations")
         < names.index("Clear migration marker after success")
     )
     assert (
-        names.index("Record application preparation before running it")
+        names.index("Record application preparation before updating the checkout")
         < names.index("Install frontend dependencies for static vendoring")
         < names.index("Vendor PDF.js static assets")
         < names.index("Collect static files")

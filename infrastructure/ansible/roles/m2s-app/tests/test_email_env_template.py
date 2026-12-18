@@ -171,6 +171,39 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
     )
     assert decision(m2s_allow_direct_mail_delivery=True)
 
+    outbound = next(
+        task
+        for task in playbook["pre_tasks"]
+        if task["name"] == "Require outbound relay credentials before the SMTP cutover"
+    )
+    credentials = outbound["ansible.builtin.assert"]["that"]
+    for variables, valid in (
+        ({}, False),
+        (
+            {"vault_smtp_relay_username": "relay", "vault_smtp_relay_password": " "},
+            False,
+        ),
+        (
+            {
+                "vault_smtp_relay_username": "relay",
+                "vault_smtp_relay_password": uuid4().hex,
+            },
+            True,
+        ),
+        (
+            {
+                "smtp_relay_username": "",
+                "vault_smtp_relay_username": "relay",
+                "smtp_relay_password": uuid4().hex,
+            },
+            False,
+        ),
+    ):
+        assert (
+            all(env.compile_expression(check)(variables) for check in credentials)
+            is valid
+        )
+
     credential_check = next(
         task
         for task in playbook["pre_tasks"]

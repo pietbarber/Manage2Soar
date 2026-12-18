@@ -671,12 +671,16 @@ def _normalize_members_alias_domain(domain_name: str | None) -> str:
 def _get_finalization_recipients(config):
     """Resolve recipients for finalization summary delivery."""
     domain_name = _normalize_members_alias_domain(getattr(config, "domain_name", ""))
-    members_list_exists = MailingList.objects.filter(
+    members_list = MailingList.objects.filter(
         is_active=True,
         name__iexact="members",
-    ).exists()
+    ).first()
 
-    if members_list_exists and domain_name:
+    if members_list and domain_name:
+        # Alias sync omits empty lists. Keep the configured audience empty
+        # instead of widening delivery to all active members.
+        if not members_list.get_subscribers().exists():
+            return [], "mailing-list"
         return [f"members@{domain_name}"], "mailing-list"
 
     # Fallback: deliver directly to active members when no members@ list
@@ -701,7 +705,8 @@ def send_finalization_summary_email(logsheet, raise_on_failure=False):
 
     Delivery target selection:
     1. If an active ``MailingList`` named ``members`` is configured and the
-       site has a domain name, send one email to ``members@<domain>``.
+       site has a domain name, send one email to ``members@<domain>`` when
+       the list has subscribers.
     2. Otherwise, fall back to one-email-per-active-member delivery.
 
     Called after a logsheet is finalized. By default failures are logged and
@@ -725,7 +730,7 @@ def send_finalization_summary_email(logsheet, raise_on_failure=False):
 
         if not recipients:
             logger.warning(
-                "Finalization email for logsheet %s: no active members with email found, skipping.",
+                "Finalization email for logsheet %s: no recipients found, skipping.",
                 logsheet.pk,
             )
             return (0, 0)
