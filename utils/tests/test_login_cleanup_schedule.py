@@ -176,9 +176,11 @@ def test_rendered_systemd_cleanup_timer_and_service():
     assert service["Service"]["User"] == "manage2soar"
     assert service["Service"]["Group"] == "manage2soar"
     assert service["Service"]["WorkingDirectory"] == "/srv/manage2soar/app"
-    assert service["Service"]["EnvironmentFile"] == "/srv/manage2soar/app/.env"
+    # Issue #1110 replaced EnvironmentFile with the shared m2s-env-exec
+    # wrapper, which parses app/.env as literal KEY=VALUE lines itself.
+    assert "EnvironmentFile" not in service["Service"]
     assert service["Service"]["ExecStart"] == (
-        "/srv/manage2soar/venv/bin/python /srv/manage2soar/app/manage.py "
-        "cleanup_login_attempts --verbosity=1"
+        "/usr/local/bin/m2s-env-exec /srv/manage2soar/venv/bin/python "
+        "/srv/manage2soar/app/manage.py cleanup_login_attempts --verbosity=1"
     )
     assert service["Service"]["TimeoutStartSec"] == "300"
