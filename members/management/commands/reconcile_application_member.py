@@ -141,11 +141,12 @@ class Command(BaseCommand):
                 continue
             # ``get_accessor_name`` exists on reverse relations only; for a
             # forward M2M the attribute on Member is the field name itself.
-            accessor = (
-                field.get_accessor_name()
-                if isinstance(field, ForeignObjectRel)
-                else field.name
-            )
+            # Reverse relations always have an accessor name; the ``or
+            # field.name`` fallback only narrows the type for checkers.
+            if isinstance(field, ForeignObjectRel):
+                accessor = field.get_accessor_name() or field.name
+            else:
+                accessor = field.name
             related_model = getattr(field, "related_model", None)
             label = (
                 f"{related_model.__name__}.{accessor}"
@@ -465,10 +466,16 @@ class Command(BaseCommand):
             )
 
         # Rating: same rule, but "none" means "no rating" rather than a value
-        # to carry (mirroring the reuse path in _apply_application_fields).
+        # to carry, on both the application and the keep record (mirroring
+        # the reuse path in _apply_application_fields): the relink adopts a
+        # real application rating over a keep record that holds none.
         app_rating = (application.glider_rating or "").strip()
         keep_rating = (keep.glider_rating or "").strip()
-        if app_rating and norm(app_rating) != "none" and not keep_rating:
+        if (
+            app_rating
+            and norm(app_rating) != "none"
+            and (not keep_rating or norm(keep_rating) == "none")
+        ):
             expected_rating = app_rating
         else:
             expected_rating = keep_rating

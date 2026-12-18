@@ -639,12 +639,17 @@ class MembershipApplication(models.Model):
             member.pilot_certificate_number = self.pilot_certificate_number
         if not skip_blanks:
             member.glider_rating = self.glider_rating
-        elif (
-            self.glider_rating
-            and self.glider_rating != "none"
-            and not (getattr(member, "glider_rating", "") or "").strip()
-        ):
-            member.glider_rating = self.glider_rating
+        else:
+            # "none" is the sentinel for "no rating held", not a credential
+            # to preserve: treat it like a blank so the application's actual
+            # rating is applied on reuse (#1061 review).
+            member_rating = (getattr(member, "glider_rating", "") or "").strip()
+            if (
+                self.glider_rating
+                and self.glider_rating != "none"
+                and (not member_rating or member_rating == "none")
+            ):
+                member.glider_rating = self.glider_rating
 
     def _sync_emergency_contact(self, member, *, skip_blanks=False):
         """

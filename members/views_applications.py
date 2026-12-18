@@ -294,6 +294,12 @@ def membership_application_detail(request, application_id):
         MembershipApplication, application_id=application_id
     )
 
+    # On an error re-render, the hidden snapshot must stay in sync with the
+    # value the bound SSA input was rendered with, not jump to the refreshed
+    # stored value (#1061 review). None means "this is not a re-render of a
+    # bound POST" and the template falls back to the stored value.
+    ssa_member_number_snapshot = None
+
     if request.method == "POST":
         if not can_modify:
             raise PermissionDenied(
@@ -871,6 +877,18 @@ def membership_application_detail(request, application_id):
         # values (#1061 review). Success paths redirect before this point, so
         # this only ever runs for re-renders. The bound review_form still
         # shows the reviewer's typed edits.
+
+        # Capture the snapshot the page was rendered with BEFORE refreshing
+        # the row: the bound input still holds the submitted SSA value, so
+        # the re-render must pair it with the same snapshot. Rendering the
+        # refreshed stored value instead would pair the reviewer's input
+        # with a snapshot of a value it never showed, and a later Save
+        # Notes from the re-rendered page would slip past the stale-write
+        # guard and silently revert the correction (#1061 review).
+        if review_form.is_bound:
+            ssa_member_number_snapshot = review_form.data.get(
+                "ssa_member_number_snapshot"
+            )
         application.refresh_from_db()
 
         # The approval-error paths recompute the hidden confirmed-member ID
@@ -918,6 +936,7 @@ def membership_application_detail(request, application_id):
             "application": application,
             "review_form": review_form,
             "can_modify": can_modify,
+            "ssa_member_number_snapshot": ssa_member_number_snapshot,
             "ssa_conflict_member": ssa_conflict_member,
             "ssa_contact_visibility": ssa_contact_visibility,
         },

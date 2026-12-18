@@ -2144,6 +2144,30 @@ class SSAMemberConflictModelTests(TestCase):
         assert app.status == "approved"
         assert app.member_account_id == existing.pk
 
+    def test_reuse_applies_application_rating_over_member_none(self):
+        # A historical member recorded with glider_rating "none" has no
+        # rating to preserve: like a blank, it must not block the
+        # application's actual rating from being applied on reuse (#1061
+        # review).
+        existing = _make_existing_member(glider_rating="none")
+        app = _make_conflict_application(glider_rating="private")
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        assert member.pk == existing.pk
+        assert member.glider_rating == "private"
+
+    def test_reuse_keeps_real_member_rating_over_application_rating(self):
+        # The complement: a rating the member actually holds is never
+        # overwritten by a lower application rating on reuse.
+        existing = _make_existing_member(glider_rating="commercial")
+        app = _make_conflict_application(glider_rating="private")
+
+        member = app.approve_application(confirm_existing_member=True)
+
+        assert member.pk == existing.pk
+        assert member.glider_rating == "commercial"
+
     def test_reuse_updates_existing_emergency_contact_without_duplicating(self):
         existing = _make_existing_member()
         # Same person (case/whitespace-insensitive name match), possibly
@@ -3311,6 +3335,55 @@ class SSAConflictViewTests(TestCase):
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("was corrected while this review page was open", text)
 
+    def test_failed_approve_rerender_keeps_snapshot_on_submitted_value(self):
+        # An error re-render refreshes the application row, but the bound SSA
+        # input still holds the reviewer's submitted value. The hidden
+        # snapshot must stay on the value the input was rendered with (the
+        # failed POST's snapshot), not jump to the refreshed stored value —
+        # otherwise a Save Notes from the re-rendered page pairs stale input
+        # with a fresh snapshot and silently reverts the correction (#1061
+        # review).
+        self._login(member_manager=True)
+        app = _make_conflict_application(ssa_member_number="1061")
+        # Another reviewer corrects the number after this page loaded.
+        MembershipApplication.objects.filter(pk=app.pk).update(ssa_member_number="5678")
+
+        # A failed Approve (the stale posted value trips the guard) re-renders
+        # the review page with the bound input still showing "1061". The page
+        # this POST came from rendered the snapshot before the correction, so
+        # it carries "1061" — exactly what a browser would post back.
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "approve",
+                "admin_notes": "",
+                "ssa_member_number": "1061",
+                "ssa_member_number_snapshot": "1061",
+            },
+            follow=True,
+        )
+        self.assertContains(response, 'name="ssa_member_number_snapshot" value="1061"')
+
+        # Save Notes from that re-rendered page posts input "1061" with
+        # snapshot "1061": the guard must see the page as stale and keep the
+        # stored correction instead of reverting it.
+        response = self.client.post(
+            self._detail_url(app),
+            {
+                "review_action": "save_notes",
+                "admin_notes": "reviewer note",
+                "ssa_member_number": "1061",
+                "ssa_member_number_snapshot": "1061",
+            },
+            follow=True,
+        )
+
+        app.refresh_from_db()
+        self.assertEqual(app.ssa_member_number, "5678")
+        self.assertEqual(app.admin_notes, "reviewer note")
+        text = "\n".join(str(message) for message in response.context["messages"])
+        self.assertIn("was corrected while this review page was open", text)
+
     @override_settings(EMAIL_DEV_MODE=False)
     def test_approve_existing_member_stale_tab_sends_no_second_email(self):
         # The account_already_exists check must use the persisted status: a
@@ -3484,7 +3557,8 @@ class SSAConflictViewTests(TestCase):
 
         html = response.content.decode()
         checkbox = re.search(r'<input[^>]*name="confirm_same_person"[^>]*>', html)
-        self.assertIsNotNone(checkbox)
+        if checkbox is None:
+            self.fail("confirm_same_person checkbox not rendered")
         self.assertNotIn("checked", checkbox.group(0))
 
     def test_reuse_rejected_without_confirmed_member_id(self):
@@ -3516,7 +3590,10 @@ class SSAConflictViewTests(TestCase):
         self.assertEqual(existing.email, "hist.doe@example.com")
         self.assertFalse(existing.is_active)
         self.assertEqual(Member.objects.count(), members_before)
-        self.assertEqual(find_member_by_ssa_number("1061").pk, existing.pk)
+        current_match = find_member_by_ssa_number("1061")
+        if current_match is None:
+            self.fail("no member matches the SSA number after the rejection")
+        self.assertEqual(current_match.pk, existing.pk)
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("no longer the match", text)
 
@@ -3969,6 +4046,39 @@ class ReconcileApplicationMemberCommandTests(TestCase):
 
         duplicate.refresh_from_db()
         self.assertTrue(duplicate.is_active)
+
+    def test_dry_run_does_not_flag_rating_the_relink_carries(self):
+        # A keep record's "none" rating means "no rating on record", not a
+        # credential to preserve: when the application carries the retire
+        # record's actual rating, the relink adopts it (the model's reuse
+        # rule), so nothing would be lost and no gap may be flagged (#1061
+        # review).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=keep.pk).update(glider_rating="none")
+        Member.objects.filter(pk=duplicate.pk).update(glider_rating="private")
+        MembershipApplication.objects.filter(pk=app.pk).update(glider_rating="private")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertNotIn("glider rating", dry)
+
+        output = self._run(app, keep, duplicate, apply=True)
+        self.assertIn("Applied", output)
+        duplicate.refresh_from_db()
+        self.assertFalse(duplicate.is_active)
+
+    def test_dry_run_flags_retire_rating_the_relink_cannot_carry(self):
+        # keep "none" + application "private": the relink adopts "private"
+        # on the keep record, so the retire record's "commercial" would
+        # still be lost — the gap must be flagged, now predicting the
+        # corrected expected value (#1061 review).
+        app, keep, duplicate = self._make_incident()
+        Member.objects.filter(pk=keep.pk).update(glider_rating="none")
+        Member.objects.filter(pk=duplicate.pk).update(glider_rating="commercial")
+        MembershipApplication.objects.filter(pk=app.pk).update(glider_rating="private")
+
+        dry = self._run(app, keep, duplicate)
+        self.assertIn("glider rating 'commercial'", dry)
+        self.assertIn("'private' on the keep record", dry)
 
     def test_dry_run_flags_retire_only_value_the_relink_cannot_carry(self):
         # A value only the retire record has (application blank, keep

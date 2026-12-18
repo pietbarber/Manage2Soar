@@ -455,8 +455,11 @@
                         {# Render-time snapshot of the stored SSA number (#1061 #}
                         {# review): lets the view tell an intentional correction #}
                         {# from a stale page that would otherwise revert a #}
-                        {# correction saved after this page was rendered. #}
-                        <input type="hidden" name="ssa_member_number_snapshot" value="{{ application.ssa_member_number }}">
+                        {# correction saved after this page was rendered. On an #}
+                        {# error re-render the view passes the failed POST's #}
+                        {# snapshot through so the hidden field stays in sync #}
+                        {# with the bound input (#1061 review). #}
+                        <input type="hidden" name="ssa_member_number_snapshot" value="{{ ssa_member_number_snapshot|default_if_none:application.ssa_member_number }}">
                         {% if ssa_conflict_member %}
                         {# Ties the confirmation to the specific member record shown #}
                         {# above; the view refuses approval if the match changed. #}
