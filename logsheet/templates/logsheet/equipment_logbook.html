@@ -17,6 +17,132 @@
         </h2>
     </div>
 
+    {% if object_type == "towplane" and oil_summary %}
+    <div class="oil-status-section mt-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <h5 class="mb-0">🛢️ Oil Status</h5>
+            {% if can_add_oil %}
+            <button type="button" class="btn btn-sm btn-outline-primary" id="add-oil-addition-btn">
+                + Add oil addition
+            </button>
+            {% endif %}
+        </div>
+        <div class="table-responsive mt-2">
+            <table class="table table-sm table-bordered align-middle mb-2" style="max-width: 900px;">
+                <thead class="table-light">
+                    <tr>
+                        <th>Last oil change</th>
+                        <th class="text-end">Tach at change</th>
+                        <th class="text-end">Next oil change due</th>
+                        <th class="text-end">Current tach</th>
+                        <th class="text-end">Hours remaining</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>
+                            {% if oil_summary.last_oil_change_date %}
+                                {{ oil_summary.last_oil_change_date|date:"Y-m-d" }}
+                            {% else %}
+                                <span class="text-muted">Not recorded</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            {% if oil_summary.last_oil_change_tach is not None %}
+                                {{ oil_summary.last_oil_change_tach|floatformat:1 }}
+                            {% else %}
+                                <span class="text-muted">Not recorded</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            {% if oil_summary.next_oil_change_due is not None %}
+                                {{ oil_summary.next_oil_change_due|floatformat:1 }}
+                            {% else %}
+                                <span class="text-muted">Not set</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            {% if oil_summary.current_tach is not None %}
+                                {{ oil_summary.current_tach|floatformat:1 }}
+                            {% else %}
+                                <span class="text-muted">Not recorded</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            {% if oil_summary.status == "no-data" %}
+                                <span class="text-muted">Not recorded</span>
+                            {% elif oil_summary.status == "overdue" %}
+                                <span class="badge bg-danger">Overdue by {{ oil_summary.hours_overdue|floatformat:1 }} hours</span>
+                            {% elif oil_summary.status == "due" %}
+                                <span class="badge bg-danger">Due now</span>
+                            {% elif oil_summary.status == "warning" %}
+                                <span class="badge bg-warning text-dark">{{ oil_summary.hours_remaining|floatformat:1 }} hours remaining</span>
+                            {% else %}
+                                {{ oil_summary.hours_remaining|floatformat:1 }} hours remaining
+                            {% endif %}
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <small class="text-muted">
+            A warning is shown at {{ oil_summary.warning_threshold_hours }} hours remaining or less.
+            Oil changes are recorded on the Maintenance Deadlines page.
+        </small>
+
+        {# Oil top-up totals: period filter governs this section only; Events column shows each day's additions. #}
+        <div class="oil-totals mt-3">
+            {% if oil_totals.error %}
+            <div class="alert alert-warning py-1 px-2 small mb-2">{{ oil_totals.error }}</div>
+            {% endif %}
+            <form method="get" class="row g-2 align-items-end mb-2">
+                <div class="col-auto">
+                    <label for="oil-period-select" class="form-label mb-0 small">Totals period</label>
+                    <select class="form-select form-select-sm" id="oil-period-select" name="oil_period">
+                        {% for opt in oil_totals.period_options %}
+                        <option value="{{ opt.value }}"
+                            {% if opt.value == oil_totals.period %}selected{% endif %}
+                            {% if opt.disabled %}disabled{% endif %}>{{ opt.label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-auto oil-range-field{% if oil_totals.period != 'range' %} d-none{% endif %}">
+                    <label for="oil-range-from" class="form-label mb-0 small">From</label>
+                    <input type="date" class="form-control form-control-sm" id="oil-range-from" name="from"
+                        value="{% if oil_totals.from %}{{ oil_totals.from|date:'Y-m-d' }}{% endif %}"
+                        aria-label="Range start date (inclusive)">
+                </div>
+                <div class="col-auto oil-range-field{% if oil_totals.period != 'range' %} d-none{% endif %}">
+                    <label for="oil-range-to" class="form-label mb-0 small">To</label>
+                    <input type="date" class="form-control form-control-sm" id="oil-range-to" name="to"
+                        value="{% if oil_totals.to %}{{ oil_totals.to|date:'Y-m-d' }}{% endif %}"
+                        aria-label="Range end date (inclusive)">
+                </div>
+                <div class="col-auto">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">Apply</button>
+                </div>
+            </form>
+            <div class="small">
+                <strong>{{ oil_totals.heading }}:</strong>
+                {% if oil_totals.totals %}
+                    {% for total in oil_totals.totals %}
+                    {{ total.total }} {{ total.label }}
+                    <span class="text-muted">({{ total.count }} addition{{ total.count|pluralize }})</span>{% if not forloop.last %} · {% endif %}
+                    {% endfor %}
+                {% else %}
+                    <span class="text-muted">No oil additions recorded for this period.</span>
+                {% endif %}
+                {% if oil_totals.same_day_note %}
+                <div class="text-muted mt-1">
+                    Additions dated on the last oil-change day itself are included; their order
+                    relative to the change cannot be determined.
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     {% if year_nav %}
     <div class="year-navigation">
         <h5 class="mb-3">📅 Jump to Year:</h5>
@@ -52,19 +178,40 @@
             <tbody>
                 {% for row in daily %}
                 {% with d=row.day %}
-                <tr>
+                <tr {% if row.is_future_row %}class="logbook-row-future" aria-label="Future-dated entry"{% endif %}>
                     <td style="white-space:nowrap;" data-sort="{{ d|date:'Y-m-d' }}">
                         {% if row.year_anchor %}
                         <span id="{{ row.year_anchor }}" class="year-anchor-target" aria-hidden="true"></span>
                         {% endif %}
                         {{ d|date:'M. j, Y' }}
+                        {% if row.is_future_row %}
+                        <span class="badge text-bg-secondary ms-1">Future-dated</span>
+                        {% endif %}
                     </td>
-                    <td class="text-end">{{ row.glider_tows }}</td>
+                    <td class="text-end">
+                        {% if row.glider_tows is not None %}
+                            {{ row.glider_tows }}
+                        {% else %}
+                            <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
 
                     {# Decimal hours #}
 
-                    <td class="text-end">{{ row.day_hours|floatformat:1 }}</td>
-                    <td class="text-end">{{ row.cum_hours|floatformat:1 }}</td>
+                    <td class="text-end">
+                        {% if row.day_hours is not None %}
+                            {{ row.day_hours|floatformat:1 }}
+                        {% else %}
+                            <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        {% if row.cum_hours is not None %}
+                            {{ row.cum_hours|floatformat:1 }}
+                        {% else %}
+                            <span class="text-muted">—</span>
+                        {% endif %}
+                    </td>
                     {% if object_type == "towplane" %}
                         <td class="text-end">
                             {% if row.towpilots %}
@@ -114,7 +261,39 @@
                         </ul>
                         {% endif %}
 
-                        {% if not row.issues and not row.deadlines %}
+                        {% if row.oil %}
+                        <div class="mb-1 fw-semibold">Oil added</div>
+                        {% for add in row.oil %}
+                        <div class="mb-1">
+                            {{ add.quantity|floatformat:1 }} {{ add.get_unit_display }}
+                            {% if add.tach_at_time is not None %} — tach {{ add.tach_at_time|floatformat:1 }}{% endif %}
+                            {% if add.note %} — {{ add.note }}{% endif %}
+                            {% if add.entered_by %}
+                                <small class="text-muted">(entered by {{ add.entered_by.get_full_name|default:add.entered_by.username }})</small>
+                            {% endif %}
+                            {% if add.updated_by %}
+                                <small class="text-muted">(updated by {{ add.updated_by.get_full_name|default:add.updated_by.username }})</small>
+                            {% endif %}
+                            {% if can_manage_oil %}
+                            <button type="button"
+                                class="btn btn-sm btn-outline-secondary py-0 px-1 ms-1 oil-addition-edit"
+                                aria-label="Edit oil addition"
+                                data-addition-id="{{ add.id }}"
+                                data-date="{{ add.date|date:'Y-m-d' }}"
+                                data-quantity="{{ add.quantity|floatformat:1 }}"
+                                data-unit="{{ add.unit }}"
+                                data-tach="{% if add.tach_at_time is not None %}{{ add.tach_at_time|floatformat:1 }}{% endif %}"
+                                data-note="{{ add.note }}">✏️</button>
+                            <button type="button"
+                                class="btn btn-sm btn-outline-danger py-0 px-1 ms-1 oil-addition-delete"
+                                aria-label="Delete oil addition"
+                                data-addition-id="{{ add.id }}">🗑️</button>
+                            {% endif %}
+                        </div>
+                        {% endfor %}
+                        {% endif %}
+
+                        {% if not row.issues and not row.deadlines and not row.oil %}
                         <span class="text-muted">—</span>
                         {% endif %}
                     </td>
@@ -178,6 +357,224 @@
                     });
                 </script>
 </div>
+
+{% if can_add_oil or can_manage_oil %}
+<!-- Oil addition modal (add: any active member; edit: webmaster/meister) -->
+<div class="modal fade" id="oilAdditionModal" tabindex="-1" aria-labelledby="oilAdditionModalLabel" aria-hidden="true"
+    data-today="{{ club_today_iso }}"
+    data-current-tach="{% if oil_summary.current_tach is not None %}{{ oil_summary.current_tach|floatformat:1 }}{% endif %}"
+    data-add-url="{% url 'logsheet:add_towplane_oil_addition' towplane_id=object.pk %}"
+    data-update-url="{% url 'logsheet:update_towplane_oil_addition' addition_id=0 %}"
+    data-delete-url="{% url 'logsheet:delete_towplane_oil_addition' addition_id=0 %}">
+    <div class="modal-dialog">
+        <form class="modal-content" id="oilAdditionForm">
+            <div class="modal-header">
+                <h5 class="modal-title" id="oilAdditionModalLabel">Add oil addition</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="oil-addition-error" class="alert alert-danger py-1 px-2 small d-none" role="alert"></div>
+                <input type="hidden" name="addition_id" id="oil-addition-id" value="">
+                <div class="mb-3">
+                    <label for="oil-addition-date" class="form-label">Date <span class="text-danger">*</span></label>
+                    <input type="date" class="form-control" id="oil-addition-date" name="date" required>
+                    <div class="form-text">Date the oil was added (club-local). Future dates are rejected.</div>
+                </div>
+                <div class="row g-2">
+                    <div class="col-6 mb-3">
+                        <label for="oil-addition-quantity" class="form-label">Quantity <span class="text-danger">*</span></label>
+                        <input type="number" class="form-control" id="oil-addition-quantity" name="quantity"
+                            step="0.1" min="0.1" max="9999.9" required>
+                    </div>
+                    <div class="col-6 mb-3">
+                        <label for="oil-addition-unit" class="form-label">Unit</label>
+                        <select class="form-select" id="oil-addition-unit" name="unit">
+                            {% for unit in oil_units %}
+                            <option value="{{ unit.value }}">{{ unit.label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label for="oil-addition-tach" class="form-label">Tach reading (optional)</label>
+                    <input type="number" class="form-control" id="oil-addition-tach" name="tach_at_time"
+                        step="0.1" min="0" max="9999999.9">
+                </div>
+                <div class="mb-3">
+                    <label for="oil-addition-note" class="form-label">Note (optional)</label>
+                    <input type="text" class="form-control" id="oil-addition-note" name="note" maxlength="500">
+                </div>
+                <small class="text-muted">
+                    Oil top-ups appear as logbook events. They never change the oil-change due reading.
+                </small>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="oil-addition-submit-btn">Save oil addition</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Bootstrap Toast for success messages -->
+<div class="position-fixed bottom-0 end-0 p-3" style="z-index: 11">
+    <div id="successToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
+        <div class="toast-header bg-success text-white">
+            <strong class="me-auto">✓ Success</strong>
+            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="toast" aria-label="Close"></button>
+        </div>
+        <div class="toast-body" id="toast-message"></div>
+    </div>
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        {% if can_add_oil or can_manage_oil %}
+        var csrfToken = (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
+        var modalEl = document.getElementById('oilAdditionModal');
+        var oilModal = new bootstrap.Modal(modalEl);
+        var oilForm = document.getElementById('oilAdditionForm');
+        var oilError = document.getElementById('oil-addition-error');
+        var oilSubmitBtn = document.getElementById('oil-addition-submit-btn');
+        var oilTitle = document.getElementById('oilAdditionModalLabel');
+
+        function showOilToast(message) {
+            document.getElementById('toast-message').textContent = message;
+            new bootstrap.Toast(document.getElementById('successToast')).show();
+        }
+
+        function parseJsonResponse(response) {
+            var contentType = response.headers.get('content-type') || '';
+            if (!contentType.includes('application/json')) {
+                return Promise.reject(new Error('Request failed with status ' + response.status));
+            }
+            return response.json().then(function (data) {
+                if (!response.ok) {
+                    throw new Error((data && (data.error || data.message)) ||
+                        ('Request failed with status ' + response.status));
+                }
+                if (!data) {
+                    throw new Error('Invalid server response. Please try again.');
+                }
+                return data;
+            });
+        }
+
+        var addBtn = document.getElementById('add-oil-addition-btn');
+        if (addBtn) {
+            addBtn.addEventListener('click', function () {
+                oilForm.reset();
+                document.getElementById('oil-addition-id').value = '';
+                document.getElementById('oil-addition-date').value = modalEl.dataset.today || '';
+                document.getElementById('oil-addition-tach').value = modalEl.dataset.currentTach || '';
+                oilTitle.textContent = 'Add oil addition';
+                oilSubmitBtn.textContent = 'Save oil addition';
+                oilError.classList.add('d-none');
+                oilModal.show();
+            });
+        }
+
+        document.querySelectorAll('.oil-addition-edit').forEach(function (button) {
+            button.addEventListener('click', function () {
+                document.getElementById('oil-addition-id').value = this.dataset.additionId;
+                document.getElementById('oil-addition-date').value = this.dataset.date || '';
+                document.getElementById('oil-addition-quantity').value = this.dataset.quantity || '';
+                document.getElementById('oil-addition-unit').value = this.dataset.unit || '';
+                document.getElementById('oil-addition-tach').value = this.dataset.tach || '';
+                document.getElementById('oil-addition-note').value = this.dataset.note || '';
+                oilTitle.textContent = 'Edit oil addition';
+                oilSubmitBtn.textContent = 'Save changes';
+                oilError.classList.add('d-none');
+                oilModal.show();
+            });
+        });
+
+        oilForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            oilError.classList.add('d-none');
+            oilSubmitBtn.disabled = true;
+            oilSubmitBtn.textContent = 'Saving...';
+
+            var additionId = document.getElementById('oil-addition-id').value;
+            var url = additionId
+                ? modalEl.dataset.updateUrl.replace('/0/', '/' + additionId + '/')
+                : modalEl.dataset.addUrl;
+
+            fetch(url, {
+                method: 'POST',
+                body: new FormData(this),
+                headers: {
+                    'X-CSRFToken': csrfToken,
+                    'X-Requested-With': 'XMLHttpRequest'
+                }
+            })
+                .then(parseJsonResponse)
+                .then(function (data) {
+                    if (data.success) {
+                        oilModal.hide();
+                        showOilToast(data.message || 'Oil addition saved.');
+                        // New/changed entries alter the Events column and totals.
+                        setTimeout(function () { location.reload(); }, 1000);
+                    } else {
+                        oilError.textContent = data.error || data.message || 'An error occurred. Please try again.';
+                        oilError.classList.remove('d-none');
+                    }
+                })
+                .catch(function (error) {
+                    oilError.textContent = error.message || 'An error occurred. Please try again.';
+                    oilError.classList.remove('d-none');
+                })
+                .finally(function () {
+                    oilSubmitBtn.disabled = false;
+                    oilSubmitBtn.textContent = document.getElementById('oil-addition-id').value
+                        ? 'Save changes' : 'Save oil addition';
+                });
+        });
+
+        document.querySelectorAll('.oil-addition-delete').forEach(function (button) {
+            button.addEventListener('click', function () {
+                var additionId = this.dataset.additionId;
+                if (!window.confirm('Delete this oil addition? This cannot be undone.')) {
+                    return;
+                }
+                var url = modalEl.dataset.deleteUrl.replace('/0/', '/' + additionId + '/');
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRFToken': csrfToken,
+                        'X-Requested-With': 'XMLHttpRequest'
+                    }
+                })
+                    .then(parseJsonResponse)
+                    .then(function (data) {
+                        if (data.success) {
+                            showOilToast(data.message || 'Oil addition deleted.');
+                            setTimeout(function () { location.reload(); }, 1000);
+                        } else {
+                            window.alert(data.error || data.message || 'An error occurred. Please try again.');
+                        }
+                    })
+                    .catch(function (error) {
+                        window.alert(error.message || 'An error occurred. Please try again.');
+                    });
+            });
+        });
+        {% endif %}
+
+        // Show the range date inputs only when "Custom range" is selected.
+        var periodSelect = document.getElementById('oil-period-select');
+        if (periodSelect) {
+            periodSelect.addEventListener('change', function () {
+                var show = periodSelect.value === 'range';
+                document.querySelectorAll('.oil-range-field').forEach(function (field) {
+                    field.classList.toggle('d-none', !show);
+                });
+            });
+        }
+    });
+</script>
+{% endif %}
+
 <!-- Back to Top Button -->
 <button class="back-to-top" onclick="document.getElementById('top').scrollIntoView({behavior: 'smooth'})"
     title="Back to Top">

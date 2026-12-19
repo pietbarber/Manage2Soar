@@ -1,0 +1,583 @@
+"""
+Tests for dated oil top-up history (OilAddition, Issue #1224 Part C).
+
+Covers:
+- AuthZ: any ACTIVE member may add; only webmasters and the towplane's
+  aircraft meister may edit/delete; anonymous users are redirected;
+  inactive members get 403 (site's standard active-member guard).
+- Server-side validation: units, quantity (rounds to 1dp, rejects
+  zero-rounding), optional tach, dates (ISO, not future, retrospective OK).
+- Attribution: entered_by on create, updated_by on edit, entered_by kept.
+- Top-ups never alter next_oil_change_due or the oil summary.
+- Logbook integration: Events column entries, synthetic oil-only rows.
+- Period filter + per-unit totals: since-change/year/all/range, range
+  inclusivity, and server-side refusal of invalid/reversed/future ranges
+  and hand-supplied since-change without a recorded change date.
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.contrib.auth.models import Group
+from django.test import Client, TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from logsheet.models import (
+    AircraftMeister,
+    Airfield,
+    Logsheet,
+    OilAddition,
+    Towplane,
+    TowplaneCloseout,
+)
+from members.models import Member
+
+
+class OilAdditionTestCase(TestCase):
+    """Shared fixtures/helpers for the oil top-up tests."""
+
+    def setUp(self):
+        self.pilot = Member.objects.create_user(
+            username="oil_pilot",
+            password="testpass123",
+            first_name="Perry",
+            last_name="Pilot",
+            membership_status="Full Member",
+        )
+        self.webmaster = Member.objects.create_user(
+            username="oil_webmaster",
+            password="testpass123",
+            first_name="Wendy",
+            last_name="Webmaster",
+            membership_status="Full Member",
+        )
+        group, _created = Group.objects.get_or_create(name="Webmasters")
+        self.webmaster.groups.add(group)
+
+        self.meister = Member.objects.create_user(
+            username="oil_meister",
+            password="testpass123",
+            first_name="Marty",
+            last_name="Meister",
+            membership_status="Full Member",
+        )
+
+        self.other_towplane = Towplane.objects.create(
+            name="Other Pawnee", n_number="N999OP", is_active=True
+        )
+        self.other_meister = Member.objects.create_user(
+            username="other_meister",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+
+        self.towplane = Towplane.objects.create(
+            name="Topup Pawnee",
+            n_number="N1224TU",
+            is_active=True,
+            next_oil_change_due=Decimal("1000.0"),
+        )
+        AircraftMeister.objects.create(towplane=self.towplane, member=self.meister)
+        AircraftMeister.objects.create(
+            towplane=self.other_towplane, member=self.other_meister
+        )
+
+        self.airfield = Airfield.objects.create(name="Topup Field", identifier="TOPU")
+
+        self.inactive = Member.objects.create_user(
+            username="oil_inactive",
+            password="testpass123",
+            membership_status="Inactive",
+        )
+
+        self.add_url = reverse(
+            "logsheet:add_towplane_oil_addition",
+            kwargs={"towplane_id": self.towplane.pk},
+        )
+        self.logbook_url = reverse("logsheet:towplane_logbook", args=[self.towplane.pk])
+
+    def update_url(self, addition_id):
+        return reverse(
+            "logsheet:update_towplane_oil_addition",
+            kwargs={"addition_id": addition_id},
+        )
+
+    def delete_url(self, addition_id):
+        return reverse(
+            "logsheet:delete_towplane_oil_addition",
+            kwargs={"addition_id": addition_id},
+        )
+
+    def login(self, member):
+        client = Client()
+        client.force_login(member)
+        return client
+
+    def make_addition(self, **overrides):
+        defaults = dict(
+            towplane=self.towplane,
+            date=timezone.localdate(),
+            quantity=Decimal("4.0"),
+            unit="usqt",
+            entered_by=self.pilot,
+        )
+        defaults.update(overrides)
+        return OilAddition.objects.create(**defaults)
+
+    def valid_post(self, **overrides):
+        data = {
+            "date": timezone.localdate().isoformat(),
+            "quantity": "4.0",
+            "unit": "usqt",
+        }
+        data.update(overrides)
+        return data
+
+
+class OilAdditionCreateAuthTests(OilAdditionTestCase):
+    def test_active_member_can_add(self):
+        response = self.login(self.pilot).post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["addition"]["quantity"], "4.0")
+        self.assertEqual(payload["addition"]["entered_by"], "Perry Pilot")
+
+        addition = OilAddition.objects.get()
+        self.assertEqual(addition.entered_by, self.pilot)
+        self.assertIsNone(addition.updated_by)
+
+    def test_anonymous_cannot_add(self):
+        response = Client().post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_inactive_member_cannot_add(self):
+        # An "Inactive" membership syncs the Django account to is_active=False,
+        # which Django's session backend treats as anonymous — so the standard
+        # active-member guard redirects to login rather than rendering 403.
+        response = self.login(self.inactive).post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_non_active_membership_status_gets_403(self):
+        # The guard's explicit 403 branch: an authenticated account whose
+        # membership status is not active (set via queryset update so the
+        # account's is_active flag was not synced down).
+        Member.objects.filter(pk=self.pilot.pk).update(membership_status="Inactive")
+
+        response = self.login(self.pilot).post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_inactive_towplane_is_404(self):
+        self.towplane.is_active = False
+        self.towplane.save()
+        response = self.login(self.pilot).post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 404)
+
+    def test_get_not_allowed(self):
+        response = self.login(self.pilot).get(self.add_url)
+        self.assertEqual(response.status_code, 405)
+
+
+class OilAdditionValidationTests(OilAdditionTestCase):
+    def _post(self, **overrides):
+        client = self.login(self.pilot)
+        return client.post(self.add_url, self.valid_post(**overrides))
+
+    def test_invalid_unit_rejected(self):
+        response = self._post(unit="gallons")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Invalid unit", response.json()["error"])
+
+    def test_liters_unit_accepted(self):
+        response = self._post(unit="L", quantity="2.0")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OilAddition.objects.get().unit, "L")
+
+    def test_quantity_rounds_to_one_decimal(self):
+        response = self._post(quantity="4.04")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OilAddition.objects.get().quantity, Decimal("4.0"))
+
+    def test_quantity_rounding_to_zero_rejected(self):
+        response = self._post(quantity="0.04")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("greater than zero", response.json()["error"])
+
+    def test_zero_and_negative_quantity_rejected(self):
+        for raw in ("0", "-2.0"):
+            with self.subTest(raw=raw):
+                response = self._post(quantity=raw)
+                self.assertEqual(response.status_code, 400)
+
+    def test_over_max_quantity_rejected(self):
+        response = self._post(quantity="10000.0")
+        self.assertEqual(response.status_code, 400)
+
+    def test_nonfinite_quantity_rejected(self):
+        for raw in ("NaN", "Infinity"):
+            with self.subTest(raw=raw):
+                response = self._post(quantity=raw)
+                self.assertEqual(response.status_code, 400)
+
+    def test_missing_quantity_rejected(self):
+        response = self._post(quantity="")
+        self.assertEqual(response.status_code, 400)
+
+    def test_future_date_rejected(self):
+        future = timezone.localdate() + timedelta(days=1)
+        response = self._post(date=future.isoformat())
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("future", response.json()["error"])
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_malformed_date_rejected(self):
+        response = self._post(date="06/12/2026")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("YYYY-MM-DD", response.json()["error"])
+
+    def test_missing_date_rejected(self):
+        response = self._post(date="")
+        self.assertEqual(response.status_code, 400)
+
+    def test_retrospective_date_stored_as_entered(self):
+        past = timezone.localdate() - timedelta(days=45)
+        response = self._post(date=past.isoformat())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OilAddition.objects.get().date, past)
+
+    def test_tach_optional(self):
+        response = self._post()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(OilAddition.objects.get().tach_at_time)
+
+    def test_negative_tach_rejected(self):
+        response = self._post(tach_at_time="-1.0")
+        self.assertEqual(response.status_code, 400)
+
+    def test_nonfinite_tach_rejected(self):
+        response = self._post(tach_at_time="NaN")
+        self.assertEqual(response.status_code, 400)
+
+    def test_valid_tach_stored(self):
+        response = self._post(tach_at_time="520.3")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(OilAddition.objects.get().tach_at_time, Decimal("520.3"))
+
+    def test_note_too_long_rejected(self):
+        response = self._post(note="x" * 501)
+        self.assertEqual(response.status_code, 400)
+
+    def test_adding_never_changes_oil_change_status(self):
+        self._post(quantity="6.0", tach_at_time="990.0")
+        self.towplane.refresh_from_db()
+        self.assertEqual(self.towplane.next_oil_change_due, Decimal("1000.0"))
+        self.assertIsNone(self.towplane.last_oil_change_date)
+        self.assertIsNone(self.towplane.last_oil_change_tach)
+
+
+class OilAdditionEditDeleteAuthTests(OilAdditionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.addition = self.make_addition()
+
+    def test_meister_can_edit(self):
+        response = self.login(self.meister).post(
+            self.update_url(self.addition.pk),
+            self.valid_post(quantity="5.0", unit="L"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Oil addition updated.")
+
+        self.addition.refresh_from_db()
+        self.assertEqual(self.addition.quantity, Decimal("5.0"))
+        self.assertEqual(self.addition.unit, "L")
+
+    def test_edit_keeps_entered_by_and_records_updated_by(self):
+        self.login(self.meister).post(
+            self.update_url(self.addition.pk), self.valid_post(quantity="5.0")
+        )
+        self.addition.refresh_from_db()
+        self.assertEqual(self.addition.entered_by, self.pilot)
+        self.assertEqual(self.addition.updated_by, self.meister)
+
+    def test_webmaster_can_edit_and_delete(self):
+        client = self.login(self.webmaster)
+
+        edit = client.post(
+            self.update_url(self.addition.pk), self.valid_post(note="fixed")
+        )
+        self.assertEqual(edit.status_code, 200)
+
+        delete = client.post(self.delete_url(self.addition.pk))
+        self.assertEqual(delete.status_code, 200)
+        self.assertTrue(delete.json()["success"])
+        self.assertFalse(OilAddition.objects.filter(pk=self.addition.pk).exists())
+
+    def test_plain_member_cannot_edit_or_delete(self):
+        client = self.login(self.pilot)
+        edit = client.post(
+            self.update_url(self.addition.pk), self.valid_post(quantity="9.0")
+        )
+        self.assertEqual(edit.status_code, 403)
+        self.assertIn("not authorized", edit.json()["error"])
+
+        delete = client.post(self.delete_url(self.addition.pk))
+        self.assertEqual(delete.status_code, 403)
+        self.assertTrue(OilAddition.objects.filter(pk=self.addition.pk).exists())
+
+    def test_meister_of_other_towplane_cannot_edit_or_delete(self):
+        client = self.login(self.other_meister)
+        edit = client.post(
+            self.update_url(self.addition.pk), self.valid_post(quantity="9.0")
+        )
+        self.assertEqual(edit.status_code, 403)
+
+        delete = client.post(self.delete_url(self.addition.pk))
+        self.assertEqual(delete.status_code, 403)
+
+    def test_anonymous_and_inactive_blocked_on_edit_and_delete(self):
+        anon = Client()
+        self.assertEqual(
+            anon.post(self.update_url(self.addition.pk), self.valid_post()).status_code,
+            302,
+        )
+        self.assertEqual(anon.post(self.delete_url(self.addition.pk)).status_code, 302)
+
+        # Deactivated account: the session backend treats the user as
+        # anonymous, so the guard redirects to login (see
+        # OilAdditionCreateAuthTests.test_inactive_member_cannot_add).
+        inactive = self.login(self.inactive)
+        self.assertEqual(
+            inactive.post(
+                self.update_url(self.addition.pk), self.valid_post()
+            ).status_code,
+            302,
+        )
+        self.assertEqual(
+            inactive.post(self.delete_url(self.addition.pk)).status_code, 302
+        )
+        self.assertEqual(self.addition.note, "")
+
+    def test_edit_validates_like_create(self):
+        response = self.login(self.meister).post(
+            self.update_url(self.addition.pk), self.valid_post(unit="pints")
+        )
+        self.assertEqual(response.status_code, 400)
+        self.addition.refresh_from_db()
+        self.assertEqual(self.addition.unit, "usqt")
+
+    def test_edit_never_changes_oil_change_status(self):
+        self.login(self.webmaster).post(
+            self.update_url(self.addition.pk), self.valid_post(quantity="2.0")
+        )
+        self.towplane.refresh_from_db()
+        self.assertEqual(self.towplane.next_oil_change_due, Decimal("1000.0"))
+
+
+class OilAdditionLogbookIntegrationTests(OilAdditionTestCase):
+    def _get_logbook(self, query=""):
+        client = self.login(self.pilot)
+        return client.get(f"{self.logbook_url}{query}")
+
+    def test_addition_appears_on_flight_day_events(self):
+        flight_day = timezone.localdate()
+        logsheet = Logsheet.objects.create(
+            log_date=flight_day,
+            airfield=self.airfield,
+            duty_officer=self.pilot,
+            created_by=self.pilot,
+        )
+        TowplaneCloseout.objects.create(
+            logsheet=logsheet,
+            towplane=self.towplane,
+            start_tach=100.0,
+            end_tach=101.0,
+            tach_time=1.0,
+        )
+        self.make_addition(quantity=Decimal("4.0"), note="pre-tow top")
+
+        response = self._get_logbook()
+        row = response.context["daily"][0]
+        self.assertEqual(len(row["oil"]), 1)
+        self.assertEqual(row["oil"][0].quantity, Decimal("4.0"))
+
+        # Events column renders quantity, unit, tach/note and attribution.
+        self.assertContains(response, "4.0")
+        self.assertContains(response, "pre-tow top")
+        self.assertContains(response, "Perry Pilot")
+
+    def test_oil_only_day_creates_synthetic_row(self):
+        addition_day = timezone.localdate() - timedelta(days=2)
+        self.make_addition(date=addition_day)
+
+        response = self._get_logbook()
+        daily = response.context["daily"]
+        self.assertEqual(len(daily), 1)
+        row = daily[0]
+        self.assertTrue(row["deadline_only"])
+        self.assertIsNone(row["glider_tows"])
+        self.assertIsNone(row["day_hours"])
+        self.assertIsNone(row["cum_hours"])
+
+    def test_events_shown_regardless_of_period_filter(self):
+        """The period filter governs totals only, not the Events column."""
+        old_day = timezone.localdate() - timedelta(days=400)
+        self.make_addition(date=old_day)
+
+        response = self._get_logbook("?oil_period=year")
+        row = next(r for r in response.context["daily"] if r["day"] == old_day)
+        self.assertEqual(len(row["oil"]), 1)
+
+    def test_manage_buttons_only_for_managers(self):
+        addition = self.make_addition()
+
+        pilot_page = self._get_logbook()
+        self.assertFalse(pilot_page.context["can_manage_oil"])
+        # The shared modal JS (gated on can_add_oil, which every active
+        # member has) also mentions the button classes and "Edit oil
+        # addition", so assert on the per-row rendered button markup.
+        self.assertNotContains(pilot_page, f'data-addition-id="{addition.pk}"')
+
+        meister_page = self.login(self.meister).get(self.logbook_url)
+        self.assertTrue(meister_page.context["can_manage_oil"])
+        self.assertContains(meister_page, f'data-addition-id="{addition.pk}"')
+
+
+class OilTotalsPeriodFilterTests(OilAdditionTestCase):
+    def _get_totals(self, query=""):
+        client = self.login(self.pilot)
+        return client.get(f"{self.logbook_url}{query}").context["oil_totals"]
+
+    def test_default_period_since_change_when_recorded(self):
+        change_date = timezone.localdate() - timedelta(days=30)
+        self.towplane.last_oil_change_date = change_date
+        self.towplane.save()
+        self.make_addition(date=change_date + timedelta(days=5))
+
+        totals = self._get_totals()
+        self.assertEqual(totals["period"], "since-change")
+        self.assertIsNone(totals["error"])
+        self.assertTrue(totals["same_day_note"])
+
+    def test_default_period_year_without_change_date(self):
+        totals = self._get_totals()
+        self.assertEqual(totals["period"], "year")
+        self.assertIsNone(totals["error"])
+        self.assertFalse(totals["same_day_note"])
+        # The UI cannot offer since-change without a recorded date.
+        option = next(
+            o for o in totals["period_options"] if o["value"] == "since-change"
+        )
+        self.assertTrue(option["disabled"])
+
+    def test_invalid_period_falls_back_to_default(self):
+        totals = self._get_totals("?oil_period=decade")
+        self.assertEqual(totals["period"], "year")
+
+    def test_hand_supplied_since_change_without_change_date_refused(self):
+        totals = self._get_totals("?oil_period=since-change")
+        self.assertEqual(totals["period"], "year")
+        self.assertIsNotNone(totals["error"])
+        self.assertIn("not recorded", totals["error"])
+
+    def test_totals_are_per_unit(self):
+        change_date = timezone.localdate() - timedelta(days=10)
+        self.towplane.last_oil_change_date = change_date
+        self.towplane.save()
+        self.make_addition(
+            date=change_date + timedelta(days=1), quantity=Decimal("4.0"), unit="usqt"
+        )
+        self.make_addition(
+            date=change_date + timedelta(days=2), quantity=Decimal("2.0"), unit="L"
+        )
+        self.make_addition(
+            date=change_date + timedelta(days=3), quantity=Decimal("1.0"), unit="usqt"
+        )
+
+        totals = self._get_totals("?oil_period=since-change")
+        by_unit = {t["unit"]: t for t in totals["totals"]}
+        self.assertEqual(by_unit["usqt"]["total"], "5.0")
+        self.assertEqual(by_unit["usqt"]["count"], 2)
+        self.assertEqual(by_unit["L"]["total"], "2.0")
+        self.assertEqual(by_unit["L"]["count"], 1)
+
+    def test_since_change_includes_additions_on_change_date(self):
+        change_date = timezone.localdate() - timedelta(days=10)
+        self.towplane.last_oil_change_date = change_date
+        self.towplane.save()
+        self.make_addition(date=change_date, quantity=Decimal("3.0"))
+        self.make_addition(
+            date=change_date - timedelta(days=1), quantity=Decimal("9.0")
+        )
+
+        totals = self._get_totals("?oil_period=since-change")
+        self.assertEqual(len(totals["totals"]), 1)
+        self.assertEqual(totals["totals"][0]["total"], "3.0")
+
+    def test_year_filter_excludes_last_year(self):
+        last_year = date(timezone.localdate().year - 1, 6, 15)
+        self.make_addition(date=last_year, quantity=Decimal("2.0"))
+
+        totals = self._get_totals("?oil_period=year")
+        self.assertEqual(totals["totals"], [])
+
+        totals_all = self._get_totals("?oil_period=all")
+        self.assertEqual(totals_all["totals"][0]["total"], "2.0")
+
+    def test_range_includes_both_boundary_days(self):
+        today = timezone.localdate()
+        day_from = today - timedelta(days=4)
+        day_to = today - timedelta(days=1)
+        self.make_addition(date=day_from, quantity=Decimal("1.0"))
+        self.make_addition(date=day_to, quantity=Decimal("2.0"))
+        self.make_addition(date=day_from - timedelta(days=1), quantity=Decimal("8.0"))
+        self.make_addition(date=today, quantity=Decimal("9.0"))
+
+        totals = self._get_totals(
+            f"?oil_period=range&from={day_from.isoformat()}&to={day_to.isoformat()}"
+        )
+        self.assertEqual(totals["period"], "range")
+        self.assertEqual(totals["from"], day_from)
+        self.assertEqual(totals["to"], day_to)
+        self.assertIsNone(totals["error"])
+        self.assertEqual(totals["totals"][0]["total"], "3.0")
+
+    def test_reversed_range_rejected_with_fallback(self):
+        today = timezone.localdate()
+        totals = self._get_totals(
+            f"?oil_period=range&from={today.isoformat()}&to={(today - timedelta(days=3)).isoformat()}"
+        )
+        self.assertEqual(totals["period"], "year")
+        self.assertIn("after the end date", totals["error"])
+
+    def test_malformed_range_rejected_with_fallback(self):
+        totals = self._get_totals("?oil_period=range&from=not-a-date&to=2026-06-01")
+        self.assertEqual(totals["period"], "year")
+        self.assertIn("valid start and end dates", totals["error"])
+
+    def test_missing_range_bounds_rejected_with_fallback(self):
+        totals = self._get_totals("?oil_period=range&from=2026-01-01")
+        self.assertEqual(totals["period"], "year")
+        self.assertIsNotNone(totals["error"])
+
+    def test_future_range_rejected_with_fallback(self):
+        today = timezone.localdate()
+        totals = self._get_totals(
+            f"?oil_period=range&from={today.isoformat()}&to={(today + timedelta(days=2)).isoformat()}"
+        )
+        self.assertEqual(totals["period"], "year")
+        self.assertIn("future", totals["error"])
+
+    def test_range_fallback_respects_recorded_change_date(self):
+        """With a change date recorded, the fallback default is since-change."""
+        change_date = timezone.localdate() - timedelta(days=30)
+        self.towplane.last_oil_change_date = change_date
+        self.towplane.save()
+
+        totals = self._get_totals("?oil_period=range&from=bogus")
+        self.assertEqual(totals["period"], "since-change")
+        self.assertIsNotNone(totals["error"])

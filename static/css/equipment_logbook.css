@@ -6,3 +6,13 @@
     text-align: left;
     vertical-align: top;
 }
+
+/* Issue #1224: future-dated logbook rows.
+   Bootstrap's .table paints each cell via --bs-table-bg, so a background on
+   <tr> alone never shows — set the variable on the cells instead. Using the
+   theme variables (not a prefers-color-scheme query) keeps the row in step
+   with the site's active Bootstrap theme, including data-bs-theme="dark". */
+.logbook-row-future > * {
+    --bs-table-bg: var(--bs-tertiary-bg);
+    --bs-table-color: var(--bs-secondary-color);
+}

@@ -150,6 +150,21 @@ urlpatterns = [
         views.towplane_logbook,
         name="towplane_logbook",
     ),
+    path(
+        "equipment/towplane/<int:towplane_id>/oil-additions/add/",
+        views.add_towplane_oil_addition,
+        name="add_towplane_oil_addition",
+    ),
+    path(
+        "equipment/towplane/oil-additions/<int:addition_id>/update/",
+        views.update_towplane_oil_addition,
+        name="update_towplane_oil_addition",
+    ),
+    path(
+        "equipment/towplane/oil-additions/<int:addition_id>/delete/",
+        views.delete_towplane_oil_addition,
+        name="delete_towplane_oil_addition",
+    ),
     # AJAX API endpoint for duty assignment lookup
     path("api/duty-assignment/", views.api_duty_assignment, name="api_duty_assignment"),
     path(
