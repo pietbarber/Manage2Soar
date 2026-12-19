@@ -111,13 +111,31 @@
     - name: Require authenticated SMTP credentials for trusted Django submission
       ansible.builtin.assert:
         that:
-          - vault_email_host_password | default('') | trim | length > 0
-          - vault_email_host_password | default('') is not match('(?i)^change_me')
-        fail_msg: "Set a private vault_email_host_password for Django's local Postfix login. The example placeholder is not valid."
+          - m2s_local_submission_password | trim | length > 0
+          - m2s_local_submission_password is not match('(?i)^change_me')
+        fail_msg: "Set a private vault_local_submission_password for Django's local Postfix login. The example placeholder is not valid."
       when: (m2s_use_local_list_submission | bool) or (m2s_django_uses_postfix_auth | bool)
       tags: [app, application, mail, postfix]
 
+    - name: Read the SMTP host from the active Django environment
+      ansible.builtin.shell:
+        cmd: |
+          if [ -f {{ (m2s_app_home ~ '/app/.env') | quote }} ]; then
+            awk '/^EMAIL_HOST=/ { host = substr($0, 12) } END { print host }' \
+              {{ (m2s_app_home ~ '/app/.env') | quote }}
+          fi
+      register: m2s_active_smtp_host
+      changed_when: false
+      check_mode: false
+      when:
+        - m2s_use_local_list_submission | bool
+        - ansible_run_tags | intersect(['all', 'tagged', 'app', 'application', 'mail', 'postfix']) | length > 0
+      tags: [always]
+
     - name: Require an explicit relay decision for an external SMTP cutover
+      vars:
+        active_host: "{{ m2s_active_smtp_host.stdout | trim | lower | default(m2s_email_host | lower, true) }}"
+        local_hosts: "{{ ['localhost', '127.0.0.1', '::1', (mail_hostname | default(m2s_domain) | lower)] }}"
       ansible.builtin.assert:
         that: (smtp_relay_host | default('') | trim | length > 0) or (m2s_allow_direct_mail_delivery | bool)
         fail_msg: >-
@@ -126,8 +144,10 @@
           or set m2s_allow_direct_mail_delivery to true if direct delivery is intended.
       when:
         - m2s_use_local_list_submission | bool
-        - not (m2s_smtp_host_is_local | bool)
-      tags: [app, application, mail, postfix]
+        - ansible_run_tags | intersect(['all', 'tagged', 'app', 'application', 'mail', 'postfix']) | length > 0
+        - active_host not in local_hosts
+        - not ((m2s_smtp_host_is_local | bool) and active_host == (m2s_email_host | lower))
+      tags: [always]
 
     - name: Require outbound relay credentials before the SMTP cutover
       ansible.builtin.assert:
@@ -166,7 +186,7 @@
         postfix_filter_group_defer_migration: true
         smtp_auth_users: >-
           {{ [{'username': m2s_email_username | default('m2s-app'),
-               'password': vault_email_host_password}]
+               'password': m2s_local_submission_password}]
              if (m2s_use_local_list_submission | bool) or (m2s_django_uses_postfix_auth | bool)
              else [] }}
       when: mail_server_enabled | default(false) | bool
@@ -302,24 +322,119 @@
       when: m2s_stage_mail_environment | bool
       tags: [app, application]
 
-    - name: Check Postfix routing for the closeout address before activation
-      # The initial sync may need the new Django API settings. Until aliases
-      # are available, the domain must be local so Postfix defers missing
-      # aliases instead of relaying the unexpanded address upstream.
-      vars:
-        alias_address: "{{ m2s_closeout_alias.stdout | trim }}"
-        sync_deferred: "{{ m2s_mail_sync_initial_deferred | default(false) | bool }}"
-        map_key: "{{ alias_address.split('@')[-1] if sync_deferred | bool else alias_address }}"
-        lookup_map: "{{ 'virtual_domains' if sync_deferred | bool else 'virtual' }}"
+    - name: Bootstrap the list API without switching to the pending SMTP route
+      when:
+        - m2s_mail_sync_initial_deferred | default(false) | bool
+        - not ansible_check_mode
+      tags: [app, application]
+      block:
+        - name: Initialize the active Django environment on a fresh host
+          ansible.builtin.template:
+            src: "{{ playbook_dir }}/../roles/m2s-app/templates/env.j2"
+            dest: "{{ m2s_app_home }}/app/.env"
+            owner: "{{ m2s_app_user }}"
+            group: "{{ m2s_app_group }}"
+            mode: "0600"
+            force: false
+          vars:
+            m2s_stage_mail_environment: false
+          diff: false
+          register: m2s_initial_environment
+
+        - name: Publish the staged application settings with the previous SMTP connection
+          ansible.builtin.command:
+            argv:
+              - "{{ m2s_venv_path }}/bin/python"
+              - -c
+              - |
+                import os
+                import tempfile
+                from pathlib import Path
+
+                active = Path("app/.env")
+                previous = active.read_text()
+                staged = Path(".env.pending").read_text()
+                smtp_keys = {
+                    "EMAIL_BACKEND", "EMAIL_HOST", "EMAIL_PORT", "EMAIL_USE_TLS",
+                    "EMAIL_USE_SSL", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD",
+                }
+                def smtp_settings(content):
+                    return {
+                        key: value for key, separator, value in
+                        (line.partition("=") for line in content.splitlines())
+                        if separator and key in smtp_keys
+                    }
+
+                old_smtp = smtp_settings(previous)
+                if old_smtp == smtp_settings(staged):
+                    bootstrap = staged
+                else:
+                    lines = [
+                        line for line in staged.splitlines()
+                        if line.partition("=")[0] not in smtp_keys
+                    ]
+                    lines.extend(f"{key}={value}" for key, value in old_smtp.items())
+                    bootstrap = "\n".join(lines) + "\n"
+                if bootstrap == previous:
+                    raise SystemExit
+                output = tempfile.NamedTemporaryFile(mode="w", dir=active.parent, delete=False)
+                try:
+                    with output:
+                        output.write(bootstrap)
+                    os.replace(output.name, active)
+                finally:
+                    Path(output.name).unlink(missing_ok=True)
+                print("environment updated")
+            chdir: "{{ m2s_app_home }}"
+          become_user: "{{ m2s_app_user }}"
+          register: m2s_bootstrap_environment
+          changed_when: m2s_bootstrap_environment.stdout == 'environment updated'
+
+        - name: Activate Django for the initial alias synchronization
+          ansible.builtin.systemd:
+            name: gunicorn
+            state: "{{ 'restarted' if pending_gunicorn_restart.stat.exists or m2s_initial_environment is changed or m2s_bootstrap_environment is changed else 'started' }}"
+            enabled: true
+            daemon_reload: true
+          register: m2s_bootstrap_gunicorn
+
+        - name: Wait for the bootstrapped Django application
+          ansible.builtin.uri: &m2s_django_health_request
+            url: "http://{{ 'localhost' if m2s_gunicorn_bind.startswith('unix:') else m2s_gunicorn_bind | replace('0.0.0.0:', '127.0.0.1:') | replace('[::]:', '[::1]:') }}/health/"
+            unix_socket: "{{ m2s_gunicorn_bind[5:] if m2s_gunicorn_bind.startswith('unix:') else omit }}"
+            headers:
+              Host: "{{ m2s_domain }}"
+            status_code: 200
+            use_proxy: false
+            timeout: 3
+          register: m2s_bootstrap_health
+          retries: 12
+          delay: 5
+          until: m2s_bootstrap_health.status | default(0) == 200
+
+    - name: Sync inbound aliases after Django is ready
+      ansible.builtin.command:
+        argv: ["{{ m2s_sync_dir }}/sync-aliases.py", --require-sync]
+      register: m2s_deferred_sync
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: m2s_deferred_sync.rc == 0
+      when:
+        - m2s_mail_sync_initial_deferred | default(false) | bool
+        - not ansible_check_mode
+      tags: [app, application]
+
+    - name: Verify the exact closeout alias before switching SMTP routes
       ansible.builtin.shell:
         cmd: >-
-          /usr/sbin/postmap -q {{ map_key | quote }}
-          {{ ('hash:' ~ postfix_config_dir ~ '/' ~ lookup_map) | quote }} >/dev/null
+          /usr/sbin/postmap -q {{ m2s_closeout_alias.stdout | trim | quote }}
+          {{ ('hash:' ~ postfix_config_dir ~ '/virtual') | quote }} >/dev/null
       changed_when: false
       when:
         - m2s_stage_mail_environment | bool
         - not ansible_check_mode
-        - alias_address | length > 0
+        - m2s_closeout_alias.stdout | trim | length > 0
       tags: [app, application]
 
     - name: Publish the verified Django environment
@@ -340,7 +455,7 @@
     - name: Activate Gunicorn only after the configured mail route is ready
       ansible.builtin.systemd:
         name: gunicorn
-        state: "{{ 'restarted' if pending_gunicorn_restart.stat.exists or published_django_environment is changed else 'started' }}"
+        state: "{{ 'restarted' if published_django_environment is changed or (pending_gunicorn_restart.stat.exists and not (m2s_bootstrap_gunicorn.changed | default(false))) else 'started' }}"
         enabled: true
         daemon_reload: true
       when:
@@ -349,46 +464,14 @@
       tags: [app, application]
 
     - name: Wait for Django before completing the mail cutover
-      ansible.builtin.uri:
-        url: "http://{{ 'localhost' if m2s_gunicorn_bind.startswith('unix:') else m2s_gunicorn_bind | replace('0.0.0.0:', '127.0.0.1:') | replace('[::]:', '[::1]:') }}/health/"
-        unix_socket: "{{ m2s_gunicorn_bind[5:] if m2s_gunicorn_bind.startswith('unix:') else omit }}"
-        headers:
-          Host: "{{ m2s_domain }}"
-        status_code: 200
-        use_proxy: false
-        timeout: 3
+      ansible.builtin.uri: *m2s_django_health_request
       register: m2s_django_health
       retries: 12
       delay: 5
       until: m2s_django_health.status | default(0) == 200
       when:
         - not ansible_check_mode
-        - (gunicorn_mail_activation is changed) or pending_gunicorn_restart.stat.exists or (m2s_mail_sync_initial_deferred | default(false) | bool)
-      tags: [app, application]
-
-    - name: Sync inbound aliases after Django is ready
-      ansible.builtin.command:
-        argv: ["{{ m2s_sync_dir }}/sync-aliases.py", --require-sync]
-      register: m2s_deferred_sync
-      changed_when: false
-      retries: 3
-      delay: 5
-      until: m2s_deferred_sync.rc == 0
-      when:
-        - m2s_mail_sync_initial_deferred | default(false) | bool
-        - not ansible_check_mode
-      tags: [app, application]
-
-    - name: Verify the exact closeout alias after synchronization
-      ansible.builtin.shell:
-        cmd: >-
-          /usr/sbin/postmap -q {{ m2s_closeout_alias.stdout | trim | quote }}
-          {{ ('hash:' ~ postfix_config_dir ~ '/virtual') | quote }} >/dev/null
-      changed_when: false
-      when:
-        - m2s_mail_sync_initial_deferred | default(false) | bool
-        - not ansible_check_mode
-        - m2s_closeout_alias.stdout | trim | length > 0
+        - (gunicorn_mail_activation is changed) or pending_gunicorn_restart.stat.exists
       tags: [app, application]
 
     - name: Clear pending Gunicorn restart after successful switch

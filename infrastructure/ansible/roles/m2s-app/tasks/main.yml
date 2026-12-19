@@ -350,6 +350,37 @@
       django_environment_files.results[0].stat.checksum !=
       (django_environment_files.results[1].stat.checksum | default(''))
 
+- name: Detect Gunicorn configuration changes before replacing files
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "0644"
+  loop:
+    - src: gunicorn.conf.py.j2
+      dest: "{{ m2s_app_home }}/gunicorn.conf.py"
+      owner: "{{ m2s_app_user }}"
+      group: "{{ m2s_app_group }}"
+    - src: gunicorn.service.j2
+      dest: /etc/systemd/system/gunicorn.service
+      owner: root
+      group: root
+  check_mode: true
+  register: m2s_gunicorn_config_preview
+  when: m2s_manage_gunicorn_activation | default(false) | bool
+
+- name: Record pending Gunicorn restart before replacing configuration
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_manage_gunicorn_activation | default(false) | bool
+    - m2s_gunicorn_config_preview.changed
+
 - name: Deploy Gunicorn configuration
   ansible.builtin.template:
     src: gunicorn.conf.py.j2
@@ -358,18 +389,6 @@
     group: "{{ m2s_app_group }}"
     mode: "0644"
   notify: Restart gunicorn
-  register: gunicorn_config_result
-
-- name: Record pending Gunicorn restart after Gunicorn config update
-  ansible.builtin.file:
-    path: "{{ m2s_gunicorn_restart_marker }}"
-    state: touch
-    owner: root
-    group: root
-    mode: "0600"
-  when:
-    - m2s_stage_mail_environment | bool
-    - gunicorn_config_result.changed
 
 - name: Deploy manage.sh wrapper script
   ansible.builtin.template:
@@ -387,18 +406,6 @@
     group: root
     mode: "0644"
   notify: Restart gunicorn
-  register: gunicorn_unit_result
-
-- name: Record pending Gunicorn restart after unit update
-  ansible.builtin.file:
-    path: "{{ m2s_gunicorn_restart_marker }}"
-    state: touch
-    owner: root
-    group: root
-    mode: "0600"
-  when:
-    - m2s_stage_mail_environment | bool
-    - gunicorn_unit_result.changed
 
 - name: Run Django migrations
   ansible.builtin.command:

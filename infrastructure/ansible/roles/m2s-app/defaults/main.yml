@@ -116,7 +116,15 @@ m2s_smtp_host_is_local: "{{ (m2s_email_host | lower) in ['localhost', '127.0.0.1
 m2s_django_uses_postfix_auth: >-
   {{ (mail_server_enabled | default(false) | bool)
      and ((m2s_smtp_host_is_local | bool)
-          or (vault_email_host_password is defined and vault_email_host_user | default('', true) | trim | length == 0)) }}
+          or ((vault_local_submission_password is defined or vault_email_host_password is defined)
+              and vault_email_host_user | default('', true) | trim | length == 0)) }}
+# Preserve the legacy password for local-only inventories. External SMTP
+# credentials remain available for app-only rollback.
+m2s_local_submission_password: >-
+  {{ vault_local_submission_password | default(
+       (vault_email_host_password | default(''))
+       if (vault_email_host_user | default('', true) | trim | length == 0) else '')
+     | default('', true) }}
 m2s_allow_direct_mail_delivery: false
 
 # Match the base/GKE database connection controls while keeping local PostgreSQL

@@ -38,11 +38,12 @@ vault_django_secret_key: "CHANGE_ME_generate-with-django-utils"
 # vault_google_oauth_client_id: "your-google-client-id.apps.googleusercontent.com"
 # vault_google_oauth_client_secret: "your-google-client-secret"
 
-# Username for a direct connection from Django to an external SMTP server.
+# Direct external SMTP uses these provider credentials.
 # vault_email_host_user: "smtp-username"
-# Set one password. For local Postfix submission, generate a private password
-# with openssl rand -base64 24. For direct external SMTP, use the provider password.
 # vault_email_host_password: "CHANGE_ME"
+# Local Postfix submission uses its own password (openssl rand -base64 24).
+# Local-only inventories can keep their existing vault_email_host_password.
+# vault_local_submission_password: "CHANGE_ME"
 # Required for inbound mailing list sync: shared with Django's /api/email-lists/ endpoint.
 # Generate with: openssl rand -hex 32
 # vault_m2s_api_key: "your-random-api-key"

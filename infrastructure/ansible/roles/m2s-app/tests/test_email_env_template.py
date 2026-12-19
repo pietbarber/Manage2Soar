@@ -33,6 +33,7 @@ def test_smtp_route_and_credentials_match_mail_server_mode(list_submission):
         mail_domain="club.example.org",
         vault_email_host_user="external-user",
         vault_email_host_password=fixture_password,
+        m2s_local_submission_password="local-fixture",
         m2s_google_oauth_enabled=False,
         m2s_extra_env_vars={},
     )
@@ -41,14 +42,15 @@ def test_smtp_route_and_credentials_match_mail_server_mode(list_submission):
         for line in rendered.splitlines()
         if line.startswith("EMAIL_")
     )
-    assert settings["EMAIL_HOST_PASSWORD"] == fixture_password
     assert settings["EMAIL_TIMEOUT"] == "20"
     if to_bool(list_submission):
+        assert settings["EMAIL_HOST_PASSWORD"] == "local-fixture"
         assert settings["EMAIL_HOST"] == "127.0.0.1"
         assert settings["EMAIL_PORT"] == "10026"
         assert settings["EMAIL_USE_TLS"] == "false"
         assert settings["EMAIL_HOST_USER"] == "m2s-app@club.example.org"
     else:
+        assert settings["EMAIL_HOST_PASSWORD"] == fixture_password
         assert settings["EMAIL_HOST"] == external_host
         assert settings["EMAIL_PORT"] == "2525"
         assert settings["EMAIL_USE_TLS"] == "false"
@@ -164,6 +166,18 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
         use_local.render(mail_server_enabled=True, mail_server_receive_enabled=True)
         == "True"
     )
+    host = env.from_string(relay["vars"]["active_host"])
+    assert (
+        host.render(
+            m2s_active_smtp_host={"stdout": "smtp.example.invalid"},
+            m2s_email_host="localhost",
+        )
+        == "smtp.example.invalid"
+    )
+    assert (
+        host.render(m2s_active_smtp_host={"stdout": ""}, m2s_email_host="localhost")
+        == "localhost"
+    )
     decision = env.compile_expression(relay["ansible.builtin.assert"]["that"])
     assert not decision(m2s_allow_direct_mail_delivery=False)
     assert decision(
@@ -214,14 +228,16 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
     sample = next(
         line.removeprefix("# ")
         for line in vault_example.read_text().splitlines()
-        if line.startswith("# vault_email_host_password:")
+        if line.startswith("# vault_local_submission_password:")
     )
     assert (
         len(
             [
                 line
                 for line in vault_example.read_text().splitlines()
-                if line.removeprefix("# ").startswith("vault_email_host_password:")
+                if line.removeprefix("# ").startswith(
+                    "vault_local_submission_password:"
+                )
             ]
         )
         == 1
@@ -232,6 +248,9 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
         (yaml.safe_load(sample), False),
         ({"vault_email_host_password": uuid4().hex}, True),
     ):
+        value["m2s_local_submission_password"] = env.from_string(
+            defaults["m2s_local_submission_password"]
+        ).render(value)
         assert (
             all(
                 env.compile_expression(check)(value)
@@ -242,25 +261,37 @@ def test_inbound_list_cutover_requires_a_relay_or_explicit_direct_delivery():
 
 
 @pytest.mark.parametrize(
-    "local_host,external_user,uses_local_auth",
+    "local_host,external_user,password_key,uses_local_auth",
     [
-        (False, {}, True),
-        (False, {"vault_email_host_user": " "}, True),
-        (False, {"vault_email_host_user": "external-user"}, False),
-        (True, {"vault_email_host_user": "external-user"}, True),
+        (False, {}, "vault_email_host_password", True),
+        (False, {}, "vault_local_submission_password", True),
+        (False, {"vault_email_host_user": " "}, "vault_email_host_password", True),
+        (
+            False,
+            {"vault_email_host_user": "external-user"},
+            "vault_email_host_password",
+            False,
+        ),
+        (
+            True,
+            {"vault_email_host_user": "external-user"},
+            "vault_local_submission_password",
+            True,
+        ),
     ],
 )
 def test_existing_local_postfix_credentials_work_with_custom_dns_name(
-    local_host, external_user, uses_local_auth
+    local_host, external_user, password_key, uses_local_auth
 ):
     role = Path(__file__).parents[1]
     defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
     env = Environment()
     env.filters["bool"] = to_bool
+    password = uuid4().hex
     variables = {
         "mail_server_enabled": True,
         "m2s_smtp_host_is_local": local_host,
-        "vault_email_host_password": uuid4().hex,
+        password_key: password,
         "m2s_email_host": "custom.example.org",
         "m2s_email_port": 587,
         "mail_domain": "example.org",
@@ -271,9 +302,13 @@ def test_existing_local_postfix_credentials_work_with_custom_dns_name(
         env.from_string(defaults["m2s_django_uses_postfix_auth"]).render(variables)
     )
     assert variables["m2s_django_uses_postfix_auth"] is uses_local_auth
+    variables["m2s_local_submission_password"] = env.from_string(
+        defaults["m2s_local_submission_password"]
+    ).render(variables)
     rendered = env.from_string((role / "templates/env.j2").read_text()).render(
         variables
     )
     assert "EMAIL_HOST=custom.example.org" in rendered
     expected = "m2s-app@example.org" if uses_local_auth else "external-user"
     assert f"EMAIL_HOST_USER={expected}\n" in rendered
+    assert f"EMAIL_HOST_PASSWORD={password}\n" in rendered

@@ -85,12 +85,20 @@ def test_deploy_and_tagged_commands_install_and_use_shared_loader():
         "Deploy single-host settings module": "Record pending Gunicorn restart after settings update",
         "Install Python requirements": "Record pending Gunicorn restart after requirements update",
         "Compare staged and active Django environments": "Record pending Gunicorn restart after environment update",
-        "Deploy Gunicorn configuration": "Record pending Gunicorn restart after Gunicorn config update",
-        "Deploy Gunicorn systemd service": "Record pending Gunicorn restart after unit update",
     }
     task_names = [task.get("name") for task in tasks]
     for trigger, marker in restart_markers.items():
         assert task_names[task_names.index(trigger) + 1] == marker
+
+    preview = task_names.index(
+        "Detect Gunicorn configuration changes before replacing files"
+    )
+    marker = task_names.index(
+        "Record pending Gunicorn restart before replacing configuration"
+    )
+    assert tasks[preview]["check_mode"] is True
+    assert preview < marker < task_names.index("Deploy Gunicorn configuration")
+    assert marker < task_names.index("Deploy Gunicorn systemd service")
 
     enable_gunicorn = next(
         task
@@ -139,10 +147,10 @@ def test_mail_only_tags_do_not_change_the_application():
         ).read_text()
     )[0]
     for task in playbook["pre_tasks"]:
-        if (
-            task.get("name")
-            == "Require outbound relay credentials before the SMTP cutover"
-        ):
+        if task.get("name") in {
+            "Require an explicit relay decision for an external SMTP cutover",
+            "Require outbound relay credentials before the SMTP cutover",
+        }:
             assert task["tags"] == ["always"]
         elif (
             task.get("name", "").startswith("Require ")
@@ -162,33 +170,15 @@ def test_mail_only_tags_do_not_change_the_application():
         )
         < names.index("Resolve the members alias used for Django closeouts")
         < names.index(
-            "Check Postfix routing for the closeout address before activation"
+            "Bootstrap the list API without switching to the pending SMTP route"
         )
+        < names.index("Sync inbound aliases after Django is ready")
+        < names.index("Verify the exact closeout alias before switching SMTP routes")
         < names.index("Publish the verified Django environment")
         < names.index("Activate Gunicorn only after the configured mail route is ready")
         < names.index("Wait for Django before completing the mail cutover")
-        < names.index("Sync inbound aliases after Django is ready")
-        < names.index("Verify the exact closeout alias after synchronization")
         < names.index("Clear pending Gunicorn restart after successful switch")
     )
-    lookup = post_tasks[
-        names.index("Check Postfix routing for the closeout address before activation")
-    ]
-    alias = "members@club.example.org"
-    env = Environment()
-    env.filters["bool"] = bool
-    for deferred, expected_key, expected_map in (
-        (False, alias, "virtual"),
-        (True, "club.example.org", "virtual_domains"),
-    ):
-        context = {"alias_address": alias, "sync_deferred": deferred}
-        assert (
-            env.from_string(lookup["vars"]["map_key"]).render(context) == expected_key
-        )
-        assert (
-            env.from_string(lookup["vars"]["lookup_map"]).render(context)
-            == expected_map
-        )
     server_tasks = {
         "Check for pending Postfix activation",
         "Restart Postfix after a pending configuration update",
@@ -434,3 +424,49 @@ def test_mail_rollback_requires_the_running_app_to_leave_loopback():
     assert names.index(
         "Record pending Gunicorn restart before switching away from loopback mail"
     ) + 1 == names.index("Deploy Django environment file")
+
+
+def test_bootstrapping_the_list_api_keeps_the_live_smtp_connection(tmp_path):
+    import sys
+
+    playbook = yaml.safe_load(
+        (ROLE_DIR.parents[1] / "playbooks/single-host.yml").read_text()
+    )[0]
+    bootstrap = next(
+        task
+        for task in playbook["post_tasks"]
+        if task["name"].startswith("Bootstrap the list API")
+    )
+    program = bootstrap["block"][1]["ansible.builtin.command"]["argv"][-1]
+    (tmp_path / "app").mkdir()
+    active = tmp_path / "app/.env"
+    active.write_text(
+        "EMAIL_HOST=smtp.example.invalid\nEMAIL_PORT=2525\nEMAIL_HOST_USER=provider\n"
+    )
+    staged = tmp_path / ".env.pending"
+    staged.write_text(
+        "M2S_MAIL_API_KEY=site-api\nEMAIL_HOST=127.0.0.1\nEMAIL_PORT=10026\nEMAIL_HOST_PASSWORD=local-fixture\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == "environment updated"
+    assert (
+        active.read_text()
+        == "M2S_MAIL_API_KEY=site-api\nEMAIL_HOST=smtp.example.invalid\nEMAIL_PORT=2525\nEMAIL_HOST_USER=provider\n"
+    )
+    assert "EMAIL_PORT=10026" in staged.read_text()
+    assert active.stat().st_mode & 0o777 == 0o600
+    retry = subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert not retry.stdout
