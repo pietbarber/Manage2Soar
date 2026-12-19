@@ -1,3 +1,5 @@
+import re
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -8,6 +10,21 @@ from members.constants.locations import (
 from siteconfig.models import SiteConfiguration
 
 from .models_applications import MembershipApplication
+
+
+def _clean_digits_only(value, label):
+    """Trim and require digits-only identifiers (issue #1227).
+
+    Accepts blank values. Rejects anything with letters, prefixes,
+    punctuation, signs, decimals, exponents or internal spaces — no digit
+    extraction. ASCII digits only, so full-width/unicode digits fail.
+    """
+    text = (value or "").strip()
+    if text and not re.fullmatch(r"[0-9]+", text):
+        raise forms.ValidationError(
+            f"Enter the {label} as digits only (0-9), or leave it blank."
+        )
+    return text
 
 
 class MembershipApplicationForm(forms.ModelForm):
@@ -180,10 +197,15 @@ class MembershipApplicationForm(forms.ModelForm):
                 }
             ),
             # Aviation Experience
+            # Digits-only identifier (issue #1227): hint the numeric keypad
+            # but stay a TextInput so leading zeros survive (identifiers, not
+            # integers). Server-side validation is authoritative.
             "pilot_certificate_number": forms.TextInput(
                 attrs={
                     "class": "form-control",
                     "placeholder": "FAA Certificate Number (US pilots only)",
+                    "inputmode": "numeric",
+                    "pattern": "[0-9]*",
                 }
             ),
             "glider_rating": forms.Select(attrs={"class": "form-select"}),
@@ -204,6 +226,8 @@ class MembershipApplicationForm(forms.ModelForm):
                 attrs={
                     "class": "form-control",
                     "placeholder": "SSA Member Number (if applicable)",
+                    "inputmode": "numeric",
+                    "pattern": "[0-9]*",
                 }
             ),
             # History - Text areas
@@ -315,6 +339,10 @@ class MembershipApplicationForm(forms.ModelForm):
         help_texts = {
             "mobile_phone": "Preferred number for contact when provided.",
             "phone": "Fallback number used when no mobile phone is provided.",
+            # Issue #1227: digits-only identifiers; don't guess.
+            "ssa_member_number": (
+                "Digits only. Leave blank if you don't know your number."
+            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -357,6 +385,17 @@ class MembershipApplicationForm(forms.ModelForm):
         self.fields["glider_flight_hours"].required = False
         self.fields["recent_flight_hours"].required = False
         self.fields["pilot_certificate_number"].required = False
+
+    def clean_pilot_certificate_number(self):
+        return _clean_digits_only(
+            self.cleaned_data.get("pilot_certificate_number"),
+            "FAA pilot certificate number",
+        )
+
+    def clean_ssa_member_number(self):
+        return _clean_digits_only(
+            self.cleaned_data.get("ssa_member_number"), "SSA member number"
+        )
 
     def clean_email(self):
         """Reject duplicate pending applications.
@@ -463,11 +502,14 @@ class MembershipApplicationForm(forms.ModelForm):
         )
         is_foreign_pilot = glider_rating == "foreign"
 
-        # Only require FAA certificate number for US pilots with ratings
+        # Only require FAA certificate number for US pilots with ratings.
+        # Skipped when the value failed digits-only validation (#1227) so an
+        # invalid entry produces one error, not a spurious "required" as well.
         if (
             has_any_rating
             and not is_foreign_pilot
             and not cleaned_data.get("pilot_certificate_number")
+            and "pilot_certificate_number" not in self.errors
         ):
             self.add_error(
                 "pilot_certificate_number",
@@ -547,6 +589,12 @@ class MembershipApplicationReviewForm(forms.ModelForm):
             "admin_notes",
             "waitlist_position",
             "ssa_member_number",
+            # Issue #1227: the FAA number is editable here so a reviewer can
+            # correct a legacy invalid value. Validation is action-scoped in
+            # clean() — a field-level cleaner would block administrative
+            # actions (save_notes, need_info, reject, waitlist) whose purpose
+            # is often to ask the applicant for the correct number.
+            "pilot_certificate_number",
         ]
         widgets = {
             "status": forms.Select(attrs={"class": "form-select"}),
@@ -560,8 +608,23 @@ class MembershipApplicationReviewForm(forms.ModelForm):
             "waitlist_position": forms.NumberInput(
                 attrs={"class": "form-control", "min": 1}
             ),
+            # TextInput with a numeric hint, not NumberInput: leading zeros
+            # must survive (identifiers, not integers) — issue #1227.
             "ssa_member_number": forms.TextInput(
-                attrs={"class": "form-control", "maxlength": 20}
+                attrs={
+                    "class": "form-control",
+                    "maxlength": 20,
+                    "inputmode": "numeric",
+                    "pattern": "[0-9]*",
+                }
+            ),
+            "pilot_certificate_number": forms.TextInput(
+                attrs={
+                    "class": "form-control",
+                    "maxlength": 32,
+                    "inputmode": "numeric",
+                    "pattern": "[0-9]*",
+                }
             ),
         }
 
@@ -576,11 +639,52 @@ class MembershipApplicationReviewForm(forms.ModelForm):
         # coordinator can correct a wrong number (#1061).
         self.fields["ssa_member_number"].required = False
 
+        # FAA number is optional on the model too, editable for corrections
+        # (#1227). The conditional requirement (any US rating, not a foreign
+        # pilot) is enforced in clean(), not here, so administrative actions
+        # on legacy rows are not blocked by it.
+        self.fields["pilot_certificate_number"].required = False
+
         # If on waitlist, show position field
         if self.instance and self.instance.status == "waitlisted":
             self.fields["waitlist_position"].widget.attrs["readonly"] = False
         else:
             self.fields["waitlist_position"].widget = forms.HiddenInput()
+
+    # Actions that must carry valid posted identifiers (issue #1227). An
+    # invalid stored value re-renders with a field error and stops until it
+    # is corrected; nothing is silently rewritten.
+    IDENTIFIER_CORRECTION_ACTIONS = frozenset(
+        {"approve", "approve_existing_member", "save_corrections"}
+    )
+
+    def _clean_review_identifier(self, field, label, review_action, instance):
+        """Action-scoped digits-only validation for one identifier field.
+
+        Rules (issue #1227):
+        - field absent from POST (older cached form): skip — the view's
+          not-in-POST guard restores the stored value.
+        - unchanged invalid stored identifier on an administrative action
+          (save_notes, need_info, reject, waitlist): passes, so one legacy
+          value cannot block actions whose purpose is often to ask the
+          applicant for the correct number.
+        - any attempted correction (posted != stored, any action): must be
+          digits-only.
+        - approve / approve_existing_member / save_corrections: the posted
+          value must be valid; an invalid stored value re-renders with an
+          error until corrected.
+        """
+        if field not in self.data:
+            return
+        stored = (getattr(instance, field, None) or "").strip()
+        posted = (self.data.get(field) or "").strip()
+        changed = posted != stored
+        invalid = bool(posted) and not re.fullmatch(r"[0-9]+", posted)
+        if invalid and (review_action in self.IDENTIFIER_CORRECTION_ACTIONS or changed):
+            self.add_error(
+                field,
+                f"Enter the {label} as digits only (0-9), or leave it blank.",
+            )
 
     def clean(self):
         """Validate review form data."""
@@ -595,6 +699,51 @@ class MembershipApplicationReviewForm(forms.ModelForm):
                 {
                     "admin_notes": "Please explain what additional information is needed from the applicant."
                 }
+            )
+
+        instance = self.instance
+        self._clean_review_identifier(
+            "ssa_member_number", "SSA member number", review_action, instance
+        )
+        self._clean_review_identifier(
+            "pilot_certificate_number",
+            "FAA pilot certificate number",
+            review_action,
+            instance,
+        )
+
+        # Conditional FAA requirement on the review side (#1227): the
+        # application form requires the FAA number when the applicant holds
+        # any US rating and is not a foreign pilot; a reviewer must not clear
+        # it to bypass that. Enforced for correction/approval actions and for
+        # any attempted clearing, so administrative actions on legacy rows
+        # with a blank number are not blocked.
+        glider_rating = (instance.glider_rating or "none").strip()
+        has_any_rating = any(
+            [
+                instance.has_private_pilot,
+                instance.has_commercial_pilot,
+                instance.has_cfi,
+                glider_rating not in ("none", ""),
+            ]
+        )
+        faa_required = has_any_rating and glider_rating != "foreign"
+        faa_posted_present = "pilot_certificate_number" in self.data
+        faa_posted = (
+            (self.data.get("pilot_certificate_number") or "").strip()
+            if faa_posted_present
+            else None
+        )
+        stored_faa = (instance.pilot_certificate_number or "").strip()
+        if (
+            faa_required
+            and faa_posted_present
+            and not faa_posted
+            and (review_action in self.IDENTIFIER_CORRECTION_ACTIONS or stored_faa)
+        ):
+            self.add_error(
+                "pilot_certificate_number",
+                "Please provide the FAA pilot certificate number since the applicant indicated US pilot ratings.",
             )
 
         # If adding to waitlist, position is required
