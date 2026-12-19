@@ -74,32 +74,32 @@ def _ensure_new_member_status_config():
         )
 
 
-class NormalizeUsStateTests:
+# Module-level function: pytest.ini leaves python_classes at its default
+# (Test*), so a plain class not named Test* would be silently uncollected.
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("MD", "MD"),
+        ("md", "MD"),
+        ("Maryland", "MD"),
+        (" maryland ", "MD"),
+        ("mARYLAND", "MD"),
+        ("New  York", "NY"),
+        ("District of Columbia", "DC"),
+        # Collapsed inner whitespace must not manufacture a code.
+        ("M D", None),
+        ("", None),
+        (None, None),
+        ("   ", None),
+        ("Ontario", None),
+        ("Misspelaand", None),
+        # PR/VI are deliberately absent from US_STATE_CHOICES.
+        ("PR", None),
+    ],
+)
+def test_normalize_us_state(value, expected):
     """Pure-function units for the shared state normalizer (issue #1227)."""
-
-    @pytest.mark.parametrize(
-        "value,expected",
-        [
-            ("MD", "MD"),
-            ("md", "MD"),
-            ("Maryland", "MD"),
-            (" maryland ", "MD"),
-            ("mARYLAND", "MD"),
-            ("New  York", "NY"),
-            ("District of Columbia", "DC"),
-            # Collapsed inner whitespace must not manufacture a code.
-            ("M D", None),
-            ("", None),
-            (None, None),
-            ("   ", None),
-            ("Ontario", None),
-            ("Misspelaand", None),
-            # PR/VI are deliberately absent from US_STATE_CHOICES.
-            ("PR", None),
-        ],
-    )
-    def test_normalize_us_state(self, value, expected):
-        assert normalize_us_state(value) == expected
+    assert normalize_us_state(value) == expected
 
 
 @pytest.mark.django_db
@@ -180,36 +180,49 @@ INVALID_IDENTIFIER_VALUES = [
 ]
 
 
-@pytest.mark.django_db
-class ApplicationFormIdentifierTests:
-    """Digits-only validation on the public application form."""
+class ApplicationFormIdentifierTests(TestCase):
+    """Digits-only validation on the public application form.
+
+    Must subclass TestCase: pytest.ini leaves python_classes at its default
+    (Test*), so a plain class here would be silently uncollected.
+    """
 
     def _form(self, **overrides):
         return MembershipApplicationForm(data=_application_data(**overrides))
 
-    @pytest.mark.parametrize("value", INVALID_IDENTIFIER_VALUES)
-    def test_ssa_rejects_non_digits(self, value):
-        form = self._form(ssa_member_number=value)
-        assert not form.is_valid()
-        assert form.errors["ssa_member_number"] == [
-            "Enter the SSA member number as digits only (0-9), or leave it blank."
-        ]
+    def test_ssa_rejects_non_digits(self):
+        for value in INVALID_IDENTIFIER_VALUES:
+            with self.subTest(value=value):
+                form = self._form(ssa_member_number=value)
+                self.assertFalse(form.is_valid())
+                self.assertEqual(
+                    form.errors["ssa_member_number"],
+                    [
+                        "Enter the SSA member number as digits only "
+                        "(0-9), or leave it blank."
+                    ],
+                )
 
-    @pytest.mark.parametrize("value", INVALID_IDENTIFIER_VALUES)
-    def test_faa_rejects_non_digits(self, value):
-        form = self._form(pilot_certificate_number=value)
-        assert not form.is_valid()
-        assert form.errors["pilot_certificate_number"] == [
-            "Enter the FAA pilot certificate number as digits only (0-9), or leave it blank."
-        ]
+    def test_faa_rejects_non_digits(self):
+        for value in INVALID_IDENTIFIER_VALUES:
+            with self.subTest(value=value):
+                form = self._form(pilot_certificate_number=value)
+                self.assertFalse(form.is_valid())
+                self.assertEqual(
+                    form.errors["pilot_certificate_number"],
+                    [
+                        "Enter the FAA pilot certificate number as digits "
+                        "only (0-9), or leave it blank."
+                    ],
+                )
 
     def test_leading_zeros_are_accepted(self):
         form = self._form(ssa_member_number="00123", pilot_certificate_number="00456")
-        assert form.is_valid(), form.errors
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_blank_ssa_is_accepted(self):
         form = self._form(ssa_member_number="")
-        assert form.is_valid(), form.errors
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_faa_required_when_us_ratings_claimed(self):
         form = self._form(
@@ -217,14 +230,18 @@ class ApplicationFormIdentifierTests:
             glider_rating="student",
             pilot_certificate_number="",
         )
-        assert not form.is_valid()
-        assert form.errors["pilot_certificate_number"] == [
-            "Please provide your FAA pilot certificate number since you indicated you have US pilot ratings."
-        ]
+        self.assertFalse(form.is_valid())
+        self.assertEqual(
+            form.errors["pilot_certificate_number"],
+            [
+                "Please provide your FAA pilot certificate number since you "
+                "indicated you have US pilot ratings."
+            ],
+        )
 
     def test_foreign_pilot_exempt_from_faa_requirement(self):
         form = self._form(glider_rating="foreign", pilot_certificate_number="")
-        assert form.is_valid(), form.errors
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_invalid_faa_with_ratings_yields_only_digits_error(self):
         # The conditional "required" error must not double up with the
@@ -234,15 +251,22 @@ class ApplicationFormIdentifierTests:
             glider_rating="student",
             pilot_certificate_number="PPL: 9",
         )
-        assert not form.is_valid()
-        assert form.errors["pilot_certificate_number"] == [
-            "Enter the FAA pilot certificate number as digits only (0-9), or leave it blank."
-        ]
+        self.assertFalse(form.is_valid())
+        self.assertEqual(
+            form.errors["pilot_certificate_number"],
+            [
+                "Enter the FAA pilot certificate number as digits only "
+                "(0-9), or leave it blank."
+            ],
+        )
 
 
-@pytest.mark.django_db
-class ReviewFormIdentifierTests:
-    """Action-scoped identifier validation on the review form."""
+class ReviewFormIdentifierTests(TestCase):
+    """Action-scoped identifier validation on the review form.
+
+    Must subclass TestCase: pytest.ini leaves python_classes at its default
+    (Test*), so a plain class here would be silently uncollected.
+    """
 
     def _form(self, app, data):
         return MembershipApplicationReviewForm(data=data, instance=app)
@@ -259,31 +283,32 @@ class ReviewFormIdentifierTests:
                 "pilot_certificate_number": "PPL: 123",
             },
         )
-        assert not form.is_valid()
-        assert "digits only" in form.errors["pilot_certificate_number"][0]
+        self.assertFalse(form.is_valid())
+        self.assertIn("digits only", form.errors["pilot_certificate_number"][0])
 
-    @pytest.mark.parametrize(
-        "action,extra",
-        [
+    def test_administrative_actions_pass_with_invalid_unchanged_identifier(self):
+        # A legacy invalid number must not block actions whose purpose is
+        # often to ask the applicant for the correct number.
+        cases = [
             ("save_notes", {}),
             ("reject", {}),
             ("waitlist", {}),
             ("need_info", {"admin_notes": "Please send your FAA certificate number."}),
-        ],
-    )
-    def test_administrative_actions_pass_with_invalid_unchanged_identifier(
-        self, action, extra
-    ):
-        # A legacy invalid number must not block actions whose purpose is
-        # often to ask the applicant for the correct number.
-        app = MembershipApplication.objects.create(
-            **_application_data(pilot_certificate_number="PPL: 123")
-        )
-        data = {"review_action": action, "status": app.status, "admin_notes": ""}
-        data.update(extra)
-        data["pilot_certificate_number"] = "PPL: 123"
-        form = self._form(app, data)
-        assert form.is_valid(), form.errors
+        ]
+        for action, extra in cases:
+            with self.subTest(action=action):
+                app = MembershipApplication.objects.create(
+                    **_application_data(pilot_certificate_number="PPL: 123")
+                )
+                data = {
+                    "review_action": action,
+                    "status": app.status,
+                    "admin_notes": "",
+                }
+                data.update(extra)
+                data["pilot_certificate_number"] = "PPL: 123"
+                form = self._form(app, data)
+                self.assertTrue(form.is_valid(), form.errors)
 
     def test_edited_invalid_identifier_is_refused_even_under_save_notes(self):
         app = MembershipApplication.objects.create(
@@ -298,8 +323,8 @@ class ReviewFormIdentifierTests:
                 "pilot_certificate_number": "9999 bad",
             },
         )
-        assert not form.is_valid()
-        assert "digits only" in form.errors["pilot_certificate_number"][0]
+        self.assertFalse(form.is_valid())
+        self.assertIn("digits only", form.errors["pilot_certificate_number"][0])
 
     def test_missing_identifier_keys_are_skipped(self):
         # Older cached forms without the identifier fields must not fail
@@ -308,7 +333,7 @@ class ReviewFormIdentifierTests:
             **_application_data(pilot_certificate_number="PPL: 123")
         )
         form = self._form(app, {"review_action": "approve", "status": app.status})
-        assert form.is_valid(), form.errors
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_required_faa_cannot_be_cleared_under_save_corrections(self):
         app = MembershipApplication.objects.create(
@@ -327,10 +352,14 @@ class ReviewFormIdentifierTests:
                 "pilot_certificate_number": "",
             },
         )
-        assert not form.is_valid()
-        assert form.errors["pilot_certificate_number"] == [
-            "Please provide the FAA pilot certificate number since the applicant indicated US pilot ratings."
-        ]
+        self.assertFalse(form.is_valid())
+        self.assertEqual(
+            form.errors["pilot_certificate_number"],
+            [
+                "Please provide the FAA pilot certificate number since the "
+                "applicant indicated US pilot ratings."
+            ],
+        )
 
     def test_foreign_pilot_exempt_on_review_form(self):
         app = MembershipApplication.objects.create(
@@ -345,7 +374,7 @@ class ReviewFormIdentifierTests:
                 "pilot_certificate_number": "",
             },
         )
-        assert form.is_valid(), form.errors
+        self.assertTrue(form.is_valid(), form.errors)
 
 
 def _row_pattern(label, value):
