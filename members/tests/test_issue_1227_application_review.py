@@ -22,6 +22,7 @@ Covers:
 import io
 import re
 import uuid
+from unittest.mock import patch
 
 import pytest
 from django.core.management import call_command
@@ -768,6 +769,31 @@ class ReviewWorkflowTests(TestCase):
         self.assertEqual(app.pilot_certificate_number, "22222")
         self.assertEqual(Member.objects.exclude(pk=manager.pk).count(), 0)
 
+    def test_approve_with_unsaved_own_correction_points_to_save_flow(self):
+        # The reviewer typed a correction straight into the approve form
+        # without saving it first: the guard fires, but the message must
+        # name the corrective flow (Save Corrections) instead of blaming
+        # only a concurrent correction.
+        self._login(member_manager=True)
+        app = MembershipApplication.objects.create(
+            **_application_data(
+                email="unsavededit1227@example.com", pilot_certificate_number="11111"
+            )
+        )
+        response = self._review_post(
+            app,
+            "approve",
+            pilot_certificate_number="99999",
+            pilot_certificate_number_snapshot="11111",
+        )
+        text = self._messages(response)
+        self.assertIn("There was an error processing your review", text)
+        self.assertIn("does not match the saved value", text)
+        self.assertIn("Save Corrections", text)
+        app.refresh_from_db()
+        self.assertEqual(app.status, "pending")
+        self.assertEqual(app.pilot_certificate_number, "11111")
+
     def test_stale_save_corrections_keeps_newer_stored_value(self):
         self._login(member_manager=True)
         app = MembershipApplication.objects.create(
@@ -1020,6 +1046,42 @@ class NormalizeMemberStatesCommandTests(TestCase):
         self.assertEqual(self.m_nonus.state_freeform, "Maryland")
         # Populated codes and clean rows are untouched.
         self.assertEqual(self.m_clean.state_code, "CA")
+
+    def test_apply_skips_row_changed_after_plan(self):
+        # Fail-closed re-check: a state edit that lands after the plan was
+        # built (e.g. an admin fixing the row meanwhile) must be preserved,
+        # not overwritten by the --apply write.
+        raced = Member.objects.create_user(
+            username="race1227",
+            email="race1227@example.com",
+            password="testpass",
+            country="US",
+            state_code="",
+            state_freeform="Alaska",
+        )
+        real_normalize = normalize_us_state
+
+        def racing_normalize(value):
+            code = real_normalize(value)
+            if value == "Alaska":
+                # Simulate the concurrent edit: the plan already holds the
+                # stale in-memory row, the database has moved on.
+                Member.objects.filter(pk=raced.pk).update(
+                    state_code="TX", state_freeform=""
+                )
+            return code
+
+        with patch(
+            "members.management.commands.normalize_member_states.normalize_us_state",
+            racing_normalize,
+        ):
+            output = self._run("--apply")
+
+        self.assertIn("Applied 1 state fix(es).", output)
+        self.assertIn("Skipped 1 row(s)", output)
+        raced.refresh_from_db()
+        self.assertEqual(raced.state_code, "TX")
+        self.assertEqual(raced.state_freeform, "")
 
 
 class AuditApplicationIdentifiersCommandTests(TestCase):

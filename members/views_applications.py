@@ -375,9 +375,11 @@ def membership_application_detail(request, application_id):
                     ):
                         raise ValueError(
                             "An identifier on this review page does not match "
-                            "the saved value — it was corrected while you were "
-                            "reviewing. Nothing was changed; reload the page "
-                            "and re-check the comparison before approving."
+                            "the saved value — either it was corrected while "
+                            "you were reviewing, or you just edited it on this "
+                            "page without saving. Nothing was changed; to "
+                            "apply a correction, use Save Corrections first, "
+                            "then reload the page and approve."
                         )
 
                     # save_corrections/save_notes are the intended way to

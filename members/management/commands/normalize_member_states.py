@@ -136,9 +136,28 @@ class Command(BaseCommand):
             )
             return
 
+        skipped = 0
         with transaction.atomic():
             for member, code in fixes:
-                Member.objects.filter(pk=member.pk).update(
-                    state_code=code, state_freeform=""
+                # Fail closed (same pattern as reconcile_application_member):
+                # re-check the planned safety conditions at write time so an
+                # edit that landed after the plan was built is never
+                # overwritten.
+                updated = (
+                    Member.objects.filter(pk=member.pk)
+                    .filter(Q(state_code__isnull=True) | Q(state_code=""))
+                    .filter(state_freeform=member.state_freeform)
+                    .update(state_code=code, state_freeform="")
                 )
-        self.stdout.write(self.style.SUCCESS(f"Applied {len(fixes)} state fix(es)."))
+                if updated == 0:
+                    skipped += 1
+        self.stdout.write(
+            self.style.SUCCESS(f"Applied {len(fixes) - skipped} state fix(es).")
+        )
+        if skipped:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Skipped {skipped} row(s) whose state changed after the "
+                    "plan was built; they were not modified."
+                )
+            )
