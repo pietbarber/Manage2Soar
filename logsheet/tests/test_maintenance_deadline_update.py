@@ -615,7 +615,9 @@ class TestTowplaneOilDeadlineUpdate:
         assert response.status_code == 400
         payload = response.json()
         assert payload["success"] is False
-        assert "invalid tach value" in payload["error"].lower()
+        # Wording from _parse_tach_decimal: "Invalid Next oil change due.
+        # Use a numeric value like 1234.5."
+        assert "Invalid Next oil change due" in payload["error"]
 
     def test_negative_tach_value_returns_error(self, client, webmaster, towplane):
         """Negative tach value returns 400."""

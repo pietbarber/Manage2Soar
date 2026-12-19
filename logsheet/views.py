@@ -36,6 +36,7 @@ from logsheet.stats_storage import private_stats_name, stats_dump_expired
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.models import Member
+from members.utils import is_active_member
 from siteconfig.models import (
     MembershipBillingRule,
     MembershipGliderRentalRule,
@@ -63,6 +64,9 @@ from .forms import (
 )
 from .forms import rental_enabled as _rental_enabled
 from .models import (
+    MAINTENANCE_WARNING_HOURS,
+    OIL_ADDITION_MAX_QUANTITY,
+    OIL_ADDITION_QUANTUM,
     AircraftMeister,
     CommercialRide,
     CommercialTicket,
@@ -77,6 +81,8 @@ from .models import (
     MaintenanceDeadline,
     MaintenanceIssue,
     MemberCharge,
+    OilAddition,
+    OilUnit,
     RevisionLog,
     StatsDumpOutbox,
     Towplane,
@@ -4674,6 +4680,22 @@ def maintenance_deadlines(request):
     towplanes = Towplane.objects.filter(is_active=True).order_by("n_number")
     can_update_oil_deadlines = is_webmaster or bool(meister_towplanes)
 
+    # Latest recorded tach reading per towplane (issue #1224), used to prefill
+    # the "Record oil change" tach-at-change input. One batched query for all
+    # towplanes; null readings are ignored and the last non-null reading in
+    # (log_date, logsheet_id) order wins — the same deterministic selection
+    # the towplane logbook uses.
+    latest_tach_by_towplane: dict[int, Decimal] = {}
+    closeout_readings = (
+        TowplaneCloseout.objects.filter(towplane__in=towplanes, end_tach__isnull=False)
+        .order_by("towplane_id", "logsheet__log_date", "logsheet_id")
+        .values("towplane_id", "end_tach")
+    )
+    for row in closeout_readings:
+        latest_tach_by_towplane[row["towplane_id"]] = row["end_tach"]
+    for tp in towplanes:
+        tp.latest_tach = latest_tach_by_towplane.get(tp.id)
+
     return render(
         request,
         "logsheet/maintenance_deadlines.html",
@@ -4787,6 +4809,55 @@ def update_maintenance_deadline(request, deadline_id):
     )
 
 
+def _parse_tach_decimal(raw_value, *, quantizer, max_value, label):
+    """Parse and validate a tach/decimal reading submitted by a client.
+
+    Returns ``(value, None)`` on success or ``(None, error_message)`` on
+    failure. The same rules apply on every submission path (issue #1224):
+    numeric, finite (NaN/Infinity rejected), >= 0, quantized to the field's
+    decimal places, and within ``max_digits``/``decimal_places`` bounds.
+    """
+    s = (raw_value or "").strip()
+    if not s:
+        return None, f"{label} is required."
+
+    try:
+        value = Decimal(s)
+    except (InvalidOperation, ValueError, TypeError):
+        return None, f"Invalid {label}. Use a numeric value like 1234.5."
+
+    # Decimal() happily parses "NaN" / "Infinity" strings; those must be rejected.
+    if not value.is_finite():
+        return None, f"Invalid {label}. Use a numeric value like 1234.5."
+
+    try:
+        value = value.quantize(quantizer, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None, f"Invalid {label}. Use a numeric value like 1234.5."
+
+    if value < 0:
+        return None, f"{label} must be zero or greater."
+
+    if value > max_value:
+        return None, f"Value exceeds maximum supported tach value ({max_value})."
+
+    return value, None
+
+
+def _tach_field_bounds(field_name):
+    """Return (quantizer, max_value) supported by a DecimalField on Towplane."""
+    field = Towplane._meta.get_field(field_name)
+    quantizer = Decimal(10) ** (-field.decimal_places)
+    max_value = (Decimal(10) ** (field.max_digits - field.decimal_places)) - quantizer
+    return quantizer, max_value
+
+
+# Explicit actions accepted by update_towplane_oil_deadline. A missing
+# ``action`` field is treated as legacy "correct-due" so old clients (which
+# only ever sent next_oil_change_due) keep preserving oil-change history.
+OIL_DEADLINE_ACTIONS = ("record-change", "correct-due")
+
+
 @require_POST
 @active_member_required
 def update_towplane_oil_deadline(request, towplane_id):
@@ -4794,15 +4865,7 @@ def update_towplane_oil_deadline(request, towplane_id):
         Towplane.objects.filter(is_active=True), pk=towplane_id
     )
     member = request.user
-    next_oil_change_due_field = Towplane._meta.get_field("next_oil_change_due")
-    quantizer = Decimal(10) ** (-next_oil_change_due_field.decimal_places)
-    max_supported_due = (
-        Decimal(10)
-        ** (
-            next_oil_change_due_field.max_digits
-            - next_oil_change_due_field.decimal_places
-        )
-    ) - quantizer
+    due_quantizer, max_supported_due = _tach_field_bounds("next_oil_change_due")
 
     is_webmaster = has_webmaster_compatibility_access(member)
     is_meister = AircraftMeister.objects.filter(
@@ -4818,63 +4881,446 @@ def update_towplane_oil_deadline(request, towplane_id):
             status=403,
         )
 
-    new_due_str = (request.POST.get("next_oil_change_due") or "").strip()
-    if not new_due_str:
-        return JsonResponse(
-            {"success": False, "error": "Next oil change due value is required."},
-            status=400,
-        )
-
-    try:
-        new_due = Decimal(new_due_str).quantize(quantizer, rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError, TypeError):
-        return JsonResponse(
-            {
-                "success": False,
-                "error": "Invalid tach value. Use a numeric value like 1234.5.",
-            },
-            status=400,
-        )
-
-    if new_due < 0:
-        return JsonResponse(
-            {
-                "success": False,
-                "error": "Next oil change due must be zero or greater.",
-            },
-            status=400,
-        )
-
-    if new_due > max_supported_due:
+    # Explicit action contract (issue #1224): "record-change" writes the
+    # oil-change history AND the new due reading; "correct-due" (the legacy
+    # behavior, also used when ``action`` is absent) writes ONLY the due
+    # reading and never touches last_oil_change_* fields.
+    action = (request.POST.get("action") or "correct-due").strip()
+    if action not in OIL_DEADLINE_ACTIONS:
         return JsonResponse(
             {
                 "success": False,
                 "error": (
-                    f"Value exceeds maximum supported tach value ({max_supported_due})."
+                    "Unknown action. Valid actions are: "
+                    + ", ".join(OIL_DEADLINE_ACTIONS)
+                    + "."
                 ),
             },
             status=400,
         )
 
+    # Shared validation: applies to BOTH paths, including legacy correct-due.
+    new_due, due_error = _parse_tach_decimal(
+        request.POST.get("next_oil_change_due"),
+        quantizer=due_quantizer,
+        max_value=max_supported_due,
+        label="Next oil change due",
+    )
+    if due_error:
+        return JsonResponse({"success": False, "error": due_error}, status=400)
+
+    if action == "record-change":
+        return _record_towplane_oil_change(request, towplane, member, new_due)
+
+    # --- Legacy path: correct the next-due tach only; history untouched ---
     old_due = towplane.next_oil_change_due
     towplane.next_oil_change_due = new_due
     towplane.save(update_fields=["next_oil_change_due"])
 
     logger.info(
-        "Towplane oil deadline updated by %s: %s changed from %s to %s",
+        "Towplane oil deadline updated (correct-due) by %s: %s changed from %s to %s",
         member.username,
         towplane,
         old_due,
         new_due,
     )
 
-    formatted_due = f"{new_due:.{next_oil_change_due_field.decimal_places}f}"
+    formatted_due = f"{new_due:.1f}"
 
     return JsonResponse(
         {
             "success": True,
             "message": f"Oil deadline updated successfully to {formatted_due}.",
             "new_due": formatted_due,
+        }
+    )
+
+
+def _record_towplane_oil_change(request, towplane, member, new_due):
+    """Handle the explicit ``record-change`` action of update_towplane_oil_deadline.
+
+    Writes last_oil_change_date, last_oil_change_tach and next_oil_change_due
+    together in one save. Rejects future dates, a due reading below the
+    tach-at-change, and any date older than the already-recorded change
+    (which would displace newer maintenance history).
+    """
+    tach_quantizer, max_supported_tach = _tach_field_bounds("last_oil_change_tach")
+
+    date_str = (request.POST.get("last_oil_change_date") or "").strip()
+    if not date_str:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": "Oil change date is required to record an oil change.",
+            },
+            status=400,
+        )
+    try:
+        change_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": "Invalid date format. Use YYYY-MM-DD.",
+            },
+            status=400,
+        )
+
+    if change_date > timezone.localdate():
+        return JsonResponse(
+            {
+                "success": False,
+                "error": "Oil change date cannot be in the future.",
+            },
+            status=400,
+        )
+
+    change_tach, tach_error = _parse_tach_decimal(
+        request.POST.get("last_oil_change_tach"),
+        quantizer=tach_quantizer,
+        max_value=max_supported_tach,
+        label="Tach at oil change",
+    )
+    if tach_error:
+        return JsonResponse({"success": False, "error": tach_error}, status=400)
+
+    if new_due < change_tach:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": (
+                    "Next oil change due cannot be less than the tach at oil "
+                    f"change ({change_tach:.1f})."
+                ),
+            },
+            status=400,
+        )
+
+    # Never displace newer maintenance history with an older entry.
+    existing_change_date = towplane.last_oil_change_date
+    if existing_change_date is not None and change_date < existing_change_date:
+        return JsonResponse(
+            {
+                "success": False,
+                "error": (
+                    "Entering an older oil change would replace the more "
+                    f"recent change recorded on {existing_change_date.isoformat()}. "
+                    "Record the newer change instead, or correct its details "
+                    "using the same or a later date."
+                ),
+            },
+            status=400,
+        )
+
+    old_date = towplane.last_oil_change_date
+    old_tach = towplane.last_oil_change_tach
+    old_due = towplane.next_oil_change_due
+
+    towplane.last_oil_change_date = change_date
+    towplane.last_oil_change_tach = change_tach
+    towplane.next_oil_change_due = new_due
+    towplane.save(
+        update_fields=[
+            "last_oil_change_date",
+            "last_oil_change_tach",
+            "next_oil_change_due",
+        ]
+    )
+
+    logger.info(
+        "Towplane oil change recorded (record-change) by %s: %s date %s -> %s, "
+        "tach at change %s -> %s, next due %s -> %s",
+        member.username,
+        towplane,
+        old_date,
+        change_date,
+        old_tach,
+        change_tach,
+        old_due,
+        new_due,
+    )
+
+    formatted_due = f"{new_due:.1f}"
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": (
+                f"Oil change recorded for {change_date.isoformat()} and next "
+                f"oil change due updated to {formatted_due}."
+            ),
+            "new_due": formatted_due,
+            "change_date": change_date.isoformat(),
+            "change_tach": f"{change_tach:.1f}",
+        }
+    )
+
+
+def _parse_oil_quantity(raw_value):
+    """Parse and validate an oil top-up quantity.
+
+    Returns ``(value, None)`` on success or ``(None, error_message)`` on
+    failure. Must be finite, greater than zero AFTER quantizing to 1dp
+    (quantities that round to zero, e.g. 0.04, are rejected), and within
+    the OilAddition.quantity DecimalField bounds.
+    """
+    s = (raw_value or "").strip()
+    if not s:
+        return None, "Quantity is required."
+
+    try:
+        value = Decimal(s)
+    except (InvalidOperation, ValueError, TypeError):
+        return None, "Invalid quantity. Use a numeric value like 6.0."
+
+    # Decimal() happily parses "NaN" / "Infinity" strings; those must be rejected.
+    if not value.is_finite():
+        return None, "Invalid quantity. Use a numeric value like 6.0."
+
+    try:
+        value = value.quantize(OIL_ADDITION_QUANTUM, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None, "Invalid quantity. Use a numeric value like 6.0."
+
+    if value <= 0:
+        return None, "Quantity must be greater than zero."
+
+    if value > OIL_ADDITION_MAX_QUANTITY:
+        return None, (
+            f"Quantity exceeds maximum supported value "
+            f"({OIL_ADDITION_MAX_QUANTITY})."
+        )
+
+    return value, None
+
+
+def _can_manage_oil_addition(member, towplane):
+    """Webmasters and the towplane's aircraft meister may edit/delete top-ups."""
+    if has_webmaster_compatibility_access(member):
+        return True
+    return AircraftMeister.objects.filter(towplane=towplane, member=member).exists()
+
+
+def _parse_oil_addition_fields(request, *, tach_label="Tach reading"):
+    """Validate the shared oil-addition form fields.
+
+    Returns ``(fields, None)`` with ``fields`` a dict ready to build/update
+    an OilAddition, or ``(None, error_message)``. Never trust the client.
+    """
+    date_str = (request.POST.get("date") or "").strip()
+    if not date_str:
+        return None, "Date is required."
+    try:
+        addition_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        return None, "Invalid date format. Use YYYY-MM-DD."
+
+    if addition_date > timezone.localdate():
+        return None, "Oil addition date cannot be in the future."
+
+    quantity, quantity_error = _parse_oil_quantity(request.POST.get("quantity"))
+    if quantity_error:
+        return None, quantity_error
+
+    unit = (request.POST.get("unit") or "").strip()
+    valid_units = {value for value, _ in OilUnit.choices}
+    if unit not in valid_units:
+        return None, "Invalid unit. Choose US quarts or Liters."
+
+    tach_raw = (request.POST.get("tach_at_time") or "").strip()
+    tach_at_time = None
+    if tach_raw:
+        tach_quantizer, max_supported_tach = _tach_field_bounds("last_oil_change_tach")
+        tach_at_time, tach_error = _parse_tach_decimal(
+            tach_raw,
+            quantizer=tach_quantizer,
+            max_value=max_supported_tach,
+            label=tach_label,
+        )
+        if tach_error:
+            return None, tach_error
+
+    note = (request.POST.get("note") or "").strip()
+    if len(note) > 500:
+        return None, "Note cannot exceed 500 characters."
+
+    return (
+        {
+            "date": addition_date,
+            "quantity": quantity,
+            "unit": unit,
+            "tach_at_time": tach_at_time,
+            "note": note,
+        },
+        None,
+    )
+
+
+def _oil_addition_payload(addition):
+    """Serialize an OilAddition for the JSON endpoints."""
+    return {
+        "id": addition.id,
+        "date": addition.date.isoformat(),
+        "quantity": f"{addition.quantity:.1f}",
+        "unit": addition.unit,
+        "tach_at_time": (
+            f"{addition.tach_at_time:.1f}"
+            if addition.tach_at_time is not None
+            else None
+        ),
+        "note": addition.note,
+        "entered_by": (
+            addition.entered_by.get_full_name() or addition.entered_by.username
+            if addition.entered_by
+            else None
+        ),
+        "updated_by": (
+            addition.updated_by.get_full_name() or addition.updated_by.username
+            if addition.updated_by
+            else None
+        ),
+    }
+
+
+@require_POST
+@active_member_required
+def add_towplane_oil_addition(request, towplane_id):
+    """Record an oil top-up. Any active member may add (issue #1224)."""
+    towplane = get_object_or_404(
+        Towplane.objects.filter(is_active=True), pk=towplane_id
+    )
+    member = request.user
+
+    fields, error = _parse_oil_addition_fields(request)
+    if error:
+        return JsonResponse({"success": False, "error": error}, status=400)
+
+    addition = OilAddition.objects.create(
+        towplane=towplane,
+        entered_by=member,
+        **fields,
+    )
+
+    logger.info(
+        "Oil addition recorded by %s: %s %s %s on %s (tach %s)",
+        member.username,
+        addition.quantity,
+        addition.get_unit_display(),
+        towplane,
+        addition.date,
+        addition.tach_at_time,
+    )
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Oil addition recorded.",
+            "addition": _oil_addition_payload(addition),
+        }
+    )
+
+
+def _get_editable_oil_addition(request, addition_id):
+    """Fetch an OilAddition and verify webmaster/meister authz.
+
+    Returns ``(addition, None)`` or ``(None, JsonResponse)``.
+    """
+    addition = get_object_or_404(
+        OilAddition.objects.select_related("towplane"), pk=addition_id
+    )
+    if not _can_manage_oil_addition(request.user, addition.towplane):
+        return None, JsonResponse(
+            {
+                "success": False,
+                "error": (
+                    "You are not authorized to edit oil additions for this " "towplane."
+                ),
+            },
+            status=403,
+        )
+    return addition, None
+
+
+@require_POST
+@active_member_required
+def update_towplane_oil_addition(request, addition_id):
+    """Correct an oil top-up. Webmaster/meister only; keeps entered_by."""
+    addition, error_response = _get_editable_oil_addition(request, addition_id)
+    if error_response:
+        return error_response
+    member = request.user
+
+    fields, error = _parse_oil_addition_fields(request)
+    if error:
+        return JsonResponse({"success": False, "error": error}, status=400)
+
+    old = (
+        addition.date,
+        addition.quantity,
+        addition.unit,
+        addition.tach_at_time,
+        addition.note,
+    )
+
+    for field_name, value in fields.items():
+        setattr(addition, field_name, value)
+    addition.updated_by = member
+    addition.save()
+
+    logger.info(
+        "Oil addition %s updated by %s: %s %s %s on %s (tach %s) -> "
+        "%s %s %s on %s (tach %s)",
+        addition.pk,
+        member.username,
+        old[1],
+        old[2],
+        addition.towplane,
+        old[0],
+        old[3],
+        addition.quantity,
+        addition.unit,
+        addition.towplane,
+        addition.date,
+        addition.tach_at_time,
+    )
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Oil addition updated.",
+            "addition": _oil_addition_payload(addition),
+        }
+    )
+
+
+@require_POST
+@active_member_required
+def delete_towplane_oil_addition(request, addition_id):
+    """Delete an oil top-up. Webmaster/meister only; hard delete + audit log."""
+    addition, error_response = _get_editable_oil_addition(request, addition_id)
+    if error_response:
+        return error_response
+    member = request.user
+
+    payload = _oil_addition_payload(addition)
+    logger.info(
+        "Oil addition %s deleted by %s: %s %s %s on %s (tach %s, note %r)",
+        addition.pk,
+        member.username,
+        payload["quantity"],
+        payload["unit"],
+        addition.towplane,
+        payload["date"],
+        payload["tach_at_time"],
+        payload["note"],
+    )
+    addition.delete()
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Oil addition deleted.",
+            "deleted_id": addition.pk,
         }
     )
 
@@ -4929,6 +5375,7 @@ def _daily_flight_rollup(
     rows.sort(key=lambda r: (r["day"], r["logsheet_pk"] or 0))
 
     # Running total + attach events + decimal hours
+    today = timezone.localdate()
     running = timedelta(0)
     for r in rows:
         running += r["day_time"] or timedelta(0)
@@ -4937,6 +5384,9 @@ def _daily_flight_rollup(
         r["deadlines"] = deadlines_by_day.get(r["day"], [])
         r["day_hours"] = _td_to_hours(r["day_time"])
         r["cum_hours"] = _td_to_hours(r["cum_time"])
+        # Future-dated rows (e.g. scheduled inspection deadlines) get visually
+        # distinct styling; the club-local date decides, so "today" is normal.
+        r["is_future_row"] = r["day"] > today
 
     # Mark year anchors and collect navigation list
     year_seen: set[int] = set()
@@ -5123,6 +5573,95 @@ def _deadlines_by_day_for_towplane(towplane):
     return bucket
 
 
+def _oil_additions_by_day_for_towplane(towplane):
+    """Bucket oil top-ups by date for a towplane.
+
+    Mirrors ``_issues_by_day_for_towplane``: one query for the whole
+    logbook, bucketed so the template can render each day's additions in
+    the Events column.
+    """
+    qs = (
+        OilAddition.objects.filter(towplane=towplane)
+        .select_related("entered_by", "updated_by")
+        .order_by("date", "id")
+    )
+    bucket = {}
+    for addition in qs:
+        bucket.setdefault(addition.date, []).append(addition)
+    return bucket
+
+
+# Oil top-up totals period options (issue #1224), in UI order.
+OIL_PERIOD_CHOICES = (
+    ("since-change", "Since last oil change"),
+    ("year", "This year"),
+    ("all", "All time"),
+    ("range", "Custom range"),
+)
+
+_OIL_PERIOD_VALUES = {value for value, _ in OIL_PERIOD_CHOICES}
+
+
+def _resolve_oil_period_filter(towplane, params):
+    """Resolve and validate the ``oil_period`` GET filter for oil totals.
+
+    Returns ``(period, date_from, date_to, error)`` where the date bounds are
+    set only for a valid ``range`` period. Invalid input never silently
+    reinterprets data: a visible ``error`` accompanies the fallback to the
+    default period. ``range`` boundaries are inclusive of both days.
+    """
+    today = timezone.localdate()
+    change_date = towplane.last_oil_change_date
+    default_period = "since-change" if change_date else "year"
+
+    period = (params.get("oil_period") or "").strip()
+    if period not in _OIL_PERIOD_VALUES:
+        # Missing or unrecognized value → default period.
+        period = default_period
+
+    error = None
+
+    if period == "since-change" and change_date is None:
+        # Hand-crafted URL: refuse server-side what the UI hides.
+        error = "Last oil-change date not recorded — showing this year instead."
+        period = "year"
+
+    date_from = None
+    date_to = None
+    if period == "range":
+        for key in ("from", "to"):
+            raw = (params.get(key) or "").strip()
+            try:
+                parsed = datetime.strptime(raw, "%Y-%m-%d").date()
+            except ValueError:
+                parsed = None
+            if key == "from":
+                date_from = parsed
+            else:
+                date_to = parsed
+
+        if date_from is None or date_to is None:
+            error = (
+                "Custom range needs valid start and end dates (YYYY-MM-DD) — "
+                "showing the default period instead."
+            )
+            period = default_period
+        elif date_from > date_to:
+            error = (
+                "Custom range start date is after the end date — "
+                "showing the default period instead."
+            )
+            period = default_period
+        elif date_to > today:
+            error = (
+                "Custom range cannot include future dates — "
+                "showing the default period instead."
+            )
+            period = default_period
+
+    return period, date_from, date_to, error
+
+
 def towplane_logbook(request, pk: int):
     """
     Display the logbook for a towplane.
@@ -5171,9 +5710,11 @@ def towplane_logbook(request, pk: int):
         ):
             id_to_name[m.id] = m.get_full_name() or m.username
 
-    # OPTIMIZATION: Pre-fetch ALL issues and deadlines once (instead of re-querying per day)
+    # OPTIMIZATION: Pre-fetch ALL issues, deadlines and oil additions once
+    # (instead of re-querying per day)
     issues_by_day = _issues_by_day_for_towplane(towplane)
     deadlines_by_day = _deadlines_by_day_for_towplane(towplane)
+    oil_by_day = _oil_additions_by_day_for_towplane(towplane)
 
     # Group closeouts by day
     # Note: When multiple closeouts exist for the same day (e.g., from different
@@ -5214,6 +5755,8 @@ def towplane_logbook(request, pk: int):
                 "towpilots": towpilot_names,
                 "issues": issues_by_day.get(day, []),
                 "deadlines": deadlines_by_day.get(day, []),
+                "oil": oil_by_day.get(day, []),
+                "deadline_only": False,
             }
         else:
             daily_data[day]["day_hours"] += elapsed_tach
@@ -5224,12 +5767,17 @@ def towplane_logbook(request, pk: int):
                 daily_data[day]["cum_hours"] = float(c.end_tach)
             # glider_tows is already set from flights_by_day
 
-    # Issue #537: Add rows for days with maintenance issues/deadlines but no closeouts
-    # This ensures maintenance events are visible even when the towplane wasn't used
-    # For maintenance-only days, carry forward the last known tach reading up to that date.
-    # If there is no prior closeout (no known tach yet), leave cum_hours as None so the
-    # template can render a blank instead of an incorrect 0.0.
-    extra_days = set(issues_by_day.keys()) | set(deadlines_by_day.keys())
+    # Issue #537: Add rows for days with maintenance issues/deadlines/oil
+    # additions but no closeouts. This ensures maintenance events are visible
+    # even when the towplane wasn't used.
+    # Issue #1224: only issue-only rows carry forward the last known tach
+    # reading; deadline-only and oil-only rows show "—" (None values) instead
+    # of zeros or a carried-forward tach that was never actually flown.
+    extra_days = (
+        set(issues_by_day.keys())
+        | set(deadlines_by_day.keys())
+        | set(oil_by_day.keys())
+    )
     days_in_data = set(daily_data.keys())
     # Exclude days that have flights but no closeout (incomplete logsheets) from synthetic rows
     days_with_flights = set(flights_by_day.keys())
@@ -5250,19 +5798,44 @@ def towplane_logbook(request, pk: int):
                 last_tach = float(end_tach)
             timeline_index += 1
 
-        daily_data[day] = {
-            "day": day,
-            "logsheet_pk": None,
-            "day_hours": 0.0,
-            "cum_hours": last_tach,
-            "glider_tows": 0,
-            "towpilots": [],
-            "issues": issues_by_day.get(day, []),
-            "deadlines": deadlines_by_day.get(day, []),
-        }
+        has_issues = bool(issues_by_day.get(day))
+        if has_issues:
+            # Issue-only day: keep the historical carry-forward behavior.
+            daily_data[day] = {
+                "day": day,
+                "logsheet_pk": None,
+                "day_hours": 0.0,
+                "cum_hours": last_tach,
+                "glider_tows": 0,
+                "towpilots": [],
+                "issues": issues_by_day.get(day, []),
+                "deadlines": deadlines_by_day.get(day, []),
+                "oil": oil_by_day.get(day, []),
+                "deadline_only": False,
+            }
+        else:
+            # Deadline-only or oil-only day: no flight values at all.
+            daily_data[day] = {
+                "day": day,
+                "logsheet_pk": None,
+                "day_hours": None,
+                "cum_hours": None,
+                "glider_tows": None,
+                "towpilots": [],
+                "issues": [],
+                "deadlines": deadlines_by_day.get(day, []),
+                "oil": oil_by_day.get(day, []),
+                "deadline_only": True,
+            }
 
     # Sort days and build final list
     daily = [daily_data[day] for day in sorted(daily_data.keys())]
+
+    # Issue #1224: flag future-dated rows using the club's local date
+    # (today = normal styling).
+    club_today = timezone.localdate()
+    for row in daily:
+        row["is_future_row"] = row["day"] > club_today
 
     # Year navigation anchors
     year_seen = set()
@@ -5276,10 +5849,124 @@ def towplane_logbook(request, pk: int):
         else:
             row["year_anchor"] = None
 
+    # Issue #1224 Part A: oil-status summary. Computed from current data
+    # (not the row list). current_tach reuses the closeout iteration above —
+    # same deterministic (log_date, logsheet_id) ordering, null readings
+    # ignored, last non-null end_tach wins.
+    current_tach = None
+    for c in closeouts:
+        if c.end_tach is not None:
+            current_tach = c.end_tach
+
+    due = towplane.next_oil_change_due
+    hours_remaining = None
+    status = "no-data"
+    if due is not None and current_tach is not None:
+        hours_remaining = due - current_tach
+        if hours_remaining < 0:
+            status = "overdue"
+        elif hours_remaining == 0:
+            status = "due"
+        elif hours_remaining <= MAINTENANCE_WARNING_HOURS:
+            status = "warning"
+        else:
+            status = "ok"
+
+    oil_summary = {
+        "last_oil_change_date": towplane.last_oil_change_date,
+        "last_oil_change_tach": towplane.last_oil_change_tach,
+        "next_oil_change_due": due,
+        "current_tach": current_tach,
+        "hours_remaining": hours_remaining,
+        "status": status,
+        # Magnitude of the overdue amount, for the "Overdue by X.X hours"
+        # wording (hours_remaining itself stays negative).
+        "hours_overdue": -hours_remaining if status == "overdue" else None,
+        "warning_threshold_hours": MAINTENANCE_WARNING_HOURS,
+    }
+
+    # Issue #1224 Part C: oil top-up totals with a period filter. The filter
+    # governs the totals section only; the Events column always shows every
+    # addition for its row's date.
+    oil_period, oil_from, oil_to, oil_period_error = _resolve_oil_period_filter(
+        towplane, request.GET
+    )
+    totals_query = OilAddition.objects.filter(towplane=towplane)
+    if oil_period == "since-change":
+        totals_query = totals_query.filter(date__gte=towplane.last_oil_change_date)
+    elif oil_period == "year":
+        totals_query = totals_query.filter(date__year=club_today.year)
+    elif oil_period == "range":
+        totals_query = totals_query.filter(date__gte=oil_from, date__lte=oil_to)
+
+    # Totals are per unit — never summed across units.
+    unit_labels = dict(OilUnit.choices)
+    if oil_period == "since-change":
+        period_heading = "Added since last oil change"
+    elif oil_period == "year":
+        period_heading = f"Added in {club_today.year}"
+    elif oil_period == "range":
+        period_heading = f"Added {oil_from:%Y-%m-%d} to {oil_to:%Y-%m-%d}"
+    else:
+        period_heading = "Added all time"
+    oil_totals = {
+        "period": oil_period,
+        "from": oil_from,
+        "to": oil_to,
+        "heading": period_heading,
+        "error": oil_period_error,
+        # Additions dated ON the change date are included (inclusive lower
+        # bound); their order relative to the change is unknowable.
+        "same_day_note": oil_period == "since-change",
+        "totals": [
+            {
+                "unit": row["unit"],
+                "label": unit_labels.get(row["unit"], row["unit"]),
+                "total": f"{row['total']:.1f}",
+                "count": row["count"],
+            }
+            for row in totals_query.values("unit")
+            .annotate(total=Sum("quantity"), count=Count("id"))
+            .order_by("unit")
+        ],
+        "period_options": [
+            {
+                "value": value,
+                "label": label,
+                # Without a recorded change date, since-change is unavailable.
+                "disabled": value == "since-change"
+                and towplane.last_oil_change_date is None,
+            }
+            for value, label in OIL_PERIOD_CHOICES
+        ],
+    }
+
+    # Issue #1224 Part C2: any ACTIVE member may add top-ups; only webmasters
+    # and this towplane's aircraft meister may edit/delete.
+    is_authenticated = request.user.is_authenticated
+    can_add_oil = bool(is_authenticated and is_active_member(request.user))
+    can_manage_oil = bool(
+        is_authenticated
+        and (
+            has_webmaster_compatibility_access(request.user)
+            or AircraftMeister.objects.filter(
+                towplane=towplane, member=request.user
+            ).exists()
+        )
+    )
+
     context = {
         "object": towplane,
         "object_type": "towplane",
         "daily": daily,
         "year_nav": sorted(year_nav, key=lambda x: x["year"], reverse=True),
+        "oil_summary": oil_summary,
+        "oil_totals": oil_totals,
+        "can_add_oil": can_add_oil,
+        "can_manage_oil": can_manage_oil,
+        "club_today_iso": club_today.isoformat(),
+        "oil_units": [
+            {"value": value, "label": label} for value, label in OilUnit.choices
+        ],
     }
     return render(request, "logsheet/equipment_logbook.html", context)

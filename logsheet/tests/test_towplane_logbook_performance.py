@@ -972,7 +972,11 @@ class TowplaneMaintenanceOnlyDaysTestCase(TestCase):
 
         day_data = daily[0]
         self.assertEqual(day_data["day"], due_date)
-        self.assertEqual(day_data["glider_tows"], 0)  # No flights
+        # Issue #1224: deadline-only rows show "—" (None) instead of zeros.
+        self.assertTrue(day_data["deadline_only"])
+        self.assertIsNone(day_data["glider_tows"])  # No flights
+        self.assertIsNone(day_data["day_hours"])
+        self.assertIsNone(day_data["cum_hours"])
         self.assertEqual(len(day_data["deadlines"]), 1)
         self.assertEqual(day_data["deadlines"][0]["description"], DeadlineType.ANNUAL)
 
