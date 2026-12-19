@@ -299,6 +299,8 @@ def membership_application_detail(request, application_id):
     # stored value (#1061 review). None means "this is not a re-render of a
     # bound POST" and the template falls back to the stored value.
     ssa_member_number_snapshot = None
+    # Same render-time snapshot for the FAA certificate number (#1227).
+    pilot_certificate_number_snapshot = None
 
     if request.method == "POST":
         if not can_modify:
@@ -345,30 +347,37 @@ def membership_application_detail(request, application_id):
                         application.ssa_member_number = (
                             locked_application.ssa_member_number
                         )
+                    # Same protection for the FAA certificate number (#1227):
+                    # an older cached review form posted WITHOUT the new key
+                    # must never erase a stored value.
+                    if "pilot_certificate_number" not in request.POST:
+                        application.pilot_certificate_number = (
+                            locked_application.pilot_certificate_number
+                        )
 
                     # Approving from a stale page must not persist a
-                    # superseded SSA number: if another reviewer saved a
+                    # superseded identifier: if another reviewer saved a
                     # correction after this page loaded, the posted value
                     # differs from the locked stored value, and approving
                     # would write the stale number over the correction via
-                    # _record_approval() (#1061 review). The correction
-                    # actions are exempt — saving a correction is exactly
-                    # how the value is supposed to change.
-                    if (
-                        review_action
-                        in (
-                            "approve",
-                            "approve_existing_member",
-                        )
-                        and (application.ssa_member_number or "").strip()
+                    # _record_approval() (#1061 review). Covers both the SSA
+                    # member number and the FAA certificate number (#1227).
+                    # The correction actions are exempt — saving a correction
+                    # is exactly how the value is supposed to change.
+                    if review_action in (
+                        "approve",
+                        "approve_existing_member",
+                    ) and (
+                        (application.ssa_member_number or "").strip()
                         != (locked_application.ssa_member_number or "").strip()
+                        or (application.pilot_certificate_number or "").strip()
+                        != (locked_application.pilot_certificate_number or "").strip()
                     ):
                         raise ValueError(
-                            "The SSA member number on this review page does "
-                            "not match the saved value — it was corrected "
-                            "while you were reviewing. Nothing was changed; "
-                            "reload the page and re-check the comparison "
-                            "before approving."
+                            "An identifier on this review page does not match "
+                            "the saved value — it was corrected while you were "
+                            "reviewing. Nothing was changed; reload the page "
+                            "and re-check the comparison before approving."
                         )
 
                     # save_corrections/save_notes are the intended way to
@@ -404,6 +413,33 @@ def membership_application_detail(request, application_id):
                                 "made to it was not saved — the current value "
                                 "was kept. Reload the page to review the "
                                 "current number.",
+                            )
+                        # Identical staleness protection for the FAA
+                        # certificate number (#1227).
+                        stored_faa = (
+                            locked_application.pilot_certificate_number or ""
+                        ).strip()
+                        posted_faa = (
+                            application.pilot_certificate_number or ""
+                        ).strip()
+                        rendered_faa = (
+                            request.POST.get("pilot_certificate_number_snapshot") or ""
+                        ).strip()
+                        if (
+                            "pilot_certificate_number" in request.POST
+                            and posted_faa != stored_faa
+                            and rendered_faa != stored_faa
+                        ):
+                            application.pilot_certificate_number = (
+                                locked_application.pilot_certificate_number
+                            )
+                            messages.warning(
+                                request,
+                                "The FAA pilot certificate number was "
+                                "corrected while this review page was open, so "
+                                "the change you made to it was not saved — the "
+                                "current value was kept. Reload the page to "
+                                "review the current number.",
                             )
 
                     if review_action == "approve":
@@ -668,7 +704,11 @@ def membership_application_detail(request, application_id):
                             )
                         else:
                             application.save(
-                                update_fields=["admin_notes", "ssa_member_number"]
+                                update_fields=[
+                                    "admin_notes",
+                                    "ssa_member_number",
+                                    "pilot_certificate_number",
+                                ]
                             )
                             messages.success(
                                 request,
@@ -787,13 +827,18 @@ def membership_application_detail(request, application_id):
                                 "has already been reviewed.",
                             )
                         else:
-                            # Just save the notes and any corrected SSA number
+                            # Just save the notes and any corrected identifier
                             # without changing status (form.save(commit=False)
-                            # already updated application.admin_notes and
-                            # application.ssa_member_number from the submitted
-                            # form values).
+                            # already updated application.admin_notes,
+                            # application.ssa_member_number and
+                            # application.pilot_certificate_number from the
+                            # submitted form values).
                             application.save(
-                                update_fields=["admin_notes", "ssa_member_number"]
+                                update_fields=[
+                                    "admin_notes",
+                                    "ssa_member_number",
+                                    "pilot_certificate_number",
+                                ]
                             )
                             messages.success(request, "Notes saved successfully.")
                             logger.info(
@@ -889,6 +934,9 @@ def membership_application_detail(request, application_id):
             ssa_member_number_snapshot = review_form.data.get(
                 "ssa_member_number_snapshot"
             )
+            pilot_certificate_number_snapshot = review_form.data.get(
+                "pilot_certificate_number_snapshot"
+            )
         application.refresh_from_db()
 
         # The approval-error paths recompute the hidden confirmed-member ID
@@ -917,6 +965,11 @@ def membership_application_detail(request, application_id):
             # empty) value is left alone — it is a real correction.
             if "ssa_member_number" not in review_data:
                 review_data["ssa_member_number"] = application.ssa_member_number or ""
+            # Same refill for the FAA certificate number (#1227).
+            if "pilot_certificate_number" not in review_data:
+                review_data["pilot_certificate_number"] = (
+                    application.pilot_certificate_number or ""
+                )
             review_form.data = review_data
 
     # When the application's SSA number already belongs to an existing member,
@@ -951,6 +1004,7 @@ def membership_application_detail(request, application_id):
             "review_form": review_form,
             "can_modify": can_modify,
             "ssa_member_number_snapshot": ssa_member_number_snapshot,
+            "pilot_certificate_number_snapshot": pilot_certificate_number_snapshot,
             "ssa_conflict_member": ssa_conflict_member,
             "ssa_contact_visibility": ssa_contact_visibility,
         },

@@ -26,8 +26,9 @@ from django.db import transaction
 from django.db.models.fields.related import ForeignObjectRel
 from django.db.models.fields.reverse_related import OneToOneRel
 
+from members.constants.locations import normalize_us_state
 from members.models import Member
-from members.models_applications import US_STATE_CODES, MembershipApplication
+from members.models_applications import MembershipApplication
 from members.services.member_administration import (
     CLUB_ROLES,
     has_protected_authority,
@@ -386,8 +387,13 @@ class Command(BaseCommand):
         # state_freeform otherwise, so compare the field it would write.
         state = (application.state or "").strip()
         if state:
-            if application.country in ("USA", "US") and state.upper() in US_STATE_CODES:
-                app_state = state.upper()
+            app_state_code = (
+                normalize_us_state(state)
+                if application.country in ("USA", "US")
+                else None
+            )
+            if app_state_code:
+                app_state = app_state_code
                 retire_state = (retire.state_code or "").strip()
                 retire_field = "state_code"
             else:
