@@ -65,12 +65,22 @@
     name:
       - postfix
       - postfix-pcre
+      - ssl-cert
       - libsasl2-modules
       - sasl2-bin
       - acl
     state: present
   environment:
     DEBIAN_FRONTEND: noninteractive
+
+- name: Create Postfix activation marker directory
+  ansible.builtin.file:
+    path: "{{ postfix_activation_marker_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: postfix_manage_activation | bool
 
 - name: Create dedicated mailing-list filter group
   ansible.builtin.group:
@@ -154,6 +164,50 @@
     get_mime: false
   register: postfix_legacy_whitelist
 
+- name: Check configured Postfix TLS certificate and key
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+  loop:
+    - "{{ postfix_tls_cert_file }}"
+    - "{{ postfix_tls_key_file }}"
+  register: postfix_tls_files
+
+- name: Require the configured Postfix TLS certificate pair
+  ansible.builtin.assert:
+    that:
+      - postfix_tls_files.results | length == 2
+      - postfix_tls_files.results[0].stat.isreg | default(false) and postfix_tls_files.results[1].stat.isreg | default(false)
+    fail_msg: >-
+      Postfix TLS certificate/key files are missing. Provision both files or
+      override postfix_tls_cert_file and postfix_tls_key_file.
+
+- name: Detect changes to Postfix configuration without writing to disk
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ postfix_config_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - main.cf
+    - master.cf
+  check_mode: true
+  diff: false
+  register: postfix_config_preview
+  when: postfix_manage_activation | bool
+
+- name: Persist pending Postfix activation before replacing configuration
+  ansible.builtin.file:
+    path: "{{ postfix_activation_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+  when:
+    - postfix_manage_activation | bool
+    - postfix_config_preview.changed
+
 - name: Create Postfix main.cf
   ansible.builtin.template:
     src: main.cf.j2
@@ -161,6 +215,7 @@
     mode: "0644"
     backup: true
   notify: Restart Postfix
+  register: postfix_main_cf_result
 
 - name: Create Postfix master.cf
   ansible.builtin.template:
@@ -169,6 +224,7 @@
     mode: "0644"
     backup: true
   notify: Restart Postfix
+  register: postfix_master_cf_result
 
 - name: Create header_checks (From rewriting for mailing lists)
   ansible.builtin.template:
@@ -194,7 +250,28 @@
     dest: "{{ postfix_config_dir }}/virtual_domains"
     group: postfix
     mode: "0640"
-  notify: Postmap virtual domains
+  register: postfix_virtual_domains
+
+- name: Check virtual domain source and lookup table timestamps
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - virtual_domains
+    - virtual_domains.db
+  register: postfix_virtual_domain_map
+
+- name: Build the Postfix virtual domain lookup table
+  ansible.builtin.command:
+    argv:
+      - postmap
+      - "hash:{{ postfix_config_dir }}/virtual_domains"
+  when: >-
+    postfix_virtual_domains.changed or
+    not postfix_virtual_domain_map.results[1].stat.exists or
+    postfix_virtual_domain_map.results[1].stat.mtime < postfix_virtual_domain_map.results[0].stat.mtime
 
 - name: Create initial empty virtual aliases file
   ansible.builtin.copy:
@@ -272,12 +349,35 @@
     force: false
   notify: Postmap recipient whitelist check
 
-- name: Create SASL password database
+- name: Write Postfix relay credentials
   ansible.builtin.template:
     src: sasl_passwd.j2
     dest: "{{ postfix_config_dir }}/sasl_passwd"
     mode: "0600"
-  notify: Postmap SASL passwords
+  register: postfix_relay_credentials
+  no_log: true
+
+- name: Check relay credential source and lookup table timestamps
+  ansible.builtin.stat:
+    path: "{{ postfix_config_dir }}/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - sasl_passwd
+    - sasl_passwd.db
+  register: postfix_relay_map
+
+- name: Build the Postfix relay credential lookup table
+  ansible.builtin.command:
+    argv:
+      - postmap
+      - "hash:{{ postfix_config_dir }}/sasl_passwd"
+  when: >-
+    postfix_relay_credentials.changed or
+    not postfix_relay_map.results[1].stat.exists or
+    postfix_relay_map.results[1].stat.mtime < postfix_relay_map.results[0].stat.mtime
+  no_log: true
 
 # ============================================================
 # SASL Authentication for M2S Django App

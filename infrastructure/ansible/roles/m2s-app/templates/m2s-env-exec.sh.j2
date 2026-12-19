@@ -3,6 +3,12 @@
 # Managed by Ansible - DO NOT EDIT MANUALLY
 set -eu
 
+env_file="{{ m2s_app_home }}/app/.env"
+if [[ "${1:-}" == "--pending" ]]; then
+    env_file="{{ m2s_app_home }}/.env.pending"
+    shift
+fi
+
 while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
         ''|'#'*) continue ;;
@@ -16,6 +22,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             ;;
         *) printf 'Ignoring malformed environment line\n' >&2 ;;
     esac
-done < {{ m2s_app_home }}/app/.env
+done < "$env_file"
+
+if [[ "$env_file" == *.pending ]]; then
+    # manage.py must not fill omitted settings from the still-live .env.
+    export PYTHON_DOTENV_DISABLED=1
+fi
 
 exec "$@"
