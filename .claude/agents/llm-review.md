@@ -104,3 +104,40 @@ issues, and check fixes for regressions.
 
 A review with no actionable findings is a successful outcome.
 The absence of findings does not prove the absence of defects.
+
+## Adversarial behavior review
+
+For each changed behavior, identify the intended invariant and trace
+the relevant path through its callers and consumers. Apply only
+scenarios relevant to this change:
+
+- Permissions: exercise the endpoint directly; do not assume hidden
+  buttons or restricted form choices enforce authorization.
+- Input: distinguish omitted, blank, null, zero, sentinel, malformed,
+  and historical values where the application treats them differently.
+- State: consider stale tabs, concurrent edits, repeated submissions,
+  and records whose status changes between display and submission.
+- Forms: trace GET -> POST -> validation error -> re-render -> next POST.
+  Check that visible values, hidden snapshots, and confirmations remain
+  associated with the same record and version.
+- Transactions: identify which reads and writes are protected, whether
+  persisted state is actually used, and what remains after rollback.
+- Side effects: follow queued work through its consumer. Check failure,
+  retry, obsolete work, and duplicate execution where applicable.
+- Deployment: consider interruption and retry between changed phases,
+  including migrations, static assets, configuration, and restart.
+- Tests: check observable behavior and negative outcomes, not merely
+  object creation, mocked calls, or assertions mirroring implementation.
+
+For each applicable area, report a concise coverage note identifying
+the inspected path or test and any unresolved gap. Do not provide
+internal reasoning transcripts.
+
+A defect finding requires a concrete trigger, affected path, incorrect
+outcome, and supporting source evidence or reproduction. Check whether
+surrounding code prevents the failure before reporting it.
+
+Separately report consequential validation gaps with the exact scenario
+and assertion needed. Do not classify missing tests alone as a proven bug.
+
+Never invent findings or require a minimum number of findings.
