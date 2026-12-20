@@ -10,7 +10,13 @@ Covers the browser-side acceptance criteria:
 * Escape dismisses the modal and focus returns to the triggering button;
 * a LATE SUCCESSFUL fragment response arriving after dismissal is dropped
   by the JS open-token check: the modal stays closed and its body is never
-  painted (the guard against stale responses, per the issue review).
+  painted (the guard against stale responses, per the issue review);
+* the JS error paths each render the user-visible alert instead of failing
+  silently — an HTTP 500 response body is never painted (and content from
+  an earlier successful preview does not survive the failed load), a
+  followed redirect is treated as session expiry without inserting the
+  redirected page's HTML, and a rejected fetch (network failure) shows the
+  same alert as an HTTP error.
 """
 
 import time
@@ -91,6 +97,17 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
             timeout=10000,
         )
 
+    def recreate_context_without_service_worker(self):
+        # The app registers a service worker that answers fetch events;
+        # while it is active, page.route() cannot intercept the page's
+        # requests. Recreate the context with the service worker blocked so
+        # route interception is deterministic (same approach as
+        # test_billing_flight_modal.py).
+        self.page.close()
+        self.context.close()
+        self.context = self.browser.new_context(service_workers="block")
+        self.page = self.context.new_page()
+
     def test_keyboard_open_escape_closes_and_focus_returns(self):
         self.login(username="previewinstructor")
         self.open_bank()
@@ -110,7 +127,7 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
                     .textContent.includes('Preview modal keyboard question?')""",
             timeout=10000,
         )
-        modal_text = self.page.locator("#questionPreviewModal").text_content()
+        modal_text = self.page.locator("#questionPreviewModal").text_content() or ""
         assert f"Q{self.QNUM}" in modal_text
         assert "QPV (E2E preview category)" in modal_text
         assert "Preview A" in modal_text and "Preview D" in modal_text
@@ -136,15 +153,7 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
         assert trigger.evaluate("el => el === document.activeElement")
 
     def test_late_successful_response_after_dismissal_is_dropped(self):
-        # The app registers a service worker that answers fetch events;
-        # while it is active, page.route() cannot intercept the page's
-        # requests. Recreate the context with the service worker blocked so
-        # route interception is deterministic (same approach as
-        # test_billing_flight_modal.py).
-        self.page.close()
-        self.context.close()
-        self.context = self.browser.new_context(service_workers="block")
-        self.page = self.context.new_page()
+        self.recreate_context_without_service_worker()
 
         self.login(username="previewinstructor")
         self.open_bank()
@@ -196,4 +205,124 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
                 "#questionPreviewModal [data-question-preview-loading]"
             ).count()
             == 1
+        )
+
+    def test_http_error_renders_alert_and_no_question_content(self):
+        # An HTTP 500 from the fragment endpoint must surface the error
+        # alert — the response body is never painted, and question content
+        # from an earlier successful preview does not survive the failed
+        # load. (This exercises the !response.ok -> throw -> catch branch;
+        # the redirect and network-failure branches have their own tests.)
+        self.recreate_context_without_service_worker()
+        self.login(username="previewinstructor")
+        self.open_bank()
+
+        preview_path = reverse("knowledgetest:question-preview", args=[self.QNUM])
+
+        # First a successful open, so the modal body holds real question
+        # content that the later failed load must not leave behind.
+        self.preview_trigger().click()
+        self.wait_modal_shown()
+        self.page.wait_for_function(
+            """() => document.querySelector('#questionPreviewModal .modal-body')
+                    .textContent.includes('Preview modal keyboard question?')""",
+            timeout=10000,
+        )
+        self.wait_focus_in_modal()
+        self.page.keyboard.press("Escape")
+        self.wait_modal_hidden()
+
+        # Now fail the next load with an HTTP 500 whose body must never be
+        # rendered, even though the request succeeds at network level.
+        self.page.route(
+            f"{self.live_server_url}{preview_path}",
+            lambda route: route.fulfill(
+                status=500,
+                content_type="text/html",
+                body="<div>ERROR BODY MARKER</div>",
+            ),
+        )
+
+        self.preview_trigger().click()
+        self.wait_modal_shown()
+
+        alert = self.page.locator("#questionPreviewModal .alert-danger")
+        alert.wait_for(state="visible", timeout=10000)
+        assert "Could not load the question preview" in (alert.text_content() or "")
+
+        body_text = (
+            self.page.locator("#questionPreviewModal .modal-body").text_content() or ""
+        )
+        assert "ERROR BODY MARKER" not in body_text
+        # No question content at all: neither the error body nor the text
+        # and choices from the earlier successful preview.
+        assert "Preview modal keyboard question?" not in body_text
+        assert "Preview A" not in body_text
+        assert "✓ correct" not in body_text
+
+    def test_redirect_is_treated_as_session_expiry(self):
+        # fetch() follows redirects and reports 200, so a redirect to the
+        # login page (expired session) must be detected via
+        # response.redirected and shown as the sign-in alert — the
+        # redirected page's HTML must never be inserted as question
+        # content. Uses a controlled stand-in for the login page so the
+        # marker assertion is deterministic.
+        self.recreate_context_without_service_worker()
+        self.login(username="previewinstructor")
+        self.open_bank()
+
+        preview_path = reverse("knowledgetest:question-preview", args=[self.QNUM])
+        signin_url = f"{self.live_server_url}/preview-e2e-signin-stand-in/"
+        self.page.route(
+            f"{self.live_server_url}{preview_path}",
+            lambda route: route.fulfill(status=302, headers={"Location": signin_url}),
+        )
+        self.page.route(
+            signin_url,
+            lambda route: route.fulfill(
+                status=200,
+                content_type="text/html",
+                body="<html><body>SIGNIN PAGE MARKER</body></html>",
+            ),
+        )
+
+        self.preview_trigger().click()
+        self.wait_modal_shown()
+
+        alert = self.page.locator("#questionPreviewModal .alert-danger")
+        alert.wait_for(state="visible", timeout=10000)
+        assert "session expired" in (alert.text_content() or "")
+
+        # The login-page HTML followed by the redirect is not question
+        # content and must not be painted anywhere in the modal.
+        modal_text = self.page.locator("#questionPreviewModal").text_content() or ""
+        assert "SIGNIN PAGE MARKER" not in modal_text
+
+    def test_network_failure_renders_alert(self):
+        # A rejected fetch (server unreachable) hits the catch branch
+        # directly — distinct from the HTTP 500 test, where fetch resolves
+        # and the !response.ok check throws. The alert must replace the
+        # spinner instead of leaving it spinning forever.
+        self.recreate_context_without_service_worker()
+        self.login(username="previewinstructor")
+        self.open_bank()
+
+        preview_path = reverse("knowledgetest:question-preview", args=[self.QNUM])
+        self.page.route(
+            f"{self.live_server_url}{preview_path}",
+            lambda route: route.abort("connectionfailed"),
+        )
+
+        self.preview_trigger().click()
+        self.wait_modal_shown()
+
+        alert = self.page.locator("#questionPreviewModal .alert-danger")
+        alert.wait_for(state="visible", timeout=10000)
+        assert "Could not load the question preview" in (alert.text_content() or "")
+        # The loading spinner was replaced by the alert.
+        assert (
+            self.page.locator(
+                "#questionPreviewModal [data-question-preview-loading]"
+            ).count()
+            == 0
         )

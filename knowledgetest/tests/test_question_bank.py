@@ -1607,3 +1607,20 @@ class QuestionBankPaginationFilterPreservationTests(TestCase):
         assert params["q"] == ["R&A + T"]
         assert params["category"] == ["QPF"]
         assert params["status"] == ["all"]
+
+    def test_status_filter_value_is_urlencoded_in_every_page_link(self):
+        # status comes straight from the query string (the view compares it
+        # against fixed values but does not reject others), so a value
+        # containing "&" or "=" must not be able to inject extra parameters
+        # into the generated pagination URLs.
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "basics", "status": "retired&x=1"})
+        content = response.content.decode()
+        nav = content.split('<nav aria-label="Question bank pagination"')[1]
+        nav = nav.split("</nav>")[0]
+        hrefs = re.findall(r'<a class="page-link" href="([^"]*)"', nav)
+        assert hrefs, "no pagination links rendered"
+        for href in hrefs:
+            params = parse_qs(urlparse(href).query)
+            assert params["status"] == ["retired&x=1"], href
+            assert "x" not in params, href
