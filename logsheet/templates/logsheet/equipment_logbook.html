@@ -368,6 +368,7 @@
     data-delete-url="{% url 'logsheet:delete_towplane_oil_addition' addition_id=0 %}">
     <div class="modal-dialog">
         <form class="modal-content" id="oilAdditionForm">
+            {% csrf_token %}
             <div class="modal-header">
                 <h5 class="modal-title" id="oilAdditionModalLabel">Add oil addition</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -426,120 +427,87 @@
         <div class="toast-body" id="toast-message"></div>
     </div>
 </div>
+{% endif %}
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {
-        {% if can_add_oil or can_manage_oil %}
-        var csrfToken = (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
+        // The oil-addition modal only renders for members with oil
+        // permissions. Guard on the modal element rather than template tags
+        // so this script stays valid JavaScript in editors and the browser.
         var modalEl = document.getElementById('oilAdditionModal');
-        var oilModal = new bootstrap.Modal(modalEl);
-        var oilForm = document.getElementById('oilAdditionForm');
-        var oilError = document.getElementById('oil-addition-error');
-        var oilSubmitBtn = document.getElementById('oil-addition-submit-btn');
-        var oilTitle = document.getElementById('oilAdditionModalLabel');
+        if (modalEl) {
+            var csrfToken = (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
+            var oilModal = new bootstrap.Modal(modalEl);
+            var oilForm = document.getElementById('oilAdditionForm');
+            var oilError = document.getElementById('oil-addition-error');
+            var oilSubmitBtn = document.getElementById('oil-addition-submit-btn');
+            var oilTitle = document.getElementById('oilAdditionModalLabel');
 
-        function showOilToast(message) {
-            document.getElementById('toast-message').textContent = message;
-            new bootstrap.Toast(document.getElementById('successToast')).show();
-        }
-
-        function parseJsonResponse(response) {
-            var contentType = response.headers.get('content-type') || '';
-            if (!contentType.includes('application/json')) {
-                return Promise.reject(new Error('Request failed with status ' + response.status));
+            function showOilToast(message) {
+                document.getElementById('toast-message').textContent = message;
+                new bootstrap.Toast(document.getElementById('successToast')).show();
             }
-            return response.json().then(function (data) {
-                if (!response.ok) {
-                    throw new Error((data && (data.error || data.message)) ||
-                        ('Request failed with status ' + response.status));
+
+            function parseJsonResponse(response) {
+                var contentType = response.headers.get('content-type') || '';
+                if (!contentType.includes('application/json')) {
+                    return Promise.reject(new Error('Request failed with status ' + response.status));
                 }
-                if (!data) {
-                    throw new Error('Invalid server response. Please try again.');
-                }
-                return data;
-            });
-        }
-
-        var addBtn = document.getElementById('add-oil-addition-btn');
-        if (addBtn) {
-            addBtn.addEventListener('click', function () {
-                oilForm.reset();
-                document.getElementById('oil-addition-id').value = '';
-                document.getElementById('oil-addition-date').value = modalEl.dataset.today || '';
-                document.getElementById('oil-addition-tach').value = modalEl.dataset.currentTach || '';
-                oilTitle.textContent = 'Add oil addition';
-                oilSubmitBtn.textContent = 'Save oil addition';
-                oilError.classList.add('d-none');
-                oilModal.show();
-            });
-        }
-
-        document.querySelectorAll('.oil-addition-edit').forEach(function (button) {
-            button.addEventListener('click', function () {
-                document.getElementById('oil-addition-id').value = this.dataset.additionId;
-                document.getElementById('oil-addition-date').value = this.dataset.date || '';
-                document.getElementById('oil-addition-quantity').value = this.dataset.quantity || '';
-                document.getElementById('oil-addition-unit').value = this.dataset.unit || '';
-                document.getElementById('oil-addition-tach').value = this.dataset.tach || '';
-                document.getElementById('oil-addition-note').value = this.dataset.note || '';
-                oilTitle.textContent = 'Edit oil addition';
-                oilSubmitBtn.textContent = 'Save changes';
-                oilError.classList.add('d-none');
-                oilModal.show();
-            });
-        });
-
-        oilForm.addEventListener('submit', function (e) {
-            e.preventDefault();
-            oilError.classList.add('d-none');
-            oilSubmitBtn.disabled = true;
-            oilSubmitBtn.textContent = 'Saving...';
-
-            var additionId = document.getElementById('oil-addition-id').value;
-            var url = additionId
-                ? modalEl.dataset.updateUrl.replace('/0/', '/' + additionId + '/')
-                : modalEl.dataset.addUrl;
-
-            fetch(url, {
-                method: 'POST',
-                body: new FormData(this),
-                headers: {
-                    'X-CSRFToken': csrfToken,
-                    'X-Requested-With': 'XMLHttpRequest'
-                }
-            })
-                .then(parseJsonResponse)
-                .then(function (data) {
-                    if (data.success) {
-                        oilModal.hide();
-                        showOilToast(data.message || 'Oil addition saved.');
-                        // New/changed entries alter the Events column and totals.
-                        setTimeout(function () { location.reload(); }, 1000);
-                    } else {
-                        oilError.textContent = data.error || data.message || 'An error occurred. Please try again.';
-                        oilError.classList.remove('d-none');
+                return response.json().then(function (data) {
+                    if (!response.ok) {
+                        throw new Error((data && (data.error || data.message)) ||
+                            ('Request failed with status ' + response.status));
                     }
-                })
-                .catch(function (error) {
-                    oilError.textContent = error.message || 'An error occurred. Please try again.';
-                    oilError.classList.remove('d-none');
-                })
-                .finally(function () {
-                    oilSubmitBtn.disabled = false;
-                    oilSubmitBtn.textContent = document.getElementById('oil-addition-id').value
-                        ? 'Save changes' : 'Save oil addition';
+                    if (!data) {
+                        throw new Error('Invalid server response. Please try again.');
+                    }
+                    return data;
                 });
-        });
+            }
 
-        document.querySelectorAll('.oil-addition-delete').forEach(function (button) {
-            button.addEventListener('click', function () {
-                var additionId = this.dataset.additionId;
-                if (!window.confirm('Delete this oil addition? This cannot be undone.')) {
-                    return;
-                }
-                var url = modalEl.dataset.deleteUrl.replace('/0/', '/' + additionId + '/');
+            var addBtn = document.getElementById('add-oil-addition-btn');
+            if (addBtn) {
+                addBtn.addEventListener('click', function () {
+                    oilForm.reset();
+                    document.getElementById('oil-addition-id').value = '';
+                    document.getElementById('oil-addition-date').value = modalEl.dataset.today || '';
+                    document.getElementById('oil-addition-tach').value = modalEl.dataset.currentTach || '';
+                    oilTitle.textContent = 'Add oil addition';
+                    oilSubmitBtn.textContent = 'Save oil addition';
+                    oilError.classList.add('d-none');
+                    oilModal.show();
+                });
+            }
+
+            document.querySelectorAll('.oil-addition-edit').forEach(function (button) {
+                button.addEventListener('click', function () {
+                    document.getElementById('oil-addition-id').value = this.dataset.additionId;
+                    document.getElementById('oil-addition-date').value = this.dataset.date || '';
+                    document.getElementById('oil-addition-quantity').value = this.dataset.quantity || '';
+                    document.getElementById('oil-addition-unit').value = this.dataset.unit || '';
+                    document.getElementById('oil-addition-tach').value = this.dataset.tach || '';
+                    document.getElementById('oil-addition-note').value = this.dataset.note || '';
+                    oilTitle.textContent = 'Edit oil addition';
+                    oilSubmitBtn.textContent = 'Save changes';
+                    oilError.classList.add('d-none');
+                    oilModal.show();
+                });
+            });
+
+            oilForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                oilError.classList.add('d-none');
+                oilSubmitBtn.disabled = true;
+                oilSubmitBtn.textContent = 'Saving...';
+
+                var additionId = document.getElementById('oil-addition-id').value;
+                var url = additionId
+                    ? modalEl.dataset.updateUrl.replace('/0/', '/' + additionId + '/')
+                    : modalEl.dataset.addUrl;
+
                 fetch(url, {
                     method: 'POST',
+                    body: new FormData(this),
                     headers: {
                         'X-CSRFToken': csrfToken,
                         'X-Requested-With': 'XMLHttpRequest'
@@ -548,18 +516,55 @@
                     .then(parseJsonResponse)
                     .then(function (data) {
                         if (data.success) {
-                            showOilToast(data.message || 'Oil addition deleted.');
+                            oilModal.hide();
+                            showOilToast(data.message || 'Oil addition saved.');
+                            // New/changed entries alter the Events column and totals.
                             setTimeout(function () { location.reload(); }, 1000);
                         } else {
-                            window.alert(data.error || data.message || 'An error occurred. Please try again.');
+                            oilError.textContent = data.error || data.message || 'An error occurred. Please try again.';
+                            oilError.classList.remove('d-none');
                         }
                     })
                     .catch(function (error) {
-                        window.alert(error.message || 'An error occurred. Please try again.');
+                        oilError.textContent = error.message || 'An error occurred. Please try again.';
+                        oilError.classList.remove('d-none');
+                    })
+                    .finally(function () {
+                        oilSubmitBtn.disabled = false;
+                        oilSubmitBtn.textContent = document.getElementById('oil-addition-id').value
+                            ? 'Save changes' : 'Save oil addition';
                     });
             });
-        });
-        {% endif %}
+
+            document.querySelectorAll('.oil-addition-delete').forEach(function (button) {
+                button.addEventListener('click', function () {
+                    var additionId = this.dataset.additionId;
+                    if (!window.confirm('Delete this oil addition? This cannot be undone.')) {
+                        return;
+                    }
+                    var url = modalEl.dataset.deleteUrl.replace('/0/', '/' + additionId + '/');
+                    fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRFToken': csrfToken,
+                            'X-Requested-With': 'XMLHttpRequest'
+                        }
+                    })
+                        .then(parseJsonResponse)
+                        .then(function (data) {
+                            if (data.success) {
+                                showOilToast(data.message || 'Oil addition deleted.');
+                                setTimeout(function () { location.reload(); }, 1000);
+                            } else {
+                                window.alert(data.error || data.message || 'An error occurred. Please try again.');
+                            }
+                        })
+                        .catch(function (error) {
+                            window.alert(error.message || 'An error occurred. Please try again.');
+                        });
+                });
+            });
+        }
 
         // Show the range date inputs only when "Custom range" is selected.
         var periodSelect = document.getElementById('oil-period-select');
@@ -573,7 +578,6 @@
         }
     });
 </script>
-{% endif %}
 
 <!-- Back to Top Button -->
 <button class="back-to-top" onclick="document.getElementById('top').scrollIntoView({behavior: 'smooth'})"

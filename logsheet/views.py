@@ -36,7 +36,7 @@ from logsheet.stats_storage import private_stats_name, stats_dump_expired
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.models import Member
-from members.utils import is_active_member
+from members.utils import is_active_member, is_kiosk_session
 from siteconfig.models import (
     MembershipBillingRule,
     MembershipGliderRentalRule,
@@ -5942,17 +5942,17 @@ def towplane_logbook(request, pk: int):
     }
 
     # Issue #1224 Part C2: any ACTIVE member may add top-ups; only webmasters
-    # and this towplane's aircraft meister may edit/delete.
+    # and this towplane's aircraft meister may edit/delete. Mirror the
+    # @active_member_required guard on those endpoints, including its kiosk
+    # bypass (Issue #486), so the UI never hides controls the endpoints
+    # would accept.
     is_authenticated = request.user.is_authenticated
-    can_add_oil = bool(is_authenticated and is_active_member(request.user))
+    may_record_oil = is_authenticated and (
+        is_kiosk_session(request) or is_active_member(request.user)
+    )
+    can_add_oil = bool(may_record_oil)
     can_manage_oil = bool(
-        is_authenticated
-        and (
-            has_webmaster_compatibility_access(request.user)
-            or AircraftMeister.objects.filter(
-                towplane=towplane, member=request.user
-            ).exists()
-        )
+        may_record_oil and _can_manage_oil_addition(request.user, towplane)
     )
 
     context = {

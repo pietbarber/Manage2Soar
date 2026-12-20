@@ -581,3 +581,72 @@ class OilTotalsPeriodFilterTests(OilAdditionTestCase):
         totals = self._get_totals("?oil_period=range&from=bogus")
         self.assertEqual(totals["period"], "since-change")
         self.assertIsNotNone(totals["error"])
+
+
+class OilContextPermissionTests(OilAdditionTestCase):
+    """Regression tests for PR #1229 review round 1 findings."""
+
+    def test_inactive_status_meister_loses_manage_ui(self):
+        # can_manage_oil must apply the same active-membership gate the
+        # @active_member_required endpoints enforce; a meister whose
+        # membership status is no longer active (account is_active not
+        # synced down, hence the queryset update) must not see edit/delete
+        # controls that would 403 on submit.
+        Member.objects.filter(pk=self.meister.pk).update(membership_status="Inactive")
+        page = self.login(self.meister).get(self.logbook_url)
+        self.assertFalse(page.context["can_manage_oil"])
+        self.assertFalse(page.context["can_add_oil"])
+
+    def test_viewers_without_oil_permission_get_period_filter_js(self):
+        # The totals period form renders for every viewer, so the
+        # custom-range toggle script must render too — otherwise selecting
+        # "Custom range" leaves the From/To inputs hidden with no way to
+        # reveal them.
+        response = Client().get(self.logbook_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "oil-period-select")
+        self.assertContains(response, "periodSelect")
+
+    def test_oil_modal_form_carries_its_own_csrf_token(self):
+        # The modal JS reads the token from a [name=csrfmiddlewaretoken]
+        # input. base.html only renders one inside the logout forms, which
+        # are hidden in kiosk sessions — so the modal form must embed its
+        # own token (mirroring maintenance_deadlines.html).
+        response = self.login(self.pilot).get(self.logbook_url)
+        content = response.content.decode()
+        form_start = content.index('id="oilAdditionForm"')
+        segment = content[form_start : form_start + 400]
+        self.assertIn("csrfmiddlewaretoken", segment)
+
+    def test_kiosk_session_gets_oil_ui_matching_endpoints(self):
+        # Round-2 finding: @active_member_required lets kiosk sessions
+        # through regardless of membership_status (Issue #486), so the
+        # logbook flags must apply the same bypass — otherwise the UI hides
+        # controls the endpoints would accept.
+        Member.objects.filter(pk=self.pilot.pk).update(membership_status="Inactive")
+        client = self.login(self.pilot)
+        session = client.session
+        session["is_kiosk_authenticated"] = True
+        session.save()
+
+        page = client.get(self.logbook_url)
+        self.assertTrue(page.context["can_add_oil"])
+        self.assertFalse(page.context["can_manage_oil"])
+
+        # The endpoint really does accept from this kiosk session.
+        response = client.post(self.add_url, self.valid_post())
+        self.assertEqual(response.status_code, 200)
+
+    def test_kiosk_meister_keeps_manage_ui(self):
+        # A kiosk session belonging to the towplane's meister may also
+        # edit/delete, because the endpoints' manage guard (membership
+        # bypass + _can_manage_oil_addition role check) permits it.
+        Member.objects.filter(pk=self.meister.pk).update(membership_status="Inactive")
+        client = self.login(self.meister)
+        session = client.session
+        session["is_kiosk_authenticated"] = True
+        session.save()
+
+        page = client.get(self.logbook_url)
+        self.assertTrue(page.context["can_manage_oil"])
+        self.assertTrue(page.context["can_add_oil"])
