@@ -1,0 +1,35 @@
+{% comment %}
+Read-only question preview modal shell (issue #1223).
+
+Include on the question-bank page:
+
+  {% include "written_test/includes/question_preview_modal.html" %}
+  <script src="{% static 'js/question-preview-modal.js' %}"></script>
+
+Triggers are elements carrying data-question-preview-url with the URL of
+the read-only fragment (knowledgetest:question-preview). The fragment is
+fetched via AJAX (X-Requested-With) and rendered into this modal by
+js/question-preview-modal.js, which manages the loading spinner, stale
+responses, session-expiry handling, and focus restoration.
+
+Unlike the editor modal, Escape and backdrop dismissal are enabled — this
+modal is strictly read-only, so accidental dismissal costs nothing.
+{% endcomment %}
+<div class="modal fade" id="questionPreviewModal" tabindex="-1"
+     aria-labelledby="questionPreviewModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="questionPreviewModalLabel">Question Preview</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body" data-question-preview-content>
+        <div class="text-center py-5" data-question-preview-loading>
+          <div class="spinner-border text-primary" role="status">
+            <span class="visually-hidden">Loading…</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

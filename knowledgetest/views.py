@@ -1386,7 +1386,38 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
         context["search_query"] = search
         context["highlight_qnum"] = _parse_qnum(search)
         context["create_url"] = reverse("knowledgetest:question-create")
+        # Numbered pagination range (issue #1223).  Computed here because
+        # Django templates cannot call methods with arguments.  Explicit
+        # on_each_side/on_ends so a five-page set shows all five numbers
+        # (Django's defaults are 3/2).  Materialised as a list: the elided
+        # range is a generator, and the template would otherwise exhaust it
+        # during rendering.
+        context["page_range"] = list(
+            context["paginator"].get_elided_page_range(
+                context["page_obj"].number, on_each_side=2, on_ends=1
+            )
+        )
         return context
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionPreviewFragmentView(QuestionBankAccessMixin, View):
+    """Read-only question preview fragment for the question bank (issue #1223).
+
+    GET-only: there is no ``post`` handler, so any mutation attempt gets a
+    405 and nothing here can change a question or its editor metadata.
+    Access runs through the same :class:`QuestionBankAccessMixin` gate as
+    the rest of the bank, so answer choices are never exposed to
+    unauthorized users.
+    """
+
+    template_name = "written_test/includes/question_preview_fragment.html"
+
+    def get(self, request, qnum):
+        question = get_object_or_404(
+            Question.objects.select_related("category"), qnum=qnum
+        )
+        return render(request, self.template_name, {"q": question})
 
 
 @method_decorator(active_member_required, name="dispatch")

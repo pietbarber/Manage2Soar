@@ -1,0 +1,17 @@
+{% comment %}
+Read-only question preview fragment (issue #1223).
+
+Fetched via AJAX by js/question-preview-modal.js and injected into
+#questionPreviewModal. Renders only static content — no form, no editable
+fields, no Save control — so opening it can never modify the question.
+
+The question number and category go in a light meta row here; the
+active/retired status badge lives in the shared preview include below
+(don't duplicate it).
+{% endcomment %}
+<div class="mb-3 d-flex flex-wrap gap-2 align-items-center small text-muted">
+  <span class="fw-semibold text-dark">Q{{ q.qnum }}</span>
+  <span aria-hidden="true">·</span>
+  <span>{{ q.category.code }} ({{ q.category.description }})</span>
+</div>
+{% include "written_test/includes/question_preview.html" with q=q %}

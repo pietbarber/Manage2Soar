@@ -10,6 +10,7 @@ from .views import (
     QuestionBankListView,
     QuestionCreateView,
     QuestionEditView,
+    QuestionPreviewFragmentView,
     QuestionRetireToggleView,
     WrittenTestAssignmentDeleteView,
     WrittenTestAttemptDeleteView,
@@ -57,6 +58,11 @@ urlpatterns = [
         "question-bank/new/",
         QuestionCreateView.as_view(),
         name="question-create",
+    ),
+    path(
+        "question-bank/<int:qnum>/preview/",
+        QuestionPreviewFragmentView.as_view(),
+        name="question-preview",
     ),
     path(
         "question-bank/<int:qnum>/edit/",

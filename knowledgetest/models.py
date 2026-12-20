@@ -74,6 +74,21 @@ class Question(models.Model):
             ),
         ]
 
+    @property
+    def is_image_media(self):
+        """True when the attached media file looks like a displayable image.
+
+        Based on the file extension only (case-insensitive); used by the
+        question-bank preview templates to decide whether to render an
+        inline ``<img>`` alongside the attachment link.  Returns False
+        when no media is attached.
+        """
+        if not self.media:
+            return False
+        return self.media.name.lower().endswith(
+            (".jpg", ".jpeg", ".png", ".gif", ".webp")
+        )
+
     def save(self, *args, **kwargs):
         """Keep the qnum allocator counter in step on every save path.
 
