@@ -2002,7 +2002,10 @@ def test_approved_member_address_holds_only_street_lines():
     "country, state, state_code, state_freeform",
     [
         ("USA", "va", "VA", ""),
-        ("USA", "Virginia", "", "Virginia"),
+        # #1227: spelled-out US state names now resolve to the code on
+        # transfer instead of landing in state_freeform.
+        ("USA", "Virginia", "VA", ""),
+        ("USA", " maryland ", "MD", ""),
         ("CAN", "Ontario", "", "Ontario"),
         # "WA" is a US state code, but here it means Western Australia.
         ("AUS", "WA", "", "WA"),
@@ -2150,7 +2153,11 @@ class SSAMemberConflictModelTests(TestCase):
         # application's actual rating from being applied on reuse (#1061
         # review).
         existing = _make_existing_member(glider_rating="none")
-        app = _make_conflict_application(glider_rating="private")
+        # A rated application carries its FAA certificate number (#1227:
+        # US pilot ratings without one can no longer be approved).
+        app = _make_conflict_application(
+            glider_rating="private", pilot_certificate_number="12345"
+        )
 
         member = app.approve_application(confirm_existing_member=True)
 
@@ -2161,7 +2168,9 @@ class SSAMemberConflictModelTests(TestCase):
         # The complement: a rating the member actually holds is never
         # overwritten by a lower application rating on reuse.
         existing = _make_existing_member(glider_rating="commercial")
-        app = _make_conflict_application(glider_rating="private")
+        app = _make_conflict_application(
+            glider_rating="private", pilot_certificate_number="12345"
+        )
 
         member = app.approve_application(confirm_existing_member=True)
 

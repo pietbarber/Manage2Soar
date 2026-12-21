@@ -150,3 +150,22 @@ US_STATE_CHOICES = [
     ("AE", "APO (Armed Forces Europe)"),
     ("AP", "APO (Armed Forces Pacific)"),
 ]
+
+US_STATE_CODES = {code for code, _ in US_STATE_CHOICES}
+US_STATE_NAME_TO_CODE = {name.casefold(): code for code, name in US_STATE_CHOICES}
+
+
+def normalize_us_state(value):
+    """Return the 2-letter code for a recognized state code or spelled-out name.
+
+    Recognizes both directions ("MD" and "Maryland", any casing) and tolerates
+    surrounding/duplicated whitespace. Anything unrecognized (non-US regions,
+    misspellings, PR/VI/etc.) returns None so callers can fall back to their
+    existing freeform handling. See issue #1227.
+    """
+    text = " ".join((value or "").split())  # trim + collapse inner whitespace
+    if not text:
+        return None
+    if text.upper() in US_STATE_CODES:
+        return text.upper()
+    return US_STATE_NAME_TO_CODE.get(text.casefold())

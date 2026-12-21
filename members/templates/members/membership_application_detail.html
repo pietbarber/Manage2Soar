@@ -57,7 +57,7 @@
                     <h5><i class="fas fa-user"></i> Personal Information</h5>
                     <div class="info-row">
                         <div class="info-label">Name:</div>
-                        <div class="info-value">{{ application.first_name }} {{ application.last_name }}</div>
+                        <div class="info-value">{{ application.full_name }}</div>
                     </div>
                     <div class="info-row">
                         <div class="info-label">Email:</div>
@@ -73,31 +73,39 @@
                         </div>
                     </div>
                     {% endif %}
-                    {% if application.date_of_birth %}
                     <div class="info-row">
-                        <div class="info-label">Date of Birth:</div>
-                        <div class="info-value">{{ application.date_of_birth|date:"F j, Y" }}</div>
+                        <div class="info-label">Mobile Phone:</div>
+                        <div class="info-value">{{ application.mobile_phone|default:"Not provided" }}</div>
                     </div>
-                    {% endif %}
-                    {% if application.address %}
+                    {# Issue #1227: the form collects address_line1/address_line2 — #}
+                    {# the old `address` attribute does not exist and rendered empty. #}
                     <div class="info-row">
                         <div class="info-label">Address:</div>
                         <div class="info-value">
-                            {{ application.address }}<br>
-                            {{ application.city }}, {{ application.state }} {{ application.zip_code }}
+                            {{ application.address_line1|default:"Not provided" }}
+                            {% if application.address_line2 %}<br>{{ application.address_line2 }}{% endif %}
                         </div>
                     </div>
-                    {% else %}
                     <div class="info-row">
-                        <div class="info-label">Location:</div>
-                        <div class="info-value">{{ application.city }}, {{ application.state }}</div>
+                        <div class="info-label">City / State / ZIP:</div>
+                        <div class="info-value">
+                            {{ application.city|default:"Not provided" }},
+                            {{ application.state|default:"Not provided" }}
+                            {{ application.zip_code|default:"Not provided" }}
+                        </div>
                     </div>
-                    {% endif %}
+                    <div class="info-row">
+                        <div class="info-label">Country:</div>
+                        <div class="info-value">{{ application.country_label|default:"Not provided" }}</div>
+                    </div>
                     {% if application.emergency_contact_name %}
                     <div class="info-row">
                         <div class="info-label">Emergency Contact:</div>
                         <div class="info-value">
                             {{ application.emergency_contact_name }}
+                            {% if application.emergency_contact_relationship %}
+                                ({{ application.emergency_contact_relationship }})
+                            {% endif %}
                             {% if application.emergency_contact_phone %}
                                 <br><a href="tel:{{ application.emergency_contact_phone }}">{{ application.emergency_contact_phone }}</a>
                             {% endif %}
@@ -128,100 +136,136 @@
                     </div>
 
                     <!-- Pilot Certificates -->
-                    {% if application.pilot_certificate_number %}
+                    {# Issue #1227: never hide the row — a blank value is an #}
+                    {# answer ("not provided"), and hiding it made it #}
+                    {# indistinguishable from an unanswered field. #}
                     <div class="info-row">
                         <div class="info-label">FAA Certificate Number:</div>
-                        <div class="info-value">{{ application.pilot_certificate_number }}</div>
+                        <div class="info-value">{{ application.pilot_certificate_number|default:"Not provided" }}</div>
                     </div>
-                    {% endif %}
 
                     <!-- Glider Rating -->
-                    {% if application.glider_rating and application.glider_rating != 'none' %}
                     <div class="info-row">
                         <div class="info-label">Glider Rating:</div>
-                        <div class="info-value">{{ application.get_glider_rating_display }}</div>
+                        <div class="info-value">{{ application.get_glider_rating_display|default:"Not provided" }}</div>
                     </div>
-                    {% endif %}
 
-                    <!-- Other Pilot Certificates -->
-                    {% if application.has_private_pilot or application.has_commercial_pilot or application.has_cfi %}
+                    <!-- Certificate booleans: explicit Yes/No, never gated
+                         (#1227 — an explicit "No" must be distinguishable
+                         from a field that was never asked). -->
                     <div class="info-row">
-                        <div class="info-label">Other Certificates:</div>
-                        <div class="info-value">
-                            {% if application.has_private_pilot %}Private Pilot {% endif %}
-                            {% if application.has_commercial_pilot %}Commercial Pilot {% endif %}
-                            {% if application.has_cfi %}CFI-G {% endif %}
-                        </div>
+                        <div class="info-label">Private Pilot:</div>
+                        <div class="info-value">{{ application.has_private_pilot|yesno:"Yes,No" }}</div>
                     </div>
-                    {% endif %}
+                    <div class="info-row">
+                        <div class="info-label">Commercial Pilot:</div>
+                        <div class="info-value">{{ application.has_commercial_pilot|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">CFI-G:</div>
+                        <div class="info-value">{{ application.has_cfi|yesno:"Yes,No" }}</div>
+                    </div>
 
-                    <!-- Flight Hours -->
-                    {% if application.total_flight_hours %}
+                    <!-- Flight Hours: always rendered — 0 shows 0 (#1227). -->
                     <div class="info-row">
                         <div class="info-label">Total Flight Hours:</div>
                         <div class="info-value">{{ application.total_flight_hours }}</div>
                     </div>
-                    {% endif %}
-
-                    {% if application.glider_flight_hours %}
                     <div class="info-row">
                         <div class="info-label">Glider Flight Hours:</div>
                         <div class="info-value">{{ application.glider_flight_hours }}</div>
                     </div>
-                    {% endif %}
-
-                    {% if application.recent_flight_hours %}
                     <div class="info-row">
                         <div class="info-label">Recent Flight Hours (24 months):</div>
                         <div class="info-value">{{ application.recent_flight_hours }}</div>
                     </div>
-                    {% endif %}
 
                     <!-- SSA Membership -->
-                    {% if application.ssa_member_number %}
                     <div class="info-row">
                         <div class="info-label">SSA Member Number:</div>
-                        <div class="info-value">{{ application.ssa_member_number }}</div>
+                        <div class="info-value">{{ application.ssa_member_number|default:"Not provided" }}</div>
                     </div>
-                    {% endif %}
 
                     <!-- Previous Club Memberships -->
-                    {% if application.previous_club_memberships %}
                     <div class="info-row">
                         <div class="info-label">Previous Club Memberships:</div>
-                        <div class="info-value">{{ application.previous_club_memberships|linebreaks }}</div>
+                        <div class="info-value">{{ application.previous_club_memberships|default:"Not provided"|linebreaks }}</div>
                     </div>
-                    {% endif %}
+                </div>
 
-                    {% if application.glider_ownership %}
+                <!-- History & Disclosures (#1227: previously hidden entirely) -->
+                <div class="info-section">
+                    <h5><i class="fas fa-clipboard-list"></i> History &amp; Disclosures</h5>
                     <div class="info-row">
-                        <div class="info-label">Glider Ownership:</div>
-                        <div class="info-value">{{ application.get_glider_ownership_display }}</div>
+                        <div class="info-label">Previous Member at This Club:</div>
+                        <div class="info-value">{{ application.previous_member_at_this_club|yesno:"Yes,No" }}</div>
                     </div>
-                    {% endif %}
+                    <div class="info-row">
+                        <div class="info-label">Previous Membership Details:</div>
+                        <div class="info-value">{{ application.previous_membership_details|default:"Not provided"|linebreaks }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Insurance Rejection History:</div>
+                        <div class="info-value">{{ application.insurance_rejection_history|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Insurance Rejection Details:</div>
+                        <div class="info-value">{{ application.insurance_rejection_details|default:"Not provided"|linebreaks }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Club Rejection History:</div>
+                        <div class="info-value">{{ application.club_rejection_history|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Club Rejection Details:</div>
+                        <div class="info-value">{{ application.club_rejection_details|default:"Not provided"|linebreaks }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Aviation Incidents:</div>
+                        <div class="info-value">{{ application.aviation_incidents|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Aviation Incident Details:</div>
+                        <div class="info-value">{{ application.aviation_incident_details|default:"Not provided"|linebreaks }}</div>
+                    </div>
                 </div>
 
                 <!-- Additional Information -->
                 <div class="info-section">
                     <h5><i class="fas fa-info-circle"></i> Additional Information</h5>
-                    {% if application.why_join_club %}
+                    {# Issue #1227: the old block referenced `why_join_club`, #}
+                    {# which is not a form field — the form collects #}
+                    {# `soaring_goals`. `how_did_you_hear` is not collected #}
+                    {# either and was removed as a dead reference. #}
                     <div class="info-row">
-                        <div class="info-label">Why Join Club:</div>
-                        <div class="info-value">{{ application.why_join_club|linebreaks }}</div>
+                        <div class="info-label">Soaring Goals:</div>
+                        <div class="info-value">{{ application.soaring_goals|default:"Not provided"|linebreaks }}</div>
                     </div>
-                    {% endif %}
-                    {% if application.how_did_you_hear %}
                     <div class="info-row">
-                        <div class="info-label">How They Heard:</div>
-                        <div class="info-value">{{ application.how_did_you_hear }}</div>
+                        <div class="info-label">Availability:</div>
+                        <div class="info-value">{{ application.availability|default:"Not provided"|linebreaks }}</div>
                     </div>
-                    {% endif %}
-                    {% if application.additional_comments %}
                     <div class="info-row">
                         <div class="info-label">Comments:</div>
-                        <div class="info-value">{{ application.additional_comments|linebreaks }}</div>
+                        <div class="info-value">{{ application.additional_comments|default:"Not provided"|linebreaks }}</div>
                     </div>
-                    {% endif %}
+                </div>
+
+                <!-- Agreements (#1227: previously hidden entirely) -->
+                <div class="info-section">
+                    <h5><i class="fas fa-file-signature"></i> Agreements</h5>
+                    <div class="info-row">
+                        <div class="info-label">Agrees to Terms:</div>
+                        <div class="info-value">{{ application.agrees_to_terms|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Agrees to Safety Rules:</div>
+                        <div class="info-value">{{ application.agrees_to_safety_rules|yesno:"Yes,No" }}</div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-label">Agrees to Financial Obligations:</div>
+                        <div class="info-value">{{ application.agrees_to_financial_obligations|yesno:"Yes,No" }}</div>
+                    </div>
                 </div>
             </div>
 
@@ -254,10 +298,13 @@
                 {% endif %}
 
                 <!-- Review Notes -->
-                {% if application.administrative_notes %}
+                {# Issue #1227: the field is `admin_notes`; the old #}
+                {# `administrative_notes` reference never existed on the model. #}
+                {# Stays gated: an internal note, not an applicant answer. #}
+                {% if application.admin_notes %}
                 <div class="info-section">
                     <h5><i class="fas fa-sticky-note"></i> Review Notes</h5>
-                    <div class="small">{{ application.administrative_notes|linebreaks }}</div>
+                    <div class="small">{{ application.admin_notes|linebreaks }}</div>
                 </div>
                 {% endif %}
 
@@ -481,14 +528,44 @@
                     </div>
                 </div>
 
+                {# Rendered unconditionally (#1227): the review form includes #}
+                {# pilot_certificate_number, so omitting it from the page would #}
+                {# blank the stored value on every submit. Digits-only #}
+                {# validation and the conditional-requirement error surface #}
+                {# here. #}
+                <div class="row">
+                    <div class="col-md-8">
+                        <div class="mb-3">
+                            <label for="{{ review_form.pilot_certificate_number.id_for_label }}" class="form-label">
+                                FAA Pilot Certificate Number
+                            </label>
+                            {{ review_form.pilot_certificate_number }}
+                            <div class="form-text">
+                                Digits only. Correct the number here (and click
+                                <strong>Save Corrections</strong>) if the stored value is invalid.
+                            </div>
+                            {% if review_form.pilot_certificate_number.errors %}
+                                <div class="invalid-feedback d-block">{{ review_form.pilot_certificate_number.errors.0 }}</div>
+                            {% endif %}
+                        </div>
+                        {# Render-time snapshot of the stored FAA number (#1227), #}
+                        {# mirroring the SSA snapshot: lets the view tell an #}
+                        {# intentional correction from a stale page. #}
+                        <input type="hidden" name="pilot_certificate_number_snapshot" value="{{ pilot_certificate_number_snapshot|default_if_none:application.pilot_certificate_number }}">
+                    </div>
+                </div>
+
                 <div class="action-buttons">
                     <button type="submit" name="review_action" value="save_notes" class="btn btn-secondary">
                         <i class="fas fa-save"></i> Save Notes
                     </button>
-                    {% if ssa_conflict_member %}
+                    {# Save Corrections is available for any open #}
+                    {# application (#1227): a manager who spots a bad FAA #}
+                    {# number with no SSA conflict needs it too. #}
                     <button type="submit" name="review_action" value="save_corrections" class="btn btn-outline-secondary">
                         <i class="fas fa-edit"></i> Save Corrections
                     </button>
+                    {% if ssa_conflict_member %}
                     <button type="submit" name="review_action" value="approve_existing_member" class="btn btn-success"
                             id="approve-existing-member-button">
                         <i class="fas fa-user-check"></i> Approve as Existing Member

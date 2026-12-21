@@ -1,3 +1,4 @@
+import re
 import uuid
 
 from django.conf import settings
@@ -8,13 +9,12 @@ from django.utils import timezone
 from tinymce.models import HTMLField
 
 from members.constants.locations import (
+    COUNTRY_CHOICES,
     COUNTRY_CODE_TO_MEMBER,
     COUNTRY_NAME_TO_MEMBER,
-    US_STATE_CHOICES,
+    normalize_us_state,
 )
 from siteconfig.models import SiteConfiguration
-
-US_STATE_CODES = {code for code, _ in US_STATE_CHOICES}
 
 
 class SSAMemberConflict(Exception):
@@ -438,6 +438,16 @@ class MembershipApplication(models.Model):
         return "\n".join(parts)
 
     @property
+    def country_label(self):
+        """Human-readable country name for the stored 3-letter code.
+
+        ``country`` is a plain CharField with no model choices, so there is no
+        ``get_country_display``. Falls back to the stored value for legacy or
+        free-form entries. See issue #1227.
+        """
+        return dict(COUNTRY_CHOICES).get(self.country, self.country)
+
+    @property
     def is_pilot(self):
         """Check if the applicant holds any pilot certificates."""
         return (
@@ -603,12 +613,16 @@ class MembershipApplication(models.Model):
                     address_lines[insert_at:insert_at] = continuation
         apply("address", "\n".join(address_lines))
         apply("city", self.city)
-        # state_code only accepts US state codes. Anything else (a province,
-        # a spelled-out state, any non-US region) goes in state_freeform.
+        # state_code only accepts US state codes. Recognised spelled-out names
+        # ("Maryland") normalize to their code too; anything else (a province,
+        # an unknown value, any non-US region) goes in state_freeform.
         state = (self.state or "").strip()
         if not (skip_blanks and not state):
-            if self.country in ("USA", "US") and state.upper() in US_STATE_CODES:
-                member.state_code = state.upper()
+            state_code = (
+                normalize_us_state(state) if self.country in ("USA", "US") else None
+            )
+            if state_code:
+                member.state_code = state_code
                 member.state_freeform = ""
             else:
                 member.state_code = ""
@@ -1030,6 +1044,52 @@ class MembershipApplication(models.Model):
                     "Application cannot be approved - missing required "
                     "information (the application was edited after this "
                     "review was loaded; reload and review it again)."
+                )
+
+            # Digits-only backstop for the persisted identifiers (#1227).
+            # Validation lives at the form layer, but a legacy row can hold
+            # an invalid identifier ("I don't know", "PPL: 12345") that no
+            # form ever rejected, and a direct ``approve_application()`` call
+            # bypasses views entirely. This runs after the lock and the
+            # attname-by-attname re-adoption, so it validates the values
+            # actually about to be transferred to the member record, on both
+            # approve paths (new member and reuse).
+            identifier_problem = None
+            for field_name, label in (
+                ("ssa_member_number", "SSA member number"),
+                ("pilot_certificate_number", "FAA pilot certificate number"),
+            ):
+                value = (getattr(self, field_name) or "").strip()
+                if value and not re.fullmatch(r"[0-9]+", value):
+                    identifier_problem = f"the {label} ({value!r}) is not digits-only"
+                    break
+            if identifier_problem is None:
+                # Mirror the application form's conditional requirement: an
+                # applicant with any US pilot rating must supply an FAA
+                # certificate number (foreign pilots are exempt).
+                glider_rating = (self.glider_rating or "none").strip()
+                has_any_rating = any(
+                    [
+                        self.has_private_pilot,
+                        self.has_commercial_pilot,
+                        self.has_cfi,
+                        glider_rating not in ("none", ""),
+                    ]
+                )
+                if (
+                    has_any_rating
+                    and glider_rating != "foreign"
+                    and not (self.pilot_certificate_number or "").strip()
+                ):
+                    identifier_problem = (
+                        "the applicant indicated US pilot ratings but no FAA "
+                        "pilot certificate number is stored"
+                    )
+            if identifier_problem is not None:
+                raise ValueError(
+                    f"Application cannot be approved: {identifier_problem}. "
+                    "Nothing was changed; correct it via Save Corrections on "
+                    "the review page first."
                 )
 
             # Check the SSA number against ALL existing members (including
