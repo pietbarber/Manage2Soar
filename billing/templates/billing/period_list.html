@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load billing_extras %}
 
 {% block title %}Billing Periods{% endblock %}
 
@@ -8,9 +9,32 @@
     <div><p class="text-uppercase text-muted small mb-1">Treasurer workspace</p><h1 class="h3 mb-0">Billing Periods</h1></div>
     <a class="btn btn-outline-secondary" href="{% url 'billing:ledger_list' %}">Member billing</a>
   </div>
-  <p class="text-muted">Automatic policies close periods at 11:59 PM in the configured club timezone.</p>
+  <p class="text-muted">Automatic policies close periods at 11:59 PM in the configured club timezone once split requests are resolved.</p>
+  {% if can_review_split_requests and split_requests %}
+  <div class="card border-warning mb-4">
+    <div class="card-header bg-warning-subtle"><h2 class="h5 mb-0">Split requests to resolve before closing</h2></div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>Flight date</th><th>Flight</th><th>Requested by</th><th>Split with</th><th>Split</th><th></th></tr></thead>
+        <tbody>
+          {% for split_request in split_requests %}
+          <tr>
+            <td>{{ split_request.flight.logsheet.log_date }}</td>
+            <td>{% include "logsheet/billing_flight_button.html" with flight_id=split_request.flight_id only %}</td>
+            <td>{{ split_request.requester.full_display_name }}</td>
+            <td>{{ split_request.requested_member.full_display_name }}</td>
+            <td>{{ split_request.get_split_type_display }}</td>
+            <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{% url 'logsheet:flight_split_request_detail' split_request.token %}">Review</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
   <form method="post" action="{% url 'billing:period_close' %}" class="card card-body mb-4">
     {% csrf_token %}
+    <p class="small text-muted mb-2">A period cannot close until its outstanding split requests are resolved.</p>
     <div class="row g-2 align-items-end">
       <div class="col-sm-2"><label class="form-label" for="period-year">Year</label><input class="form-control" id="period-year" name="year" type="number" value="{{ today.year }}" required></div>
       <div class="col-sm-2"><label class="form-label" for="period-month">Month</label><input class="form-control" id="period-month" name="month" type="number" min="1" max="12" value="{{ today.month }}" required></div>
@@ -18,12 +42,14 @@
       <div class="col-sm-auto"><button class="btn btn-danger" type="submit">Close period</button></div>
     </div>
   </form>
-  <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Period</th><th>Status</th><th>History</th><th></th></tr></thead><tbody>
+  <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Period</th><th>Status</th><th class="text-end">Debits</th><th class="text-end">Credits</th><th>History</th><th></th></tr></thead><tbody>
     {% for period in periods %}<tr>
-      <td>{{ period.year }}-{{ period.month|stringformat:"02d" }}</td><td>{% if period.is_closed %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}</td>
+      <td><a href="{% url 'billing:period_detail' period.pk %}">{{ period.year }}-{{ period.month|stringformat:"02d" }}</a></td><td>{% if period.is_closed %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}</td>
+      <td class="text-end">{{ period.debit_total|money }}</td><td class="text-end">{{ period.credit_total|money }}</td>
       <td>{% for event in period.events.all %}<div>{{ event.get_action_display }} {{ event.created_at }}{% if event.actor %} by {{ event.actor }}{% endif %}: {{ event.reason }}</div>{% empty %}<span class="text-muted">No events</span>{% endfor %}</td>
       <td>{% if period.is_closed %}<form method="post" action="{% url 'billing:period_reopen' period.pk %}">{% csrf_token %}<label class="visually-hidden" for="reopen-reason-{{ period.pk }}">Reopen reason</label><input class="form-control form-control-sm d-inline-block w-auto" id="reopen-reason-{{ period.pk }}" name="reason" required placeholder="Reason"><button class="btn btn-sm btn-outline-primary" type="submit">Reopen</button></form>{% endif %}</td>
-    </tr>{% empty %}<tr><td colspan="4" class="text-muted">No periods have been closed or reopened.</td></tr>{% endfor %}
+    </tr>{% empty %}<tr><td colspan="6" class="text-muted">No periods have been closed or reopened.</td></tr>{% endfor %}
   </tbody></table></div>
 </div>
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}

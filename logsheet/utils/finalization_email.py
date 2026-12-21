@@ -671,12 +671,16 @@ def _normalize_members_alias_domain(domain_name: str | None) -> str:
 def _get_finalization_recipients(config):
     """Resolve recipients for finalization summary delivery."""
     domain_name = _normalize_members_alias_domain(getattr(config, "domain_name", ""))
-    members_list_exists = MailingList.objects.filter(
+    members_list = MailingList.objects.filter(
         is_active=True,
         name__iexact="members",
-    ).exists()
+    ).first()
 
-    if members_list_exists and domain_name:
+    if members_list and domain_name:
+        # Alias sync omits empty lists. Keep the configured audience empty
+        # instead of widening delivery to all active members.
+        if not members_list.get_subscribers().exists():
+            return [], "mailing-list"
         return [f"members@{domain_name}"], "mailing-list"
 
     # Fallback: deliver directly to active members when no members@ list
@@ -701,7 +705,9 @@ def send_finalization_summary_email(logsheet, raise_on_failure=False):
 
     Delivery target selection:
     1. If an active ``MailingList`` named ``members`` is configured and the
-       site has a domain name, send one email to ``members@<domain>``.
+       site has a domain name, send one email to ``members@<domain>``. An
+       empty list is a delivery skip (no email is sent and no per-member
+       fallback happens), so alias sync and delivery stay consistent.
     2. Otherwise, fall back to one-email-per-active-member delivery.
 
     Called after a logsheet is finalized. By default failures are logged and
@@ -725,8 +731,10 @@ def send_finalization_summary_email(logsheet, raise_on_failure=False):
 
         if not recipients:
             logger.warning(
-                "Finalization email for logsheet %s: no active members with email found, skipping.",
+                "Finalization email for logsheet %s: no recipients found "
+                "(delivery_mode=%s), skipping delivery.",
                 logsheet.pk,
+                delivery_mode,
             )
             return (0, 0)
 
@@ -816,16 +824,30 @@ def _process_finalization_email_outbox_job(outbox_id):
                 .select_related("logsheet")
                 .get(pk=outbox_id)
             )
-            if outbox.status == FinalizationEmailOutbox.STATUS_SENT:
+            if outbox.status in (
+                FinalizationEmailOutbox.STATUS_SENT,
+                FinalizationEmailOutbox.STATUS_SKIPPED,
+            ):
                 return
 
             outbox.attempt_count += 1
             outbox.save(update_fields=["attempt_count"])
 
-        send_finalization_summary_email(outbox.logsheet, raise_on_failure=True)
+        sent_count, failure_count = send_finalization_summary_email(
+            outbox.logsheet, raise_on_failure=True
+        )
 
+        # Zero sent and zero failures means the send resolved no recipients
+        # (for example an empty configured members list). Record that as a
+        # distinct terminal status instead of marking the job sent, so the
+        # skip stays visible instead of looking like a successful delivery.
+        status = (
+            FinalizationEmailOutbox.STATUS_SENT
+            if sent_count or failure_count
+            else FinalizationEmailOutbox.STATUS_SKIPPED
+        )
         FinalizationEmailOutbox.objects.filter(pk=outbox_id).update(
-            status=FinalizationEmailOutbox.STATUS_SENT,
+            status=status,
             processed_at=timezone.now(),
             last_error="",
         )
@@ -847,11 +869,13 @@ def enqueue_finalization_summary_email_job(logsheet_id):
         defaults={"status": FinalizationEmailOutbox.STATUS_PENDING},
     )
 
-    # If an outbox entry already exists (whether previously sent or failed),
-    # reset it to pending so that a re-finalization will enqueue a fresh job.
+    # If an outbox entry already exists (whether previously sent, skipped or
+    # failed), reset it to pending so that a re-finalization will enqueue a
+    # fresh job.
     if not created and outbox.status in (
         FinalizationEmailOutbox.STATUS_SENT,
         FinalizationEmailOutbox.STATUS_FAILED,
+        FinalizationEmailOutbox.STATUS_SKIPPED,
     ):
         outbox.status = FinalizationEmailOutbox.STATUS_PENDING
         outbox.last_error = ""

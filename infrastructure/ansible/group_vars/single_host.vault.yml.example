@@ -38,24 +38,19 @@ vault_django_secret_key: "CHANGE_ME_generate-with-django-utils"
 # vault_google_oauth_client_id: "your-google-client-id.apps.googleusercontent.com"
 # vault_google_oauth_client_secret: "your-google-client-secret"
 
-# Optional: Email credentials (if using authenticated SMTP)
+# Direct external SMTP uses these provider credentials.
 # vault_email_host_user: "smtp-username"
-# vault_email_host_password: "smtp-password"
+# vault_email_host_password: "CHANGE_ME"
+# Local Postfix submission uses its own password (openssl rand -base64 24).
+# Local-only inventories can keep their existing vault_email_host_password.
+# vault_local_submission_password: "CHANGE_ME"
 # Required for inbound mailing list sync: shared with Django's /api/email-lists/ endpoint.
 # Generate with: openssl rand -hex 32
 # vault_m2s_api_key: "your-random-api-key"
 
 # ============================================================
-# MAIL SERVER SECRETS (REQUIRED if mail_server_enabled: true)
+# OPTIONAL POSTFIX RELAY SECRETS
 # ============================================================
-
-# SMTP password for Postfix SASL authentication
-# NOTE: This is used by Postfix for SASL support when relaying to external SMTP
-# servers (if smtp_relay_host is configured). Django sends mail unauthenticated
-# to localhost:25, and Postfix handles authentication for external relays.
-# MUST be set if mail_server_enabled: true
-# Generate with: openssl rand -base64 24
-vault_smtp_password: "CHANGE_ME_generate-with-openssl-rand"
 
 # SMTP relay credentials (if using external relay like SMTP2GO)
 # vault_smtp_relay_username: "your-relay-username"

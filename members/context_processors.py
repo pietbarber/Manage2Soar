@@ -49,6 +49,7 @@ def authorization(request):
             "membership_applications": has_membership_application_view_access(user),
             "duty_delinquents": has_duty_delinquents_access(user),
             "billing": has_billing_access(user),
+            "logsheet_finance": has_logsheet_finance_access(user),
             # Keep this in sync with the view's active-member decorator and
             # stats capability gate, including the canonical superuser path.
             "stats_dump_export": bool(

@@ -194,7 +194,7 @@ def test_tasks_reconcile_disabled_timer():
     assert stop_task["ansible.builtin.systemd"]["enabled"] is False
 
 
-def test_django_env_task_is_selected_by_postfix_tag():
+def test_django_env_task_notifies_gunicorn_on_change():
     import yaml
 
     tasks = yaml.safe_load(
@@ -203,5 +203,4 @@ def test_django_env_task_is_selected_by_postfix_tag():
     env_task = next(
         t for t in tasks if t.get("name") == "Deploy Django environment file"
     )
-    assert "postfix" in env_task["tags"]
     assert "Restart gunicorn" in env_task["notify"]

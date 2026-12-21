@@ -53,6 +53,13 @@
           Editable
         {% endif %}
       </div>
+
+      {% if can_review_split_requests %}
+      <a class="btn btn-light mt-3" href="{% url 'logsheet:flight_split_request_list' %}">
+        <i class="bi bi-arrow-left-right me-1"></i>Split requests
+        {% if pending_split_request_count %}<span class="badge text-bg-primary ms-1">{{ pending_split_request_count }}</span>{% endif %}
+      </a>
+      {% endif %}
     </div>
 
     <!-- Messages -->
@@ -375,7 +382,10 @@
     {% for flight, costs in flight_data_sorted %}
         <tr>
           <td>{{ flight.pilot|full_display_name }}</td>
-          <td>{{ flight.glider }}</td>
+          <td>
+            {{ flight.glider }}
+            <div class="small">{% include "logsheet/billing_flight_button.html" with flight_id=flight.pk only %}</div>
+          </td>
           <td>{{ flight.computed_duration|default_if_none:"—" }}</td>
           <td class="text-end">${{ costs.tow|floatformat:2 }}</td>
           <td class="text-end">${{ costs.rental|floatformat:2 }}</td>
@@ -386,6 +396,7 @@
               {% if flight.split_with and flight.split_type %}
               <button type="button" class="btn btn-primary btn-sm edit-split-btn" data-flight-id="{{ flight.id }}"
                 data-split-with="{{ flight.split_with.id|default:'' }}"
+                data-passenger-id="{{ flight.passenger_id|default:'' }}"
                 data-split-type="{{ flight.split_type|default:'' }}"
                 data-pilot-name="{{ flight.pilot|full_display_name }}"
                 data-glider="{{ flight.glider }}"
@@ -393,6 +404,7 @@
               {% else %}
               <button type="button" class="btn btn-outline-secondary btn-sm edit-split-btn" data-flight-id="{{ flight.id }}"
                 data-split-with="{{ flight.split_with.id|default:'' }}"
+                data-passenger-id="{{ flight.passenger_id|default:'' }}"
                 data-split-type="{{ flight.split_type|default:'' }}"
                 data-pilot-name="{{ flight.pilot|full_display_name }}"
                 data-glider="{{ flight.glider }}"
@@ -416,12 +428,13 @@
                 <button type="button" class="btn btn-outline-primary btn-sm edit-split-btn"
                   data-flight-id="{{ flight.id }}"
                   data-split-with="{{ flight.split_with.id }}"
+                  data-passenger-id="{{ flight.passenger_id|default:'' }}"
                   data-split-type="{{ flight.split_type }}">
                   Request Change
                 </button>
               {% else %}
                 <button type="button" class="btn btn-outline-primary btn-sm edit-split-btn"
-                  data-flight-id="{{ flight.id }}" data-split-with="" data-split-type="">
+                  data-flight-id="{{ flight.id }}" data-split-with="" data-passenger-id="{{ flight.passenger_id|default:'' }}" data-split-type="">
                   Request Split
                 </button>
               {% endif %}
@@ -720,7 +733,7 @@ document.addEventListener("DOMContentLoaded", function() {
       var splitWith = btn.getAttribute('data-split-with');
       var splitType = btn.getAttribute('data-split-type');
       document.getElementById('split-flight-id').value = flightId;
-      document.getElementById('split-with').value = splitWith || '';
+      document.getElementById('split-with').value = splitWith || btn.getAttribute('data-passenger-id') || '';
       document.getElementById('split-type').value = splitType || '';
       editModal.show();
     });
@@ -877,4 +890,5 @@ document.addEventListener("DOMContentLoaded", function() {
 
 </div> <!-- Close main content container -->
 
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}

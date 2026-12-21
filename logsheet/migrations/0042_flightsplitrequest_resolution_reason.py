@@ -1,0 +1,15 @@
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [
+        ("logsheet", "0041_merge_roles_and_private_stats_storage"),
+    ]
+
+    operations = [
+        migrations.AddField(
+            model_name="flightsplitrequest",
+            name="resolution_reason",
+            field=models.TextField(blank=True),
+        ),
+    ]

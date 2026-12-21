@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% load billing_extras %}
+
+{% block title %}Billing Period {{ period.year }}-{{ period.month|stringformat:"02d" }}{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+  <a href="{% url 'billing:period_list' %}" class="btn btn-link ps-0 text-decoration-none">&larr; Billing periods</a>
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
+    <div>
+      <p class="text-uppercase text-muted small mb-1">Treasurer workspace</p>
+      <h1 class="h3 mb-2">{{ period.year }}-{{ period.month|stringformat:"02d" }}</h1>
+      {% if period.is_closed %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}
+    </div>
+    <div class="d-flex flex-wrap gap-3 text-end">
+      <div><div class="small text-muted">Debits</div><strong>{{ debit_total|money }}</strong></div>
+      <div><div class="small text-muted">Credits</div><strong>{{ credit_total|money }}</strong></div>
+      <div><div class="small text-muted">Net change</div><strong>{{ net_change|money }}</strong></div>
+    </div>
+  </div>
+
+  {% if can_review_split_requests and split_requests %}
+  <div class="card border-warning shadow-sm mb-4">
+    <div class="card-header bg-warning-subtle"><h2 class="h5 mb-0">Split requests awaiting resolution</h2></div>
+    <div class="list-group list-group-flush">
+      {% for split_request in split_requests %}
+      <div class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span>{% include "logsheet/billing_flight_button.html" with flight_id=split_request.flight_id only %} · {{ split_request.get_split_type_display }} with {{ split_request.requested_member.full_display_name }}</span>
+        <a class="btn btn-sm btn-outline-secondary" href="{% url 'logsheet:flight_split_request_detail' split_request.token %}">Review request</a>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card border-0 shadow-sm">
+    <div class="card-header bg-light-subtle"><h2 class="h5 mb-0">Transactions</h2></div>
+    <div class="table-responsive">
+      <table class="table table-hover table-sm align-middle mb-0">
+        <thead class="table-light"><tr><th>Date</th><th>Member</th><th>Type</th><th>Description</th><th class="text-end">Debit</th><th class="text-end">Credit</th><th>Entered by</th><th>Audit note</th></tr></thead>
+        <tbody>
+          {% for entry in entries %}
+          <tr>
+            <td class="text-nowrap">{{ entry.effective_date }}</td>
+            <td><a href="{% url 'billing:ledger_detail' entry.ledger.member_id %}">{{ entry.ledger.member|member_name }}</a></td>
+            <td>{{ entry.get_kind_display }}</td>
+            <td>{% if entry.flight_id %}{% include "logsheet/billing_flight_button.html" with flight_id=entry.flight_id only %}{% else %}{{ entry.member_description }}{% endif %}</td>
+            <td class="text-end text-danger">{% if entry.effect == 'debit' %}{{ entry.amount|money }}{% endif %}</td>
+            <td class="text-end text-success">{% if entry.effect == 'credit' %}{{ entry.amount|money }}{% endif %}</td>
+            <td>{{ entry.created_by }}</td>
+            <td class="small text-muted">{{ entry.internal_note }}</td>
+          </tr>
+          {% empty %}<tr><td colspan="8" class="text-center text-muted py-4">No transactions in this period.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% include "logsheet/billing_flight_modal.html" %}
+{% endblock %}

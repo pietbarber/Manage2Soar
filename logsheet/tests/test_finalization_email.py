@@ -646,6 +646,24 @@ class TestSendFinalizationSummaryEmail:
         assert recipient_list == ["members@demo.manage2soar.com"]
 
     @patch("logsheet.utils.finalization_email.send_mail")
+    def test_email_skips_an_empty_configured_members_audience(self, mock_send):
+        config = SiteConfiguration.objects.first() or SiteConfiguration(
+            club_name="Demo Club", club_abbreviation="DC"
+        )
+        config.domain_name = "demo.manage2soar.com"
+        config.save()
+        MailingList.objects.update_or_create(
+            name="members",
+            defaults={
+                "is_active": True,
+                "criteria": [MailingListCriterion.SAFETY_OFFICER],
+            },
+        )
+
+        assert send_finalization_summary_email(self.logsheet) == (0, 0)
+        mock_send.assert_not_called()
+
+    @patch("logsheet.utils.finalization_email.send_mail")
     def test_email_uses_normalized_members_mailing_list_domain(self, mock_send):
         Member.objects.create_user(
             username="active5",

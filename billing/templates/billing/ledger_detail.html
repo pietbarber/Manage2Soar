@@ -111,7 +111,18 @@
               <tr>
                 <td class="text-nowrap">{{ entry.effective_date }}</td>
                 <td>{{ entry.get_kind_display }}</td>
-                <td>{{ entry.member_description }}</td>
+                <td>
+                  {% if entry.kind == 'flight_charge' and entry.flight_id %}
+                  <div class="d-flex flex-column lh-sm">
+                    {% include "logsheet/billing_flight_button.html" with flight_id=entry.flight_id only %}
+                    {% if row.flight_split_partners %}
+                    <span class="small text-muted text-nowrap" style="font-size: 0.7rem;">Split · {% for partner in row.flight_split_partners %}{{ partner|member_name }}{% if not forloop.last %}, {% endif %}{% endfor %} · full {{ row.flight_full_cost|money }}</span>
+                    {% endif %}
+                  </div>
+                  {% else %}
+                  {{ entry.member_description }}
+                  {% endif %}
+                </td>
                 <td class="text-end fw-semibold {% if entry.effect == 'debit' %}text-danger{% else %}text-success{% endif %}">
                   {% if entry.effect == 'credit' %}({{ entry.amount|money }}){% else %}{{ entry.amount|money }}{% endif %}
                 </td>
@@ -207,4 +218,5 @@
   </div>
 </div>
 {% endif %}
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}

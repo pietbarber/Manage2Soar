@@ -14,6 +14,10 @@
       <dl class="row small mb-0">
         <dt class="col-sm-3">Date</dt><dd class="col-sm-9">{{ entry.date|date:"Y-m-d" }}</dd>
         <dt class="col-sm-3">Source</dt><dd class="col-sm-9">{{ entry.get_source_display }}</dd>
+        {% if entry.member_entry.flight_id %}
+          <dt class="col-sm-3">Flight</dt>
+          <dd class="col-sm-9">{% include "logsheet/billing_flight_button.html" with flight_id=entry.member_entry.flight_id only %}</dd>
+        {% endif %}
         {% if entry.payee %}<dt class="col-sm-3">Payee</dt><dd class="col-sm-9">{{ entry.payee }}</dd>{% endif %}
         {% if entry.reference %}<dt class="col-sm-3">Reference</dt><dd class="col-sm-9">{{ entry.reference }}</dd>{% endif %}
         {% if entry.member_entry %}<dt class="col-sm-3">Member ledger</dt><dd class="col-sm-9"><a href="{% url 'billing:ledger_detail' entry.member_entry.ledger.member_id %}">{{ entry.member_entry.ledger.member }}</a></dd>{% endif %}
@@ -65,4 +69,5 @@
   </div>
   {% endif %}
 </div>
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}

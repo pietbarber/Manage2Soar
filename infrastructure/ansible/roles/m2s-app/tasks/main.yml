@@ -1,6 +1,21 @@
 ---
 # M2S Django Application deployment tasks
 
+- name: Reject overrides of managed SMTP routing and credentials
+  ansible.builtin.assert:
+    that:
+      - m2s_extra_env_vars | default({}) | intersect(['EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_USE_SSL', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD']) | length == 0
+    fail_msg: "Remove SMTP connection keys from m2s_extra_env_vars; inbound lists use authenticated loopback submission. Configure the outbound provider with smtp_relay_* instead."
+  when: m2s_stage_mail_environment | bool
+
+- name: Create Gunicorn restart marker directory
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install shared literal environment loader
   ansible.builtin.template:
     src: m2s-env-exec.sh.j2
@@ -132,6 +147,26 @@
     state: started
     enabled: true
 
+- name: Check unfinished application preparation
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ m2s_app_preparation_markers.migrate }}"
+    - "{{ m2s_app_preparation_markers.collectstatic }}"
+  register: m2s_preparation_status
+
+- name: Record application preparation before updating the checkout
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+    access_time: preserve
+    modification_time: preserve
+  loop: "{{ m2s_app_preparation_markers.values() | list }}"
+
 - name: Clone or update application repository
   ansible.builtin.git:
     repo: "{{ m2s_git_repo }}"
@@ -145,6 +180,39 @@
   notify:
     - Restart gunicorn
 
+- name: Record pending Gunicorn restart after repository update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_manage_gunicorn_activation | default(false) | bool
+    - git_result.changed or (m2s_preparation_status.results | selectattr('stat.exists') | list | length > 0)
+
+- name: Select application preparation steps for this deployment
+  ansible.builtin.set_fact:
+    m2s_run_migrations: >-
+      {{ git_result.changed or m2s_preparation_status.results[0].stat.exists
+         or (m2s_force_migrate | default(false) | bool) }}
+    m2s_run_collectstatic: >-
+      {{ git_result.changed or m2s_preparation_status.results[1].stat.exists
+         or (m2s_force_collectstatic | default(false) | bool) }}
+
+- name: Clear preparation markers for work skipped on an unchanged checkout
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop:
+    - path: "{{ m2s_app_preparation_markers.migrate }}"
+      required: "{{ m2s_run_migrations }}"
+    - path: "{{ m2s_app_preparation_markers.collectstatic }}"
+      required: "{{ m2s_run_collectstatic }}"
+  when:
+    - not (item.required | bool)
+    - not ansible_check_mode
+
 - name: Deploy single-host settings module
   ansible.builtin.template:
     src: settings_single_host.py.j2
@@ -153,6 +221,18 @@
     group: "{{ m2s_app_group }}"
     mode: "0644"
   notify: Restart gunicorn
+  register: settings_module_result
+
+- name: Record pending Gunicorn restart after settings update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_stage_mail_environment | bool
+    - settings_module_result.changed
 
 - name: Create Python virtual environment
   ansible.builtin.command:
@@ -179,6 +259,18 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   notify: Restart gunicorn
+  register: app_requirements_result
+
+- name: Record pending Gunicorn restart after requirements update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_stage_mail_environment | bool
+    - app_requirements_result.changed
 
 - name: Install Gunicorn
   ansible.builtin.pip:
@@ -197,7 +289,7 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   when:
-    - git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+    - m2s_run_collectstatic | bool
 
 - name: Vendor PDF.js static assets
   ansible.builtin.command:
@@ -206,19 +298,88 @@
   become: true
   become_user: "{{ m2s_app_user }}"
   when:
-    - git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+    - m2s_run_collectstatic | bool
 
+- name: Record pending Gunicorn restart before switching away from loopback mail
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when: m2s_active_loopback_route.matched | default(0) > 0
+
+# Keep the running workers on the current environment until Postfix is ready.
 - name: Deploy Django environment file
   ansible.builtin.template:
     src: env.j2
-    dest: "{{ m2s_app_home }}/app/.env"
+    dest: "{{ m2s_app_home }}/{{ '.env.pending' if m2s_stage_mail_environment | bool else 'app/.env' }}"
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     mode: "0600"
+  diff: false
   notify: Restart gunicorn
-  # A single-host --tags postfix run must refresh Django's SMTP 587/STARTTLS
-  # settings as well as the MTA configuration.
-  tags: [postfix]
+
+- name: Compare staged and active Django environments
+  ansible.builtin.stat:
+    path: "{{ m2s_app_home }}/{{ item }}"
+    checksum_algorithm: sha256
+    get_attributes: false
+    get_mime: false
+  loop:
+    - .env.pending
+    - app/.env
+  register: django_environment_files
+  become: true
+  become_user: "{{ m2s_app_user }}"
+  when:
+    - m2s_stage_mail_environment | bool
+    - not ansible_check_mode
+
+- name: Record pending Gunicorn restart after environment update
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_stage_mail_environment | bool
+    - not ansible_check_mode
+    - >-
+      django_environment_files.results[0].stat.checksum !=
+      (django_environment_files.results[1].stat.checksum | default(''))
+
+- name: Detect Gunicorn configuration changes before replacing files
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "0644"
+  loop:
+    - src: gunicorn.conf.py.j2
+      dest: "{{ m2s_app_home }}/gunicorn.conf.py"
+      owner: "{{ m2s_app_user }}"
+      group: "{{ m2s_app_group }}"
+    - src: gunicorn.service.j2
+      dest: /etc/systemd/system/gunicorn.service
+      owner: root
+      group: root
+  check_mode: true
+  register: m2s_gunicorn_config_preview
+  when: m2s_manage_gunicorn_activation | default(false) | bool
+
+- name: Record pending Gunicorn restart before replacing configuration
+  ansible.builtin.file:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    state: touch
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - m2s_manage_gunicorn_activation | default(false) | bool
+    - m2s_gunicorn_config_preview.changed
 
 - name: Deploy Gunicorn configuration
   ansible.builtin.template:
@@ -248,21 +409,29 @@
 
 - name: Run Django migrations
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if m2s_stage_mail_environment | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py migrate --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
-  when: git_result.changed or (m2s_force_migrate | default(false) | bool)
+  when: m2s_run_migrations | bool
   register: migration_result
   changed_when: "'Applying' in migration_result.stdout"
 
+- name: Clear migration marker after success
+  ansible.builtin.file:
+    path: "{{ m2s_app_preparation_markers.migrate }}"
+    state: absent
+  when:
+    - m2s_run_migrations | bool
+    - not ansible_check_mode
+
 - name: Collect static files
   ansible.builtin.command:
-    cmd: "/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
+    cmd: "/usr/local/bin/m2s-env-exec {{ '--pending ' if m2s_stage_mail_environment | bool else '' }}{{ m2s_venv_path }}/bin/python manage.py collectstatic --noinput"
     chdir: "{{ m2s_app_home }}/app"
   become: true
   become_user: "{{ m2s_app_user }}"
-  when: git_result.changed or (m2s_force_collectstatic | default(false) | bool)
+  when: m2s_run_collectstatic | bool
   register: collectstatic_result
   changed_when: "'0 static files' not in collectstatic_result.stdout"
 
@@ -273,7 +442,24 @@
     owner: "{{ m2s_app_user }}"
     group: "{{ m2s_app_group }}"
     recurse: true
-  when: collectstatic_result.changed | default(false)
+  when:
+    - m2s_run_collectstatic | bool
+    - not ansible_check_mode
+
+- name: Clear static preparation marker after success
+  ansible.builtin.file:
+    path: "{{ m2s_app_preparation_markers.collectstatic }}"
+    state: absent
+  when:
+    - m2s_run_collectstatic | bool
+    - not ansible_check_mode
+
+- name: Check whether the single-host playbook must activate Gunicorn
+  ansible.builtin.stat:
+    path: "{{ m2s_gunicorn_restart_marker }}"
+    get_checksum: false
+  register: m2s_app_pending_restart
+  when: m2s_manage_gunicorn_activation | default(false) | bool
 
 - name: Enable and start Gunicorn service
   ansible.builtin.systemd:
@@ -281,6 +467,7 @@
     state: started
     enabled: true
     daemon_reload: true
+  when: not (m2s_defer_gunicorn_activation | bool)
 
 - name: Configure Django scheduled jobs
   ansible.builtin.import_tasks: scheduled_jobs.yml
@@ -298,8 +485,8 @@
   # Mirrors the ``cleanup-login-attempts`` CronJob in k8s-cronjobs.yaml so
   # single-host deployments enforce the same 24-hour retention window on
   # axes_accessattempt / axes_accessfailurelog rows. Runs the cleanup command
-  # as the unprivileged app user (via the virtualenv Python + EnvironmentFile,
-  # see the service template).
+  # as the unprivileged app user (via the shared literal environment loader
+  # m2s-env-exec, see the service template).
   ansible.builtin.template:
     src: m2s-cleanup-login-attempts.service.j2
     dest: /etc/systemd/system/m2s-cleanup-login-attempts.service

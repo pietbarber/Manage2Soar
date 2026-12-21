@@ -645,6 +645,7 @@ class FlightSplitRequest(models.Model):
         max_length=10, choices=Status.choices, default=Status.PENDING
     )
     reason = models.TextField(blank=True)
+    resolution_reason = models.TextField(blank=True)
     allocation_version = models.PositiveIntegerField()
     token = models.UUIDField(default=uuid4, unique=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -672,6 +673,26 @@ class FlightSplitRequest(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class FlightSplitEmailOutbox(models.Model):
+    """A split notification queued in the same transaction as the request change."""
+
+    split_request = models.ForeignKey(FlightSplitRequest, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(
+        Member,
+        on_delete=models.CASCADE,
+        related_name="flight_split_email_jobs",
+        null=True,
+        blank=True,
+    )
+    request_status = models.CharField(
+        max_length=10, choices=FlightSplitRequest.Status.choices
+    )
+    queued_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
 
 
 class CommercialTicket(models.Model):
@@ -1005,10 +1026,15 @@ class FinalizationEmailOutbox(models.Model):
     STATUS_PENDING = "pending"
     STATUS_SENT = "sent"
     STATUS_FAILED = "failed"
+    # Terminal status for a job that resolved zero recipients (for example an
+    # empty configured members list), so it stays distinguishable from a
+    # successful send instead of being silently marked sent.
+    STATUS_SKIPPED = "skipped"
     STATUS_CHOICES = [
         (STATUS_PENDING, "Pending"),
         (STATUS_SENT, "Sent"),
         (STATUS_FAILED, "Failed"),
+        (STATUS_SKIPPED, "Skipped"),
     ]
 
     logsheet = models.OneToOneField(

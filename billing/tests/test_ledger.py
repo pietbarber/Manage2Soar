@@ -1,13 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, close_old_connections, connection, transaction
 from django.urls import reverse
 
-from billing.models import FlightChargeSnapshot, LedgerEntry
+from billing.models import BillingPeriod, FlightChargeSnapshot, LedgerEntry
 from billing.services import (
     correct_flight_charges,
     get_balance,
@@ -74,7 +75,7 @@ def test_even_split_preserves_odd_cents(member, actor):
 
 
 def test_source_posting_is_idempotent(member, actor):
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         member=member,
         actor=actor,
         amount="25",
@@ -89,7 +90,7 @@ def test_source_posting_is_idempotent(member, actor):
 
 
 def test_blank_source_key_is_not_persisted_as_an_idempotency_key(member, actor):
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         member=member,
         actor=actor,
         amount="25",
@@ -602,8 +603,10 @@ def test_snapshot_validates_entry_kind_and_member(member, actor):
 
 
 def test_flight_charge_correction_replaces_the_full_allocation(member, actor):
+    correction_date = date.today()
+    flight_date = correction_date - timedelta(days=40)
     logsheet = Logsheet.objects.create(
-        log_date=date.today(),
+        log_date=flight_date,
         airfield=Airfield.objects.create(identifier="KSTEP4", name="Step Four"),
         created_by=actor,
     )
@@ -652,7 +655,7 @@ def test_flight_charge_correction_replaces_the_full_allocation(member, actor):
         flight=flight,
         actor=actor,
         allocations=[replacement, partner_replacement],
-        effective_date=date.today(),
+        effective_date=correction_date,
         reason="Corrected rental rate",
     )
     assert {reversal.reverses_id for reversal in reversals} == {
@@ -662,11 +665,34 @@ def test_flight_charge_correction_replaces_the_full_allocation(member, actor):
         f"flight:{flight.pk}:member:{member.pk}:v2",
         f"flight:{flight.pk}:member:{partner.pk}:v2",
     }
+    assert {entry.effective_date for entry in reversals + replacement_entries} == {
+        correction_date
+    }
     groups = {entry.correction_group for entry in reversals + replacement_entries}
     assert len(groups) == 1
     assert groups.pop() is not None
     assert get_balance(member.billing_ledger) == Decimal("15.00")
     assert get_balance(partner.billing_ledger) == Decimal("15.00")
+    BillingPeriod.objects.update_or_create(
+        year=correction_date.year,
+        month=correction_date.month,
+        defaults={"is_closed": True},
+    )
+    entry_count = LedgerEntry.objects.filter(flight=flight).count()
+    next_allocation = dict(
+        replacement,
+        allocation_version=3,
+        source_key=f"flight:{flight.pk}:member:{member.pk}:v3",
+    )
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        correct_flight_charges(
+            flight=flight,
+            actor=actor,
+            allocations=[next_allocation],
+            effective_date=correction_date,
+            reason="Attempt correction after close",
+        )
+    assert LedgerEntry.objects.filter(flight=flight).count() == entry_count
 
 
 def test_reversal_rejects_cross_ledger_and_same_effect(member, actor):

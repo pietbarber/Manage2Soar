@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!--[if mso]><style type="text/css">table { border-collapse: collapse; } td { padding: 0; }</style><![endif]-->
+    <title>{{ title }}</title>
+</head>
+<body style="margin:0; padding:0; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background-color:#f4f4f4;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;"><tr><td align="center" style="padding:20px 10px;">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px; width:100%; background-color:#ffffff;">
+    <tr><td style="background-color:#667eea; padding:30px 24px; text-align:center;">
+        {% if club_logo_url %}<img src="{{ club_logo_url }}" alt="{{ club_name }}" style="max-height:60px; max-width:200px; height:auto; margin-bottom:15px;">{% endif %}
+        <h1 style="margin:0; color:#ffffff; font-size:24px;">{{ title }}</h1>
+    </td></tr>
+    <tr><td style="padding:32px 24px; color:#4a5568; font-size:15px; line-height:1.6;">
+        <p style="margin:0 0 20px;">{{ intro }}</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f7fafc;">
+            <tr><td style="padding:12px 16px; color:#718096; width:140px;">Flight</td><td style="padding:12px 16px;"><a href="{{ flight_url }}" style="color:#3182ce;">Flight #{{ split_request.flight_id }}</a></td></tr>
+            <tr><td style="padding:12px 16px; color:#718096;">Requested split</td><td style="padding:12px 16px;">{{ split_request.get_split_type_display }}</td></tr>
+            {% if split_request.reason %}<tr><td style="padding:12px 16px; color:#718096;">Reason</td><td style="padding:12px 16px;">{{ split_request.reason }}</td></tr>{% endif %}
+            {% if resolution_reason %}<tr><td style="padding:12px 16px; color:#718096;">Decision note</td><td style="padding:12px 16px;">{{ resolution_reason }}</td></tr>{% endif %}
+        </table>
+        <p style="margin:28px 0; text-align:center;"><a href="{{ request_url }}" style="display:inline-block; background-color:#667eea; color:#ffffff; text-decoration:none; padding:12px 24px; border-radius:4px; font-weight:bold;">{{ action_label }}</a></p>
+        <p style="margin:0; font-size:13px;">You can also <a href="{{ flight_url }}" style="color:#3182ce;">view the flight in the logbook</a>.</p>
+    </td></tr>
+    <tr><td style="background-color:#f4f4f4; padding:20px; text-align:center; color:#666666; font-size:12px;">This is an automated message from {{ club_name }}.{% if site_url %}<br><a href="{{ site_url }}" style="color:#3182ce;">{{ site_url }}</a>{% endif %}</td></tr>
+</table></td></tr></table>
+</body>
+</html>

@@ -57,6 +57,9 @@
           <td class="text-start text-nowrap">{{ row.entry.date|date:"Y-m-d" }}</td>
           <td class="text-start">
             <a href="{% url 'billing:journal_detail' row.entry.pk %}">{{ row.entry.memo }}</a>
+            {% if row.entry.member_entry.flight_id %}
+              <div class="small">{% include "logsheet/billing_flight_button.html" with flight_id=row.entry.member_entry.flight_id only %}</div>
+            {% endif %}
             {% if row.entry.payee or row.line.member %}<div class="small text-muted">{{ row.entry.payee }}{% if row.line.member and row.entry.payee != row.line.member|member_name %}{% if row.entry.payee %} · {% endif %}{{ row.line.member|member_name }}{% endif %}</div>{% endif %}
           </td>
           <td class="text-start small">{{ row.other_accounts|join:", " }}</td>
@@ -75,4 +78,5 @@
     </table>
   </div>
 </div>
+{% include "logsheet/billing_flight_modal.html" %}
 {% endblock %}

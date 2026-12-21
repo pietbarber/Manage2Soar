@@ -1,85 +1,87 @@
-
 {% load siteconfig_tags %}
-<div class="modal-header">
-<h2>Flight Details</h2>
-{% if is_modal %}
-<br><button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-{% endif %}
-</div>
-<div class="modal-body">
 {% get_siteconfig as config %}
-<h4>📅 General Info</h4>
-<ul>
-  <li><strong>Flight ID:</strong> {{ flight.id }}</li>
-  <li><strong>Date:</strong> {{ flight.logsheet.log_date }}</li>
-  <li><strong>Airfield:</strong> {{ flight.airfield }}</li>
-  <li><strong>Glider:</strong> {{ flight.glider }}</li>
-</ul>
-
-<h4>👨‍✈️ Pilot&nbsp;&&nbsp;{{ config.instructor_title|default:'Instructor' }}</h4>
-<ul>
-  <li><strong>Pilot:</strong>
-    {% if flight.pilot %}
-      {{ flight.pilot.full_display_name }}
-    {% else %}
-      {{ flight.guest_pilot_name }}
-    {% endif %}
-  </li>
-
-  <li><strong>{{ config.instructor_title|default:'Instructor' }}:</strong>
-    {% if flight.instructor %}
-      {{ flight.instructor.full_display_name }}
-    {% else %}
-      {{ flight.guest_instructor_name }}
-    {% endif %}
-  </li>
-
-  {% if flight.passenger %}
-    <li><strong>Passenger:</strong> {{ flight.passenger.full_display_name }}</li>
-  {% elif flight.passenger_name %}
-    <li><strong>Passenger (Guest):</strong> {{ flight.passenger_name }}</li>
+<div class="modal-header bg-body-tertiary">
+  <h2 class="modal-title h5 mb-0">Flight #{{ flight.id }}</h2>
+  {% if is_modal %}
+    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
   {% endif %}
-</ul>
+</div>
 
-<h4>🛫 Flight Times</h4>
-<ul>
-  <li><strong>Takeoff Time:</strong> {{ flight.launch_time }}</li>
-  <li><strong>Landing Time:</strong> {{ flight.landing_time }}</li>
-  <li><strong>Duration:</strong> {{ flight.duration }}</li>
-  <li><strong>Release Altitude:</strong> {{ flight.release_altitude }} ft</li>
-</ul>
-<h4>🚀 Launch Method</h4>
-<ul>
-  <li>
-    <strong>Launch Method:</strong>
-    {% if flight.guest_towpilot_name == "N-A Winch" or flight.towplane is None %}
-      Winch
-    {% else %}
-      Aero-Tow</li>
-   <li><strong>Towplane:</strong> {{ flight.towplane }}</li>
+<div class="modal-body p-3 p-sm-4" data-flight-detail-body
+     data-logsheet-url="{% url 'logsheet:manage' flight.logsheet_id %}">
+  <div class="rounded-3 border bg-body-tertiary px-3 py-3 mb-3">
+    <p class="fw-semibold mb-1"><i class="bi bi-calendar3 me-2" aria-hidden="true"></i>{{ flight.logsheet.log_date|date:"F j, Y" }}</p>
+    <p class="text-body-secondary mb-0">{{ flight.glider|default:"Glider not recorded" }}{% if flight.airfield %} <span aria-hidden="true">·</span> {{ flight.airfield }}{% endif %}</p>
+  </div>
 
-  <li><strong>{{ config.towpilot_title|default:'Tow Pilot' }}:</strong>
-    {% if flight.tow_pilot %}
-      {{ flight.tow_pilot.full_display_name }}
-    {% else %}
-      {{ flight.guest_towpilot_name }}
-  </li>
-
-    {% endif %}
-</ul>
-    {% endif %}
-  </li>
-</ul>
-<h4>💰 Costs</h4>
-<ul>
-  <li><strong>Tow Cost:</strong> {{ flight.tow_cost_actual|floatformat:2 }}</li>
-  <li><strong>Rental Cost:</strong> {{ rental_cost_effective|floatformat:2 }}</li>
-</ul>
-
+  <div class="row g-3">
+    <div class="col-sm-6">
+      <section class="border rounded-3 p-3 h-100">
+        <h3 class="h6 mb-3"><i class="bi bi-people me-2 text-primary" aria-hidden="true"></i>People</h3>
+        <dl class="mb-0">
+          <dt class="small text-body-secondary">Pilot</dt>
+          <dd class="mb-2">{% if flight.pilot %}{{ flight.pilot.full_display_name }}{% else %}{{ flight.guest_pilot_name|default:"—" }}{% endif %}</dd>
+          {% if flight.instructor or flight.guest_instructor_name %}
+            <dt class="small text-body-secondary">{{ config.instructor_title|default:"Instructor" }}</dt>
+            <dd class="mb-2">{% if flight.instructor %}{{ flight.instructor.full_display_name }}{% else %}{{ flight.guest_instructor_name }}{% endif %}</dd>
+          {% endif %}
+          {% if flight.passenger or flight.passenger_name %}
+            <dt class="small text-body-secondary">Passenger</dt>
+            <dd class="mb-0">{% if flight.passenger %}{{ flight.passenger.full_display_name }}{% else %}{{ flight.passenger_name }}{% endif %}</dd>
+          {% endif %}
+        </dl>
+      </section>
+    </div>
+    <div class="col-sm-6">
+      <section class="border rounded-3 p-3 h-100">
+        <h3 class="h6 mb-3"><i class="bi bi-clock me-2 text-primary" aria-hidden="true"></i>Flight times</h3>
+        <dl class="row small mb-0">
+          <dt class="col-6 text-body-secondary">Takeoff</dt>
+          <dd class="col-6 text-end">{{ flight.launch_time|time:"H:i"|default:"—" }}</dd>
+          <dt class="col-6 text-body-secondary">Landing</dt>
+          <dd class="col-6 text-end">{{ flight.landing_time|time:"H:i"|default:"—" }}</dd>
+          <dt class="col-6 text-body-secondary">Duration</dt>
+          <dd class="col-6 text-end mb-0">{{ flight.duration|default_if_none:"—" }}</dd>
+        </dl>
+      </section>
+    </div>
+    <div class="col-sm-6">
+      <section class="border rounded-3 p-3 h-100">
+        <h3 class="h6 mb-3"><i class="bi bi-arrow-up-right me-2 text-primary" aria-hidden="true"></i>Launch</h3>
+        <dl class="row small mb-0">
+          <dt class="col-6 text-body-secondary">Method</dt>
+          <dd class="col-6 text-end">
+            {% if flight.launch_method != "tow" %}{{ flight.get_launch_method_display }}{% elif flight.towplane.is_virtual %}{{ flight.towplane }}{% elif flight.guest_towpilot_name == "N-A Winch" %}Winch{% elif flight.towplane %}Aerotow{% else %}—{% endif %}
+          </dd>
+          {% if flight.requires_tow and flight.towplane and flight.guest_towpilot_name != "N-A Winch" %}
+            <dt class="col-6 text-body-secondary">Towplane</dt>
+            <dd class="col-6 text-end">{{ flight.towplane }}</dd>
+            <dt class="col-6 text-body-secondary">{{ config.towpilot_title|default:"Tow Pilot" }}</dt>
+            <dd class="col-6 text-end">{% if flight.tow_pilot %}{{ flight.tow_pilot.full_display_name }}{% else %}{{ flight.guest_towpilot_name|default:"—" }}{% endif %}</dd>
+          {% endif %}
+          {% if flight.release_altitude != None %}
+            <dt class="col-6 text-body-secondary">Release altitude</dt>
+            <dd class="col-6 text-end mb-0">{{ flight.release_altitude }} ft</dd>
+          {% endif %}
+        </dl>
+      </section>
+    </div>
+    <div class="col-sm-6">
+      <section class="border rounded-3 p-3 h-100">
+        <h3 class="h6 mb-3"><i class="bi bi-receipt me-2 text-primary" aria-hidden="true"></i>Logbook costs</h3>
+        <dl class="row small mb-0">
+          <dt class="col-7 text-body-secondary">Tow Cost:</dt>
+          <dd class="col-5 text-end">{% if flight.tow_cost_actual != None %}${{ flight.tow_cost_actual|floatformat:2 }}{% else %}—{% endif %}</dd>
+          <dt class="col-7 text-body-secondary">Rental Cost:</dt>
+          <dd class="col-5 text-end mb-0">{% if rental_cost_effective != None %}${{ rental_cost_effective|floatformat:2 }}{% else %}—{% endif %}</dd>
+        </dl>
+      </section>
+    </div>
+  </div>
 </div>
 
 {% if is_modal %}
-<div class="modal-footer">
-  <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-</div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+  </div>
 {% endif %}

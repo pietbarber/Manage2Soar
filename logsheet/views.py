@@ -5,7 +5,6 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
-from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.paginator import Paginator
@@ -44,7 +43,6 @@ from siteconfig.models import (
 )
 from siteconfig.utils import get_member_name_ordering, get_role_title
 from utils.csv import sanitize_csv_cell as _sanitize_csv_cell
-from utils.email import send_mail
 
 from .forms import (
     CommercialTicketEditForm,
@@ -97,6 +95,7 @@ from .utils.flight_charges import (
     quantize_currency,
     split_flight_costs,
 )
+from .utils.split_email import queue_split_email
 from .utils.tow_logbook import (
     TOW_LOGBOOK_ESTIMATED_HOBBS_PER_TOW,
     TOW_LOGBOOK_ESTIMATED_TACH_PER_TOW,
@@ -1228,7 +1227,8 @@ def update_flight_split(request, flight_id):
                 allocation_version=current_version,
                 expires_at=timezone.now() + timedelta(days=7),
             )
-            transaction.on_commit(lambda: _send_split_request_email(split_request))
+
+            queue_split_email(split_request)
         request_url = reverse(
             "logsheet:flight_split_request_detail", args=[split_request.token]
         )
@@ -1247,52 +1247,23 @@ def update_flight_split(request, flight_id):
     return JsonResponse({"success": True})
 
 
-def _send_split_request_email(split_request):
-    """Notify the proposed payer only after its request is committed."""
-    recipient = split_request.requested_member
-    if not recipient.email:
-        logger.warning("Split request %s has no recipient email", split_request.pk)
-        return
-    url = f"{settings.SITE_URL.rstrip('/')}{reverse('logsheet:flight_split_request_detail', args=[split_request.token])}"
-    send_mail(
-        subject="Flight cost split approval requested",
-        message=(
-            f"{split_request.requester.get_full_name() or split_request.requester.username} "
-            f"requested a {split_request.get_split_type_display()} split for flight "
-            f"#{split_request.flight_id}. Review it at {url}"
-        ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[recipient.email],
-        fail_silently=False,
-    )
-
-
-def _send_split_request_resolution_email(split_request):
-    recipient = split_request.requester
-    if not recipient.email:
-        return
-    send_mail(
-        subject=f"Flight cost split request {split_request.get_status_display().lower()}",
-        message=(
-            f"Your {split_request.get_split_type_display()} split request for flight "
-            f"#{split_request.flight_id} was {split_request.get_status_display().lower()}."
-        ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[recipient.email],
-        fail_silently=False,
-    )
-
-
 @active_member_required
 def flight_split_request_list(request):
     if not has_logsheet_finance_access(request.user):
         return HttpResponseForbidden("Treasurer access is required.")
     now = timezone.now()
     FlightSplitRequest.objects.filter(
-        status=FlightSplitRequest.Status.PENDING, expires_at__lte=now
+        status__in=(
+            FlightSplitRequest.Status.PENDING,
+            FlightSplitRequest.Status.LOCKED,
+        ),
+        expires_at__lte=now,
     ).update(status=FlightSplitRequest.Status.EXPIRED, resolved_at=now)
     requests = FlightSplitRequest.objects.filter(
-        status=FlightSplitRequest.Status.PENDING
+        status__in=(
+            FlightSplitRequest.Status.PENDING,
+            FlightSplitRequest.Status.LOCKED,
+        )
     ).select_related("flight", "requester", "requested_member")
     return render(
         request, "logsheet/flight_split_request_list.html", {"requests": requests}
@@ -1302,7 +1273,11 @@ def flight_split_request_list(request):
 @active_member_required
 def flight_split_request_detail(request, token):
     from billing.ledger_services import lock_books
-    from billing.periods import is_period_closed, lock_period_for_date
+    from billing.periods import (
+        can_member_resolve_split_request,
+        is_period_closed,
+        lock_period_for_date,
+    )
 
     split_request = get_object_or_404(
         FlightSplitRequest.objects.select_related(
@@ -1317,15 +1292,11 @@ def flight_split_request_detail(request, token):
         return HttpResponseForbidden("You cannot view this split request.")
 
     period_closed = is_period_closed(split_request.flight.logsheet.log_date)
+    can_member_resolve = can_member_resolve_split_request(split_request)
     is_treasurer = has_logsheet_finance_access(request.user)
-    treasurer_can_act = (
-        period_closed
-        and is_treasurer
-        and split_request.status
-        in (
-            FlightSplitRequest.Status.PENDING,
-            FlightSplitRequest.Status.LOCKED,
-        )
+    treasurer_can_act = is_treasurer and (
+        split_request.status
+        in (FlightSplitRequest.Status.PENDING, FlightSplitRequest.Status.LOCKED)
     )
     if request.method == "GET":
         return render(
@@ -1334,6 +1305,7 @@ def flight_split_request_detail(request, token):
             {
                 "split_request": split_request,
                 "period_closed": period_closed,
+                "can_member_resolve": can_member_resolve,
                 "is_treasurer": is_treasurer,
                 "treasurer_can_act": treasurer_can_act,
             },
@@ -1356,9 +1328,8 @@ def flight_split_request_detail(request, token):
         return redirect(
             "logsheet:flight_split_request_detail", token=split_request.token
         )
-    if request.user != split_request.requested_member and not (
-        period_closed and is_treasurer
-    ):
+    treasurer_override = is_treasurer
+    if request.user != split_request.requested_member and not treasurer_override:
         return HttpResponseForbidden("Only the requested member can decide this split.")
     decision = request.POST.get("decision")
     if decision not in {"accept", "reject"}:
@@ -1367,13 +1338,8 @@ def flight_split_request_detail(request, token):
             "logsheet:flight_split_request_detail", token=split_request.token
         )
     treasurer_reason = request.POST.get("treasurer_reason", "").strip()
-    if period_closed and request.user == split_request.requested_member:
-        messages.error(request, "This billing period is closed. Contact a treasurer.")
-        return redirect(
-            "logsheet:flight_split_request_detail", token=split_request.token
-        )
-    if period_closed and is_treasurer and not treasurer_reason:
-        messages.error(request, "A treasurer correction reason is required.")
+    if treasurer_override and not treasurer_reason:
+        messages.error(request, "A treasurer override reason is required.")
         return redirect(
             "logsheet:flight_split_request_detail", token=split_request.token
         )
@@ -1392,10 +1358,18 @@ def flight_split_request_detail(request, token):
             .get(pk=split_request.pk)
         )
         allowed_statuses = {FlightSplitRequest.Status.PENDING}
-        if period_closed and is_treasurer:
+        if is_treasurer:
             allowed_statuses.add(FlightSplitRequest.Status.LOCKED)
         if split_request.status not in allowed_statuses:
             messages.error(request, "This split request has already been resolved.")
+            return redirect(
+                "logsheet:flight_split_request_detail", token=split_request.token
+            )
+        can_member_resolve = can_member_resolve_split_request(split_request)
+        if period_closed and not treasurer_override and not can_member_resolve:
+            messages.error(
+                request, "This billing period is closed. Contact a treasurer."
+            )
             return redirect(
                 "logsheet:flight_split_request_detail", token=split_request.token
             )
@@ -1410,10 +1384,14 @@ def flight_split_request_detail(request, token):
         if decision == "reject":
             split_request.status = FlightSplitRequest.Status.REJECTED
             split_request.resolved_at = timezone.now()
-            split_request.save(update_fields=["status", "resolved_at"])
-            transaction.on_commit(
-                lambda: _send_split_request_resolution_email(split_request)
+            if treasurer_override:
+                split_request.resolution_reason = (
+                    f"Treasurer override by {request.user}: {treasurer_reason}"
+                )
+            split_request.save(
+                update_fields=["status", "resolved_at", "resolution_reason"]
             )
+            queue_split_email(split_request)
             messages.info(
                 request, "The flight split request was rejected. No charges changed."
             )
@@ -1443,9 +1421,7 @@ def flight_split_request_detail(request, token):
             split_request.status = FlightSplitRequest.Status.STALE
             split_request.resolved_at = timezone.now()
             split_request.save(update_fields=["status", "resolved_at"])
-            transaction.on_commit(
-                lambda: _send_split_request_resolution_email(split_request)
-            )
+            queue_split_email(split_request)
             messages.error(
                 request, "The flight charges changed; submit a new split request."
             )
@@ -1466,8 +1442,8 @@ def flight_split_request_detail(request, token):
                 allocations=allocations,
                 effective_date=get_club_today(),
                 reason=(
-                    f"Treasurer correction for closed period: {treasurer_reason}; "
-                    if period_closed
+                    f"Treasurer override by {request.user}: {treasurer_reason}; "
+                    if treasurer_override
                     else ""
                 )
                 + f"Approved split request #{split_request.pk}: {split_request.reason}",
@@ -1480,10 +1456,13 @@ def flight_split_request_detail(request, token):
         flight.save(update_fields=["split_with", "split_type"])
         split_request.status = FlightSplitRequest.Status.ACCEPTED
         split_request.resolved_at = timezone.now()
-        split_request.save(update_fields=["status", "resolved_at"])
-        transaction.on_commit(
-            lambda: _send_split_request_resolution_email(split_request)
-        )
+        if treasurer_override:
+            split_request.resolution_reason = (
+                f"Treasurer override by {request.user}: {treasurer_reason}"
+            )
+        split_request.save(update_fields=["status", "resolved_at", "resolution_reason"])
+
+        queue_split_email(split_request)
     messages.success(
         request, "The split was approved and the flight charges were corrected."
     )
@@ -3445,6 +3424,16 @@ def manage_logsheet_finances(request, pk):
     # exactly when the footer total is non-zero, avoiding a misleading
     # breakdown when instruction exists only on guest flights.
     instruction_fees_present = total_instruction > Decimal("0.00")
+    can_review_split_requests = has_logsheet_finance_access(request.user)
+    pending_split_request_count = 0
+    if can_review_split_requests:
+        pending_split_request_count = FlightSplitRequest.objects.filter(
+            status__in=(
+                FlightSplitRequest.Status.PENDING,
+                FlightSplitRequest.Status.LOCKED,
+            ),
+            expires_at__gt=timezone.now(),
+        ).count()
 
     context = {
         "logsheet": logsheet,
@@ -3474,6 +3463,8 @@ def manage_logsheet_finances(request, pk):
         "towplane_rental_enabled": rental_enabled,
         "treasurer_title": treasurer_title,
         "instruction_fees_present": instruction_fees_present,
+        "can_review_split_requests": can_review_split_requests,
+        "pending_split_request_count": pending_split_request_count,
     }
 
     return render(request, "logsheet/manage_logsheet_finances.html", context)

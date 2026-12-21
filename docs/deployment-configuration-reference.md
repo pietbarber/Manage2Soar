@@ -117,11 +117,11 @@ use local filesystem storage regardless of these GCS variables.
 |---|---|---|---|---|
 | `EMAIL_BACKEND` | `gke_email_backend` | `m2s_email_backend` | GKE defaults to console when `DEBUG=true`, SMTP otherwise; single-host role defaults to SMTP | Django email backend. Both settings modules honor the rendered environment value. |
 | `EMAIL_HOST` | `gke_email_host` | `m2s_email_host` | `localhost` in role defaults | SMTP host. |
-| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | Both roles default to `587` | SMTP port. |
+| `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` by default, `10026` for single-host deployments with inbound lists enabled | SMTP port. |
 | `EMAIL_USE_TLS` | `gke_email_use_tls` | `m2s_email_use_tls` | true GKE / false single-host role default | Enable SMTP TLS. |
 | `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | `m2s_email_timeout` (template default `20`) | `30` in GKE settings; `20` in single-host role | SMTP connection timeout in seconds. |
-| `EMAIL_HOST_USER` | Vault | Vault or empty | unset/empty | Authenticated SMTP username. |
-| `EMAIL_HOST_PASSWORD` | Vault | Vault or empty | unset/empty | Authenticated SMTP password. |
+| `EMAIL_HOST_USER` | Vault | loopback auth or Vault | unset/empty | Authenticated SMTP username. Single-host Postfix submission auth renders `m2s-app@<mail_domain>` (override with `m2s_email_username`); external SMTP providers use `vault_email_host_user`. |
+| `EMAIL_HOST_PASSWORD` | Vault | loopback auth or Vault | unset/empty | Authenticated SMTP password. Single-host Postfix submission auth renders `m2s_local_submission_password` (see the vault variables table for the legacy fallback); external SMTP providers use `vault_email_host_password`. |
 | `DEFAULT_FROM_EMAIL` | `gke_default_from_email` or tenant override | `m2s_default_from_email` | `noreply@<mail_domain>` or `noreply@example.com` | Sender used by Django. |
 | `EMAIL_DEV_MODE` | `gke_email_dev_mode` or tenant override | `email_dev_mode` | false in GKE role; template fallback is true for single host | Redirect all Django email when enabled. **Never leave this enabled for production delivery.** |
 | `EMAIL_DEV_MODE_REDIRECT_TO` | `gke_email_dev_mode_redirect_to` or tenant override | `email_dev_mode_redirect_to` | empty | Comma-separated safe recipient(s) used by email dev mode. |
@@ -252,10 +252,10 @@ At minimum, define these in the target encrypted Vault file:
 | `vault_django_secret_key_<prefix>` | Tenant Django | Multi-tenant mode when per-tenant signing isolation is enabled; falls back to the shared key if absent |
 | `vault_postgresql_password` | Single-tenant Django/PostgreSQL | Single-tenant mode |
 | `vault_postgresql_password_<prefix>` | Tenant Django/PostgreSQL | Multi-tenant mode, once per tenant |
-| `vault_email_host_user`, `vault_email_host_password` | Django SMTP | SMTP authentication is enabled |
+| `vault_local_submission_password` | Django authenticated submission to loopback Postfix (127.0.0.1:10026) | Postfix-authenticated local submission is enabled; the single-host playbook fails fast if it is empty or a `change_me` placeholder |
+| `vault_email_host_user`, `vault_email_host_password` | Django external SMTP provider | Django sends mail through an external SMTP provider. Legacy local-only inventories without `vault_local_submission_password` fall back to `vault_email_host_password` for loopback submission |
 | `vault_google_oauth_client_id`, `vault_google_oauth_client_secret` | Single-tenant OAuth | Google OAuth is enabled |
 | `vault_google_oauth_client_id_<prefix>`, `vault_google_oauth_client_secret_<prefix>` | Tenant OAuth | Per-tenant Google OAuth is enabled |
-| `vault_smtp_password` | Postfix | Local SMTP auth is enabled |
 | `vault_smtp_relay_username`, `vault_smtp_relay_password` | Postfix/mail role | External SMTP relay auth is enabled |
 | `vault_m2s_api_key` | Mail synchronization | Mail sync is enabled |
 | `vault_django_superuser_password_<prefix>` | GKE deployment | `gke_create_superuser: true`, once per tenant |
