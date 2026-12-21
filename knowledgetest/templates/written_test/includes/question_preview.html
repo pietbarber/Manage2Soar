@@ -13,8 +13,10 @@ repo convention (see includes/result_question.html).
 {# (static/css/cms-responsive.css) so wide TinyMCE content cannot overflow #}
 {# or be clipped inside the editor modal.                                  #}
 <div class="cms-content border rounded p-3 bg-white">
-  {# Always-present status badge (issue #1223): the read-only preview must #}
-  {# show active/retired status, not just warn about retired questions.   #}
+  {# Always-present status badge (issue #1223): previews must show         #}
+  {# active/retired status, not just warn about retired questions. This    #}
+  {# include serves both the read-only preview modal and the editor's      #}
+  {# saved-version pane, so both surfaces must show the status.            #}
   <div class="mb-2">
     {% if q.is_retired %}
       <span class="badge bg-warning text-dark">Retired — excluded from new tests</span>

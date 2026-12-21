@@ -145,10 +145,9 @@
 
   {# --- Pagination (numbered links + ellipses; preserves filters) --- #}
   {% comment %}
-  page_range comes from QuestionBankListView.get_context_data: paginator
-  .get_elided_page_range(page, on_each_side=2, on_ends=1), computed in the
-  view because templates cannot call methods with arguments. All filters
-  (q / category / status) ride along on every page link.
+  page_range comes from QuestionBankListView.get_context_data (see the view
+  for why the elision params are explicit). All filters (q / category /
+  status) ride along on every page link.
   {% endcomment %}
   {% if is_paginated %}
     <nav aria-label="Question bank pagination" class="mt-4">

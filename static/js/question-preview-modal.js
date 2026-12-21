@@ -26,6 +26,11 @@
  *   - fetch() follows the login redirect and reports 200 when the session
  *     has expired; response.redirected is therefore treated as a session
  *     error instead of injecting the login page.
+ *   - The fetch carries an AbortController timeout: a request that never
+ *     settles shows a timeout alert instead of spinning forever.
+ *   - HTTP failures are status-aware: 403 (access changed since the page
+ *     loaded) and 404 (question deleted) get specific alerts; anything
+ *     else (network error, 5xx) gets the generic load-failed alert.
  *   - Focus is explicitly restored to the triggering control on
  *     hidden.bs.modal (Bootstrap's focus trap is not relied on for this),
  *     and the loading shell is restored for the next open.
@@ -34,6 +39,9 @@
     'use strict';
 
     var MODAL_ID = 'questionPreviewModal';
+    // Fragment-fetch timeout. A hung request (dead network, stalled server)
+    // would otherwise leave the spinner up indefinitely.
+    var FETCH_TIMEOUT_MS = 30000;
 
     var modal = null;
     var content = null;
@@ -60,6 +68,18 @@
 
     function openPreview(url, trigger) {
         if (!modal || !content) {
+            // Defensive: bind() only wires the click handler when both
+            // exist. Log so a misconfigured host page is diagnosable rather
+            // than a dead button.
+            console.error(
+                'Question preview: modal shell unavailable; cannot open ' + url
+            );
+            return;
+        }
+        if (!window.bootstrap || !window.bootstrap.Modal) {
+            console.error(
+                'Question preview: Bootstrap JS is not loaded; cannot show the modal.'
+            );
             return;
         }
         // Claim this opening: any earlier in-flight fetch becomes stale.
@@ -68,18 +88,30 @@
         content.innerHTML = originalContentHTML;
         var modalInstance = window.bootstrap.Modal.getOrCreateInstance(modal);
         modalInstance.show();
+        // Abort the fetch if it never settles within the timeout.
+        var controller =
+            typeof AbortController === 'function' ? new AbortController() : null;
+        var timeoutId = window.setTimeout(function () {
+            if (controller) {
+                controller.abort();
+            }
+        }, FETCH_TIMEOUT_MS);
         fetch(url, {
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            credentials: 'same-origin'
+            credentials: 'same-origin',
+            signal: controller ? controller.signal : undefined
         })
             .then(function (response) {
+                window.clearTimeout(timeoutId);
                 // fetch() follows the login redirect and reports 200 when
                 // the session expired: treat that as an error, not content.
                 if (response.redirected) {
                     return { sessionExpired: true, html: '' };
                 }
                 if (!response.ok) {
-                    throw new Error('HTTP ' + response.status);
+                    var err = new Error('HTTP ' + response.status);
+                    err.status = response.status;
+                    throw err;
                 }
                 return response.text().then(function (html) {
                     return { sessionExpired: false, html: html };
@@ -97,16 +129,42 @@
                     );
                     return;
                 }
+                if (!result.html || !result.html.trim()) {
+                    // A 200 with an empty body would blank the modal with
+                    // no explanation; say so instead.
+                    renderAlert(
+                        'Received an empty response from the server. Please try again.'
+                    );
+                    return;
+                }
                 content.innerHTML = result.html;
             })
             .catch(function (err) {
+                window.clearTimeout(timeoutId);
                 if (token !== openToken) {
                     return;
                 }
                 console.error('Question preview: fragment load failed', err);
-                renderAlert(
-                    'Could not load the question preview. Please refresh the page and try again.'
-                );
+                if (err && err.name === 'AbortError') {
+                    // The timeout fired while the modal was still open.
+                    renderAlert(
+                        'The question bank took too long to respond. Please try again.'
+                    );
+                } else if (err && err.status === 403) {
+                    // The access gate rejected us: access changed since the
+                    // page was loaded.
+                    renderAlert(
+                        'Your access to the question bank has changed. Please reload and sign in again.'
+                    );
+                } else if (err && err.status === 404) {
+                    renderAlert(
+                        'This question no longer exists. The list may be out of date - please reload the page.'
+                    );
+                } else {
+                    renderAlert(
+                        'Could not load the question preview. Please refresh the page and try again.'
+                    );
+                }
             });
     }
 
@@ -116,10 +174,18 @@
         }
         modal = getModal();
         if (!modal) {
+            console.error(
+                'Question preview: #' +
+                    MODAL_ID +
+                    ' not found on this page; previews are disabled.'
+            );
             return;
         }
         content = modal.querySelector('[data-question-preview-content]');
         if (!content) {
+            console.error(
+                'Question preview: modal is missing its [data-question-preview-content] element; previews are disabled.'
+            );
             return;
         }
         originalContentHTML = content.innerHTML;

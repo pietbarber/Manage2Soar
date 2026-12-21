@@ -79,15 +79,23 @@ class Question(models.Model):
         """True when the attached media file looks like a displayable image.
 
         Based on the file extension only (case-insensitive); used by the
-        question-bank preview templates to decide whether to render an
-        inline ``<img>`` alongside the attachment link.  Returns False
-        when no media is attached.
+        shared question-preview include (``question_preview.html``) to
+        decide whether to render an inline ``<img>`` alongside the
+        attachment link.  That include renders in both the read-only
+        preview modal and the editor's saved-version pane, so this
+        property affects both surfaces.  Returns False when no media is
+        attached.
         """
-        if not self.media:
+        # Local binding: truthiness or ``is None`` tests on the FieldFile
+        # property itself do not narrow ``Optional[FieldFile]`` for type
+        # checkers.
+        media = self.media
+        if media is None:
             return False
-        return self.media.name.lower().endswith(
-            (".jpg", ".jpeg", ".png", ".gif", ".webp")
-        )
+        # ``name`` is typed Optional by the stubs; an empty name never
+        # matches an image extension, so ``or ""`` preserves behavior.
+        name = media.name or ""
+        return name.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp"))
 
     def save(self, *args, **kwargs):
         """Keep the qnum allocator counter in step on every save path.
@@ -399,7 +407,7 @@ class TestPreset(models.Model):
         that no templates reference this preset before deletion.
         See docs/admin/test-presets.md for manual review steps.
         """
-        super().delete(*args, **kwargs)
+        return super().delete(*args, **kwargs)
 
     @classmethod
     def get_active_presets(cls):

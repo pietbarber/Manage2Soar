@@ -65,7 +65,7 @@ def _preset_perm():
     )
 
 
-def _make_question(qnum, category, *, retired=False, text=None):
+def _make_question(qnum, category, *, retired=False, text=None, explanation=""):
     return Question.objects.create(
         qnum=qnum,
         category=category,
@@ -76,6 +76,7 @@ def _make_question(qnum, category, *, retired=False, text=None):
         option_d="D",
         correct_answer="A",
         is_retired=retired,
+        explanation=explanation,
     )
 
 
@@ -1197,6 +1198,12 @@ class QuestionPreviewFragmentTests(TestCase):
         cls.retired_question = _make_question(
             10002, cls.category, retired=True, text="Old ridge question?"
         )
+        cls.explained_question = _make_question(
+            10003,
+            cls.category,
+            text="Which lift needs a wind gradient?",
+            explanation="Ridge lift depends on the wind gradient.",
+        )
         cls.manager = _bank_manager("qpr-manager")
 
     def _preview_url(self, qnum=10001):
@@ -1217,15 +1224,28 @@ class QuestionPreviewFragmentTests(TestCase):
         assert content.count("✓ correct") == 1
         # Always-present status badge (issue #1223).
         assert ">Active<" in content
+        # This question has no explanation: the block is omitted entirely.
+        assert "Explanation:" not in content
+
+    def test_fragment_renders_explanation_when_present(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(self._preview_url(10003))
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "<strong>Explanation:</strong>" in content
+        assert "Ridge lift depends on the wind gradient." in content
 
     def test_fragment_is_read_only_no_form_or_save(self):
         # The read-only-UI acceptance criterion: the rendered fragment
-        # contains no form, editable field, or save/submit control.
+        # contains no form or editable control. Any save/submit control
+        # would have to be a <form>/<input>/<select>/<textarea>/<button>
+        # element, so bare words are deliberately not checked -- future
+        # question text could legitimately contain "save" or "submit".
         self.client.force_login(self.manager)
         response = self.client.get(self._preview_url())
         assert response.status_code == 200
         lowered = response.content.decode().lower()
-        for marker in ("<form", "<input", "<select", "<textarea", "save", "submit"):
+        for marker in ("<form", "<input", "<select", "<textarea", "<button"):
             assert marker not in lowered, marker
 
     def test_retired_question_shows_retired_badge(self):
@@ -1383,6 +1403,50 @@ class QuestionPreviewAccessTests(TestCase):
         assert response.status_code == 302
         expected = f"{resolve_url(settings.LOGIN_URL)}?next={self._preview_url()}"
         assert response.url == expected
+
+    def test_inactive_member_with_capability_redirected_to_login(self):
+        # Member.save() syncs Django's is_active to False for an inactive
+        # membership, and every configured session backend (ModelBackend's
+        # user_can_authenticate, social_django's filter_active_users) then
+        # resolves that user to anonymous.  A session created before the
+        # membership lapsed therefore redirects to login like any anonymous
+        # request -- same expectation as the membership access-matrix tests.
+        member = Member.objects.create_user(
+            username="qpa-inactive",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        member.membership_status = "Not an active status"
+        member.save(update_fields=["membership_status"])
+        member.user_permissions.add(_question_perm("can_manage_question_bank"))
+        self.client.force_login(member)
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 302
+        expected = f"{resolve_url(settings.LOGIN_URL)}?next={self._preview_url()}"
+        assert response.url == expected
+
+    def test_desynced_member_gets_403(self):
+        # If a user's is_active flag drifts out of sync with their membership
+        # status (e.g. a direct queryset update), session auth resolves them
+        # but active_member_required must still reject the inactive
+        # membership with 403 before the capability gate runs.
+        member = Member.objects.create_user(
+            username="qpa-desynced",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        member.membership_status = "Not an active status"
+        member.save(update_fields=["membership_status"])
+        Member.objects.filter(pk=member.pk).update(is_active=True)
+        member.refresh_from_db()
+        member.user_permissions.add(_question_perm("can_manage_question_bank"))
+        self.client.force_login(
+            member, backend="django.contrib.auth.backends.ModelBackend"
+        )
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 403
+        # Answers are never exposed to unauthorized users.
+        assert "✓ correct" not in response.content.decode()
 
 
 @pytest.mark.django_db
@@ -1545,6 +1609,15 @@ class QuestionBankPaginationElisionTests(TestCase):
         # Two noninteractive ellipsis items, hidden from assistive tech.
         assert content.count('page-item disabled" aria-hidden="true"') == 2
         assert content.count('aria-current="page"') == 1
+
+    def test_boundary_pages_elide_toward_the_middle(self):
+        # Boundary pages collapse to one side: first + current neighbours +
+        # last (Django's get_elided_page_range with on_each_side=2/on_ends=1).
+        self.client.force_login(self.manager)
+        first = self.client.get(BANK_URL, {"page": 1})
+        assert list(first.context["page_range"]) == [1, 2, 3, "…", 12]
+        last = self.client.get(BANK_URL, {"page": 12})
+        assert list(last.context["page_range"]) == [1, "…", 10, 11, 12]
 
 
 @pytest.mark.django_db
