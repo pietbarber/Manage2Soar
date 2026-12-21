@@ -9,13 +9,16 @@ so test behavior stays aligned with the deployed script.
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import uuid
 from email.message import EmailMessage
 from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, cast
-from unittest.mock import mock_open, patch
+from unittest.mock import Mock, mock_open, patch
 
 import pytest
 import yaml
@@ -24,6 +27,54 @@ from jinja2 import Environment, StrictUndefined
 _TEMPLATE_PATH = Path(__file__).parent / "templates" / "maillist-rewriter.py.j2"
 _MAIN_CF_TEMPLATE_PATH = Path(__file__).parent / "templates" / "main.cf.j2"
 _MASTER_CF_TEMPLATE_PATH = Path(__file__).parent / "templates" / "master.cf.j2"
+
+
+def test_main_cf_uses_configured_tls_certificate_paths():
+    main_cf = _MAIN_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
+    defaults = yaml.safe_load(
+        (_TEMPLATE_PATH.parent.parent / "defaults" / "main.yml").read_text()
+    )
+    assert defaults["postfix_tls_cert_file"] == "/etc/ssl/certs/ssl-cert-snakeoil.pem"
+    assert defaults["postfix_tls_key_file"] == "/etc/ssl/private/ssl-cert-snakeoil.key"
+    assert "postfix_use_self_signed_cert" not in defaults
+    tls_lines = "\n".join(
+        line for line in main_cf.splitlines() if "smtpd_tls_" in line and "file =" in line
+    )
+    rendered = Environment().from_string(tls_lines).render(
+        postfix_tls_cert_file="/custom/fullchain.pem",
+        postfix_tls_key_file="/custom/private.key",
+    )
+    assert "smtpd_tls_cert_file = /custom/fullchain.pem" in rendered
+    assert "smtpd_tls_key_file = /custom/private.key" in rendered
+
+    tasks = yaml.safe_load(
+        (_TEMPLATE_PATH.parent.parent / "tasks" / "main.yml").read_text()
+    )
+    stat_task = next(task for task in tasks if task.get("name") == "Check configured Postfix TLS certificate and key")
+    assert stat_task["ansible.builtin.stat"]["follow"] is True
+    assertion = next(task for task in tasks if task.get("name") == "Require the configured Postfix TLS certificate pair")
+    checks = assertion["ansible.builtin.assert"]["that"]
+    assert all("| default(false)" in check for check in checks[1:])
+    assert "no_log" not in assertion
+
+    assert "ssl-cert-snakeoil.pem" not in main_cf
+
+
+def test_pending_postfix_activation_is_recorded_before_config_changes():
+    tasks = yaml.safe_load((_TEMPLATE_PATH.parent.parent / "tasks/main.yml").read_text())
+    by_name = {task["name"]: task for task in tasks}
+    names = list(by_name)
+    preview = "Detect changes to Postfix configuration without writing to disk"
+    marker = "Persist pending Postfix activation before replacing configuration"
+
+    assert names.index(preview) < names.index(marker) < names.index("Create Postfix main.cf")
+    assert names.index(marker) < names.index("Create Postfix master.cf")
+    assert by_name[preview]["check_mode"] is True
+    assert by_name[preview]["loop"] == ["main.cf", "master.cf"]
+    assert by_name[marker]["when"] == [
+        "postfix_manage_activation | bool",
+        "postfix_config_preview.changed",
+    ]
 
 
 def render_master_cf(*, postfix_rspamd_enabled: bool) -> str:
@@ -42,6 +93,8 @@ def test_rewriter_transport_limits_delivery_and_keeps_master_command_clean():
     master_cf = _MASTER_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
 
     assert "maillist-rewriter_destination_recipient_limit = 1" in main_cf
+    assert "maillist-rewriter-inbound_destination_recipient_limit = 1" in main_cf
+    assert "maillist-rewriter-submission_destination_recipient_limit = 1" in main_cf
     assert "  -o recipient_limit=1" not in master_cf
     assert "user={{ postfix_filter_user }}" in master_cf
     assert "smtpd_milters=unix:/opendkim/opendkim.sock" in master_cf
@@ -436,6 +489,37 @@ def load_template_namespace():
 def get_callable(namespace, name):
     """Return a named callable from dynamic template namespace."""
     return cast(Callable[..., Any], namespace[name])
+
+
+def test_trusted_closeout_reinjects_only_postfix_expanded_subscriber_addresses():
+    ns = load_template_namespace()
+    list_address = "members@skylinesoaring.org"
+    sender = "noreply@skylinesoaring.org"
+    subscribers = ["first@example.invalid", "second@example.invalid"]
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = list_address
+    msg.set_content("Closeout notice")
+    smtp = Mock()
+    smtp_factory = Mock(return_value=smtp)
+    # Postfix supplies the original list plus each already-expanded recipient
+    # to the trusted filter. Capture the SMTP envelope the filter reinjects.
+    ns["smtplib"] = SimpleNamespace(SMTP=smtp_factory, SMTPException=OSError)
+    ns["_load_routing_snapshot"] = lambda: ({list_address}, set(), {})
+    for subscriber in subscribers:
+        ns["sys"] = SimpleNamespace(
+            argv=["rewriter", "dummy", sender, list_address, subscriber, "trusted"],
+            stdin=SimpleNamespace(buffer=BytesIO(msg.as_bytes())),
+            stderr=Mock(),
+            exit=sys.exit,
+        )
+        with pytest.raises(SystemExit) as exited:
+            get_callable(ns, "main")()
+        assert exited.value.code == 0
+    assert [call.args[:2] for call in smtp.sendmail.call_args_list] == [
+        (sender, [subscriber]) for subscriber in subscribers
+    ]
+    assert all(call.args == ("127.0.0.1", 10025) for call in smtp_factory.call_args_list)
 
 
 def test_administrative_forward_not_detected_as_list(tmp_path):

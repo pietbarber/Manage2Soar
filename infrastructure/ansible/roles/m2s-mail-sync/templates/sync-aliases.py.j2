@@ -1244,11 +1244,11 @@ def _migration_pause_active():
         os.close(state_lock_fd)
 
 
-def main():
+def main(*, require_sync=False):
     """Serialize sync publishers and pause cleanly during account migration."""
     if _migration_pause_active():
         print(f"[{datetime.now()}] Sync paused for mail-filter migration")
-        return
+        return os.EX_TEMPFAIL if require_sync else 0
 
     lock_fd = os.open(SYNC_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o660)
     try:
@@ -1256,14 +1256,14 @@ def main():
     except BlockingIOError:
         os.close(lock_fd)
         print(f"[{datetime.now()}] Another alias sync is already running")
-        return
+        return os.EX_TEMPFAIL if require_sync else 0
 
     try:
         # A migration may have started while this invocation waited for the
         # lock. Recheck after acquiring it so no publisher enters the cutover.
         if _migration_pause_active():
             print(f"[{datetime.now()}] Sync paused for mail-filter migration")
-            return
+            return os.EX_TEMPFAIL if require_sync else 0
         _run_sync()
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -1271,4 +1271,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main(require_sync='--require-sync' in sys.argv[1:]))

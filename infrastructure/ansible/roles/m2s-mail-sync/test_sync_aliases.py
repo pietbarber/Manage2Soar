@@ -114,7 +114,8 @@ def test_main_skips_duplicate_publisher(tmp_path, monkeypatch):
         monkeypatch.setattr(
             sync, "_run_sync", lambda: pytest.fail("duplicate sync ran")
         )
-        sync.main()
+        assert sync.main() == 0
+        assert sync.main(require_sync=True) == os.EX_TEMPFAIL
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

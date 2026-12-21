@@ -449,13 +449,22 @@
       }
     mode: "0644"
 
+- name: Hand initial sync to the coordinating playbook
+  ansible.builtin.set_fact:
+    m2s_mail_sync_initial_deferred: true
+  when:
+    - m2s_mail_sync_enabled | bool
+    - m2s_mail_sync_defer_initial | bool
+
 - name: Run initial sync
   ansible.builtin.command:
     cmd: "{{ m2s_sync_dir }}/sync-aliases.py"
   register: m2s_initial_sync
   changed_when: false
   failed_when: false
-  when: m2s_mail_sync_enabled | bool
+  when:
+    - m2s_mail_sync_enabled | bool
+    - not (m2s_mail_sync_defer_initial | bool)
 
 - name: Defer initial sync after a transient failure
   ansible.builtin.debug:

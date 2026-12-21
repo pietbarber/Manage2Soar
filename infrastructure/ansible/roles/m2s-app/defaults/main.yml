@@ -102,17 +102,47 @@ m2s_db_name: "{{ postgresql_database }}"
 m2s_db_user: "{{ postgresql_user }}"
 
 # Email settings (defaults)
+# Inbound list deployments submit to loopback Postfix. Otherwise Django keeps
+# the configured SMTP host, port, and TLS settings.
 m2s_email_backend: "django.core.mail.backends.smtp.EmailBackend"
 m2s_email_host: "localhost"
 m2s_email_port: 587
 m2s_email_use_tls: "{{ mail_server_enabled | default(false) | bool }}"
 m2s_email_timeout: 20
+m2s_use_local_list_submission: "{{ (mail_server_enabled | default(false) | bool) and (mail_server_receive_enabled | default(false) | bool) }}"
+m2s_smtp_host_is_local: "{{ (m2s_email_host | lower) in ['localhost', '127.0.0.1', '::1', (mail_hostname | default(m2s_domain | default('')) | lower)] }}"
+# Inventories with only the local password historically used the Postfix
+# account even when the SMTP host was a custom DNS alias.
+m2s_django_uses_postfix_auth: >-
+  {{ (mail_server_enabled | default(false) | bool)
+     and ((m2s_smtp_host_is_local | bool)
+          or ((vault_local_submission_password is defined or vault_email_host_password is defined)
+              and vault_email_host_user | default('', true) | trim | length == 0)) }}
+# Preserve the legacy password for local-only inventories. External SMTP
+# credentials remain available for app-only rollback.
+m2s_local_submission_password: >-
+  {{ vault_local_submission_password | default(
+       (vault_email_host_password | default(''))
+       if (vault_email_host_user | default('', true) | trim | length == 0) else '')
+     | default('', true) }}
+m2s_allow_direct_mail_delivery: false
 
 # Match the base/GKE database connection controls while keeping local PostgreSQL
 # compatible by default. Remote PostgreSQL deployments can require TLS.
 m2s_db_conn_max_age: 300
 # Optional PostgreSQL SSL mode override. When unset, libpq uses its default
 # and honors PGSSLMODE from the process environment.
+
+# Only a playbook that verifies and publishes the staged environment opts in.
+m2s_stage_mail_environment: false
+m2s_defer_gunicorn_activation: >-
+  {{ (m2s_stage_mail_environment | bool)
+     or (m2s_app_pending_restart | default({})).get('stat', {}).get('exists', false) }}
+m2s_gunicorn_restart_marker_dir: /var/lib/m2s
+m2s_gunicorn_restart_marker: "{{ m2s_gunicorn_restart_marker_dir }}/gunicorn-restart-pending"
+m2s_app_preparation_markers:
+  migrate: "{{ m2s_gunicorn_restart_marker_dir }}/app-migrate-pending"
+  collectstatic: "{{ m2s_gunicorn_restart_marker_dir }}/app-collectstatic-pending"
 
 # Google OAuth settings (override in vault)
 m2s_google_oauth_enabled: true
