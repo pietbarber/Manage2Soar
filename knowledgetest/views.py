@@ -1386,7 +1386,46 @@ class QuestionBankListView(QuestionBankAccessMixin, ListView):
         context["search_query"] = search
         context["highlight_qnum"] = _parse_qnum(search)
         context["create_url"] = reverse("knowledgetest:question-create")
+        # Numbered pagination range (issue #1223).  Computed here because
+        # Django templates cannot call methods with arguments.  The explicit
+        # on_each_side=2 / on_ends=1 are tighter than Django's 3/2 defaults,
+        # so elision engages for banks of roughly eight pages or more; small
+        # result sets still show every number.  Materialised as a list
+        # defensively: get_elided_page_range returns a single-use generator.
+        # The paginator/page_obj guard keeps this safe if paginate_by is
+        # ever removed -- the template hides the nav via is_paginated.
+        paginator = context.get("paginator")
+        page_obj = context.get("page_obj")
+        if paginator is not None and page_obj is not None:
+            context["page_range"] = list(
+                paginator.get_elided_page_range(
+                    page_obj.number, on_each_side=2, on_ends=1
+                )
+            )
+        else:
+            context["page_range"] = []
         return context
+
+
+@method_decorator(active_member_required, name="dispatch")
+class QuestionPreviewFragmentView(QuestionBankAccessMixin, View):
+    """Read-only question preview fragment for the question bank (issue #1223).
+
+    GET-only: there is no ``post`` handler, so authorized mutation attempts
+    get a 405 (unauthorized ones are rejected earlier by the access gates),
+    and nothing here can change a question or its editor metadata.
+    Access runs through the same :class:`QuestionBankAccessMixin` gate as
+    the rest of the bank, so answer choices are never exposed to
+    unauthorized users.
+    """
+
+    template_name = "written_test/includes/question_preview_fragment.html"
+
+    def get(self, request, qnum):
+        question = get_object_or_404(
+            Question.objects.select_related("category"), qnum=qnum
+        )
+        return render(request, self.template_name, {"q": question})
 
 
 @method_decorator(active_member_required, name="dispatch")

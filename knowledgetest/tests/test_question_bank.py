@@ -4,15 +4,22 @@ Covers the permission matrix for ``can_manage_question_bank``, the
 bank list/create/edit/retire endpoints, concurrency-safe qnum allocation
 and stale-edit detection, HTML sanitization, retirement-aware test
 generation, and audit-field stamping.
+
+Issue #1223 adds the read-only question preview (fragment endpoint,
+media rendering, list trigger) and numbered pagination; see the
+``QuestionPreview*`` and ``QuestionBankPagination*`` classes below.
 """
 
+import re
+import tempfile
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.shortcuts import resolve_url
 from django.test import TestCase
 from django.urls import reverse
@@ -58,7 +65,7 @@ def _preset_perm():
     )
 
 
-def _make_question(qnum, category, *, retired=False, text=None):
+def _make_question(qnum, category, *, retired=False, text=None, explanation=""):
     return Question.objects.create(
         qnum=qnum,
         category=category,
@@ -69,6 +76,7 @@ def _make_question(qnum, category, *, retired=False, text=None):
         option_d="D",
         correct_answer="A",
         is_retired=retired,
+        explanation=explanation,
     )
 
 
@@ -1160,3 +1168,532 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301, 9302}
+
+
+def _bank_manager(username):
+    manager = Member.objects.create_user(
+        username=username,
+        password="testpass123",
+        membership_status="Full Member",
+    )
+    manager.user_permissions.add(_question_perm("can_manage_question_bank"))
+    return Member.objects.get(pk=manager.pk)
+
+
+@pytest.mark.django_db
+class QuestionPreviewFragmentTests(TestCase):
+    """Read-only preview fragment endpoint (issue #1223)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPR", description="Preview tests"
+        )
+        cls.question = _make_question(
+            10001, cls.category, text="What wing suits ridge soaring?"
+        )
+        cls.retired_question = _make_question(
+            10002, cls.category, retired=True, text="Old ridge question?"
+        )
+        cls.explained_question = _make_question(
+            10003,
+            cls.category,
+            text="Which lift needs a wind gradient?",
+            explanation="Ridge lift depends on the wind gradient.",
+        )
+        cls.manager = _bank_manager("qpr-manager")
+
+    def _preview_url(self, qnum=10001):
+        return reverse("knowledgetest:question-preview", args=[qnum])
+
+    def test_fragment_renders_full_question_content(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 200
+        content = response.content.decode()
+        # Full question text, question number and category meta.
+        assert "What wing suits ridge soaring?" in content
+        assert "Q10001" in content
+        assert "QPR (Preview tests)" in content
+        # All four choices, with exactly one marked correct (option A).
+        for letter in "ABCD":
+            assert f"<strong>{letter}.</strong>" in content
+        assert content.count("✓ correct") == 1
+        # Always-present status badge (issue #1223).
+        assert ">Active<" in content
+        # This question has no explanation: the block is omitted entirely.
+        assert "Explanation:" not in content
+
+    def test_fragment_renders_explanation_when_present(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(self._preview_url(10003))
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "<strong>Explanation:</strong>" in content
+        assert "Ridge lift depends on the wind gradient." in content
+
+    def test_fragment_is_read_only_no_form_or_save(self):
+        # The read-only-UI acceptance criterion: the rendered fragment
+        # contains no form or editable control. Any save/submit control
+        # would have to be a <form>/<input>/<select>/<textarea>/<button>
+        # element, so bare words are deliberately not checked -- future
+        # question text could legitimately contain "save" or "submit".
+        self.client.force_login(self.manager)
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 200
+        lowered = response.content.decode().lower()
+        for marker in ("<form", "<input", "<select", "<textarea", "<button"):
+            assert marker not in lowered, marker
+
+    def test_retired_question_shows_retired_badge(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(self._preview_url(10002))
+        assert response.status_code == 200
+        assert "Retired — excluded from new tests" in response.content.decode()
+
+    def test_unknown_qnum_returns_404(self):
+        self.client.force_login(self.manager)
+        assert self.client.get(self._preview_url(999999)).status_code == 404
+
+    def test_post_is_not_allowed(self):
+        self.client.force_login(self.manager)
+        assert self.client.post(self._preview_url()).status_code == 405
+
+    def test_get_does_not_change_audit_fields(self):
+        self.question.updated_by = self.manager
+        self.question.last_updated = timezone.now()
+        self.question.save(update_fields=["updated_by", "last_updated"])
+        before = (self.question.updated_by_id, self.question.last_updated)
+
+        self.client.force_login(self.manager)
+        assert self.client.get(self._preview_url()).status_code == 200
+
+        self.question.refresh_from_db()
+        assert (self.question.updated_by_id, self.question.last_updated) == before
+
+    def test_image_media_renders_inline_image_and_link(self):
+        # Case-insensitive image detection: an uppercase .PNG renders the
+        # inline <img> *and* keeps the download link.
+        self.client.force_login(self.manager)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.settings(MEDIA_ROOT=tmp):
+                self.question.media = SimpleUploadedFile(
+                    "chart.PNG", b"\x89PNG\r\n\x1a\n", content_type="image/png"
+                )
+                self.question.save(update_fields=["media"])
+                response = self.client.get(self._preview_url())
+        content = response.content.decode()
+        assert response.status_code == 200
+        assert "<img" in content
+        # The extension survives storage's random suffix and appears in both
+        # the img src and the attachment href.
+        assert content.count(".PNG") >= 2
+        assert "Attachment" in content
+
+    def test_non_image_media_renders_link_only(self):
+        self.client.force_login(self.manager)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.settings(MEDIA_ROOT=tmp):
+                self.question.media = SimpleUploadedFile(
+                    "notes.pdf", b"%PDF-1.4", content_type="application/pdf"
+                )
+                self.question.save(update_fields=["media"])
+                response = self.client.get(self._preview_url())
+        content = response.content.decode()
+        assert response.status_code == 200
+        assert "<img" not in content
+        assert "Attachment" in content
+        assert ".pdf" in content  # link href keeps the (suffix-stamped) name
+
+    def test_is_image_media_property(self):
+        question = self.question
+        assert question.is_image_media is False  # no media at all
+        for name, expected in (
+            ("chart.png", True),
+            ("chart.PNG", True),
+            ("photo.JpEg", True),
+            ("anim.webp", True),
+            ("loop.gif", True),
+            ("notes.pdf", False),
+            ("archive.ZIP", False),
+        ):
+            question.media = SimpleUploadedFile(name, b"x")
+            assert question.is_image_media is expected, name
+
+    def test_edit_fragment_still_renders_status_badge_and_inline_image(self):
+        # Shared-include regression: the Edit modal's student-preview pane
+        # uses the same question_preview.html, so it gains the always-present
+        # status badge and inline image too — and still renders as a form.
+        self.client.force_login(self.manager)
+        edit_url = reverse("knowledgetest:question-edit", args=[10001])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.settings(MEDIA_ROOT=tmp):
+                self.question.media = SimpleUploadedFile(
+                    "map.png", b"\x89PNG\r\n\x1a\n", content_type="image/png"
+                )
+                self.question.save(update_fields=["media"])
+                response = self.client.get(edit_url)
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert 'name="original_last_updated"' in content  # form intact
+        assert ">Active<" in content
+        assert "<img" in content
+
+
+@pytest.mark.django_db
+class QuestionPreviewAccessTests(TestCase):
+    """The preview endpoint enforces the bank capability like every bank URL."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPA", description="Preview access"
+        )
+        cls.question = _make_question(10010, cls.category)
+        cls.manager = _bank_manager("qpa-manager")
+        cls.plain_member = Member.objects.create_user(
+            username="qpa-plain",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        cls.staff_only = Member.objects.create_user(
+            username="qpa-staff",
+            password="testpass123",
+            membership_status="Full Member",
+            is_staff=True,
+        )
+
+    def _preview_url(self):
+        return reverse("knowledgetest:question-preview", args=[10010])
+
+    def test_capability_holder_gets_200(self):
+        self.client.force_login(self.manager)
+        assert self.client.get(self._preview_url()).status_code == 200
+
+    def test_ordinary_member_gets_403(self):
+        self.client.force_login(self.plain_member)
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 403
+        # Answers are never exposed to unauthorized users.
+        assert "✓ correct" not in response.content.decode()
+
+    def test_is_staff_without_capability_gets_403(self):
+        self.client.force_login(self.staff_only)
+        assert self.client.get(self._preview_url()).status_code == 403
+
+    def test_cfi_preview_group_gets_403(self):
+        previewer = Member.objects.create_user(
+            username="qpa-cfi",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        group, _created = Group.objects.get_or_create(name="Chief Flight Instructor")
+        previewer.groups.add(group)
+        self.client.force_login(previewer)
+        assert self.client.get(self._preview_url()).status_code == 403
+
+    def test_anonymous_redirects_to_login(self):
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 302
+        expected = f"{resolve_url(settings.LOGIN_URL)}?next={self._preview_url()}"
+        assert response.url == expected
+
+    def test_inactive_member_with_capability_redirected_to_login(self):
+        # Member.save() syncs Django's is_active to False for an inactive
+        # membership, and every configured session backend (ModelBackend's
+        # user_can_authenticate, social_django's filter_active_users) then
+        # resolves that user to anonymous.  A session created before the
+        # membership lapsed therefore redirects to login like any anonymous
+        # request -- same expectation as the membership access-matrix tests.
+        member = Member.objects.create_user(
+            username="qpa-inactive",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        member.membership_status = "Not an active status"
+        member.save(update_fields=["membership_status"])
+        member.user_permissions.add(_question_perm("can_manage_question_bank"))
+        self.client.force_login(member)
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 302
+        expected = f"{resolve_url(settings.LOGIN_URL)}?next={self._preview_url()}"
+        assert response.url == expected
+
+    def test_desynced_member_gets_403(self):
+        # If a user's is_active flag drifts out of sync with their membership
+        # status (e.g. a direct queryset update), session auth resolves them
+        # but active_member_required must still reject the inactive
+        # membership with 403 before the capability gate runs.
+        member = Member.objects.create_user(
+            username="qpa-desynced",
+            password="testpass123",
+            membership_status="Full Member",
+        )
+        member.membership_status = "Not an active status"
+        member.save(update_fields=["membership_status"])
+        Member.objects.filter(pk=member.pk).update(is_active=True)
+        member.refresh_from_db()
+        member.user_permissions.add(_question_perm("can_manage_question_bank"))
+        self.client.force_login(
+            member, backend="django.contrib.auth.backends.ModelBackend"
+        )
+        response = self.client.get(self._preview_url())
+        assert response.status_code == 403
+        # Answers are never exposed to unauthorized users.
+        assert "✓ correct" not in response.content.decode()
+
+
+@pytest.mark.django_db
+class QuestionPreviewTriggerTests(TestCase):
+    """The list page renders the question text as a preview trigger button."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPT", description="Preview trigger"
+        )
+        cls.active = _make_question(10020, cls.category, text="Active trigger Q?")
+        cls.retired = _make_question(
+            10021, cls.category, retired=True, text="Retired trigger Q?"
+        )
+        cls.manager = _bank_manager("qpt-manager")
+
+    def _trigger_attr(self, qnum):
+        preview_url = reverse("knowledgetest:question-preview", args=[qnum])
+        return f'data-question-preview-url="{preview_url}"'
+
+    def test_question_text_is_a_preview_trigger_button(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL)
+        content = response.content.decode()
+        # Real button element (keyboard-operable), not just any markup.
+        button_re = re.compile(r"<button[^>]*" + re.escape(self._trigger_attr(10020)))
+        assert button_re.search(content)
+
+    def test_deep_link_retired_question_has_trigger(self):
+        # The question-change notification deep link (?q=<qnum>&status=all)
+        # highlights the row; its question text must carry the trigger too.
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "10021", "status": "all"})
+        content = response.content.decode()
+        assert self._trigger_attr(10021) in content
+        assert response.context["highlight_qnum"] == 10021
+
+
+@pytest.mark.django_db
+class QuestionBankPaginationTests(TestCase):
+    """Numbered pagination markup (issue #1223), five-page result set."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPG", description="Pagination"
+        )
+        # 125 questions -> exactly 5 pages (paginate_by=25).
+        for qnum in range(20001, 20126):
+            _make_question(qnum, cls.category)
+        cls.manager = _bank_manager("qpg-manager")
+
+    @staticmethod
+    def _numbered_link_pages(content):
+        """Page numbers rendered as numbered <a> links (excludes the active
+        page's span and the First/Prev/Next/Last links)."""
+        return {
+            int(num)
+            for _href, num in re.findall(
+                r'<a class="page-link" href="\?[^"]*page=(\d+)">(\d+)</a>', content
+            )
+        }
+
+    def test_five_pages_show_all_numbers_no_elision(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"page": 3})
+        content = response.content.decode()
+
+        # The elided range for a five-page set is simply 1..5.
+        assert list(response.context["page_range"]) == [1, 2, 3, 4, 5]
+        assert "page-item disabled" not in content  # no ellipsis items
+        # Page 3 is the active span (not a link); the rest are links.
+        assert self._numbered_link_pages(content) == {1, 2, 4, 5}
+        active = re.search(
+            r'<li class="page-item active" aria-current="page">\s*'
+            r'<span class="page-link">(\d+)</span>',
+            content,
+        )
+        assert active and active.group(1) == "3"
+        # Exactly one current-page marker in the whole page.
+        assert content.count('aria-current="page"') == 1
+        assert content.count("page-item active") == 1
+        # "Page X of Y" indicator sits below the links as plain text.
+        indicator_re = re.compile(r"</ul>\s*<p[^>]*>\s*Page 3 of 5\s*</p>", re.DOTALL)
+        assert indicator_re.search(content)
+
+    def test_first_and_last_page_controls(self):
+        self.client.force_login(self.manager)
+        first = self.client.get(BANK_URL, {"page": 1}).content.decode()
+        assert ">Previous<" not in first
+        assert ">Next<" in first
+
+        last = self.client.get(BANK_URL, {"page": 5}).content.decode()
+        assert ">Next<" not in last
+        assert ">Previous<" in last
+        assert "Page 5 of 5" in last
+
+    def test_single_page_result_hides_pagination(self):
+        # A search narrowing to one question: no pagination nav at all.
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "20001"})
+        assert response.context["is_paginated"] is False
+        content = response.content.decode()
+        assert "Question bank pagination" not in content
+        assert "Page 1 of 1" not in content
+
+
+@pytest.mark.django_db
+class QuestionBankPaginationElisionTests(TestCase):
+    """Ellipses + current±2 range for a large result set (issue #1223)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPE", description="Pagination elision"
+        )
+        # 300 questions -> 12 pages.
+        for qnum in range(30001, 30301):
+            _make_question(qnum, cls.category)
+        cls.manager = _bank_manager("qpe-manager")
+
+    def test_middle_page_elides_distant_pages(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"page": 6})
+        content = response.content.decode()
+
+        # first … current±2 … last
+        assert list(response.context["page_range"]) == [
+            1,
+            "…",
+            4,
+            5,
+            6,
+            7,
+            8,
+            "…",
+            12,
+        ]
+        numbered = {
+            int(num)
+            for _href, num in re.findall(
+                r'<a class="page-link" href="\?[^"]*page=(\d+)">(\d+)</a>', content
+            )
+        }
+        assert numbered == {1, 4, 5, 7, 8, 12}
+        # Distant pages have no links anywhere: numbered links {1,4,5,7,8,12}
+        # plus First/Prev/Next/Last hrefs on the same set (1, 5, 7, 12).
+        href_pages = {int(page) for page in re.findall(r"page=(\d+)", content)}
+        assert href_pages == {1, 4, 5, 7, 8, 12}
+        # Two noninteractive ellipsis items, hidden from assistive tech.
+        assert content.count('page-item disabled" aria-hidden="true"') == 2
+        assert content.count('aria-current="page"') == 1
+
+    def test_boundary_pages_elide_toward_the_middle(self):
+        # Boundary pages collapse to one side: first + current neighbours +
+        # last (Django's get_elided_page_range with on_each_side=2/on_ends=1).
+        self.client.force_login(self.manager)
+        first = self.client.get(BANK_URL, {"page": 1})
+        assert list(first.context["page_range"]) == [1, 2, 3, "…", 12]
+        last = self.client.get(BANK_URL, {"page": 12})
+        assert list(last.context["page_range"]) == [1, "…", 10, 11, 12]
+
+
+@pytest.mark.django_db
+class QuestionBankPaginationEdgeTests(TestCase):
+    """Single-page and empty result sets render no pagination nav."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPX", description="Pagination edges"
+        )
+        for qnum in range(40001, 40004):
+            _make_question(qnum, cls.category)
+        cls.manager = _bank_manager("qpx-manager")
+
+    def test_single_nonempty_page_has_no_nav(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL)
+        assert response.context["is_paginated"] is False
+        assert "Question bank pagination" not in response.content.decode()
+
+    def test_empty_results_have_no_nav(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "99999999"})
+        content = response.content.decode()
+        assert "Question bank pagination" not in content
+        assert "No questions match the current filters." in content
+
+
+@pytest.mark.django_db
+class QuestionBankPaginationFilterPreservationTests(TestCase):
+    """Page links preserve q/category/status, including special characters."""
+
+    @classmethod
+    def setUpTestData(cls):
+        MembershipStatus.objects.get_or_create(
+            name="Full Member", defaults={"is_active": True}
+        )
+        cls.category = QuestionCategory.objects.create(
+            code="QPF", description="Filter preservation"
+        )
+        # 30 questions -> 2 pages under the special-character search below.
+        for i, qnum in enumerate(range(50001, 50031), start=1):
+            _make_question(qnum, cls.category, text=f"R&A + T basics {i}?")
+        cls.manager = _bank_manager("qpf-manager")
+
+    def test_numbered_link_preserves_filters_decoded(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(
+            BANK_URL, {"q": "R&A + T", "category": "QPF", "status": "all"}
+        )
+        content = response.content.decode()
+        # The link to page 2 (the only numbered link on page 1 of 2).
+        match = re.search(r'<a class="page-link" href="([^"]*)page=2">2</a>', content)
+        assert match, "numbered page-2 link missing"
+        params = parse_qs(urlparse(match.group(1)).query)
+        assert params["q"] == ["R&A + T"]
+        assert params["category"] == ["QPF"]
+        assert params["status"] == ["all"]
+
+    def test_status_filter_value_is_urlencoded_in_every_page_link(self):
+        # status comes straight from the query string (the view compares it
+        # against fixed values but does not reject others), so a value
+        # containing "&" or "=" must not be able to inject extra parameters
+        # into the generated pagination URLs.
+        self.client.force_login(self.manager)
+        response = self.client.get(BANK_URL, {"q": "basics", "status": "retired&x=1"})
+        content = response.content.decode()
+        nav = content.split('<nav aria-label="Question bank pagination"')[1]
+        nav = nav.split("</nav>")[0]
+        hrefs = re.findall(r'<a class="page-link" href="([^"]*)"', nav)
+        assert hrefs, "no pagination links rendered"
+        for href in hrefs:
+            params = parse_qs(urlparse(href).query)
+            assert params["status"] == ["retired&x=1"], href
+            assert "x" not in params, href

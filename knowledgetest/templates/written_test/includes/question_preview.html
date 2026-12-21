@@ -13,9 +13,17 @@ repo convention (see includes/result_question.html).
 {# (static/css/cms-responsive.css) so wide TinyMCE content cannot overflow #}
 {# or be clipped inside the editor modal.                                  #}
 <div class="cms-content border rounded p-3 bg-white">
-  {% if q.is_retired %}
-    <div class="mb-2"><span class="badge bg-warning text-dark">Retired — excluded from new tests</span></div>
-  {% endif %}
+  {# Always-present status badge (issue #1223): previews must show         #}
+  {# active/retired status, not just warn about retired questions. This    #}
+  {# include serves both the read-only preview modal and the editor's      #}
+  {# saved-version pane, so both surfaces must show the status.            #}
+  <div class="mb-2">
+    {% if q.is_retired %}
+      <span class="badge bg-warning text-dark">Retired — excluded from new tests</span>
+    {% else %}
+      <span class="badge bg-success">Active</span>
+    {% endif %}
+  </div>
   <div class="mb-2">{{ q.question_text|safe }}</div>
   <ul class="list-group list-group-flush mb-2">
     <li class="list-group-item py-1 ps-2 {% if q.correct_answer == 'A' %}list-group-item-success{% endif %}">
@@ -39,6 +47,11 @@ repo convention (see includes/result_question.html).
     <div class="small text-muted"><strong>Explanation:</strong> {{ q.explanation|safe }}</div>
   {% endif %}
   {% if q.media %}
+    {% if q.is_image_media %}
+      {# Inline preview for image attachments; the download link stays    #}
+      {# below so non-image viewers and printouts still work.             #}
+      <img src="{{ q.media.url }}" class="img-fluid rounded border mb-2" alt="Question attachment">
+    {% endif %}
     <div class="small mt-2">
       📎 <a href="{{ q.media.url }}" target="_blank" rel="noopener">Attachment</a>
     </div>
