@@ -23,6 +23,11 @@ from utils.upload_entropy import (
     upload_towplane_photo_small,
 )
 
+# Hours remaining before an oil change / 100-hour inspection at which a
+# maintenance warning issue is raised automatically (see ``Logsheet.save``
+# and the towplane oil-status summary in the logbook views).
+MAINTENANCE_WARNING_HOURS = 10
+
 ####################################################
 # Flight model
 #
@@ -1154,6 +1159,18 @@ class Towplane(models.Model):
         null=True,
         help_text="Tach time at which next oil change is due.",
     )
+    last_oil_change_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Date of the most recent recorded oil change (club local date).",
+    )
+    last_oil_change_tach = models.DecimalField(
+        max_digits=8,
+        decimal_places=1,
+        null=True,
+        blank=True,
+        help_text="Tach time at the most recent recorded oil change.",
+    )
     requires_100hr_inspection = models.BooleanField(
         default=False, help_text="Check if this towplane requires 100-hour inspections."
     )
@@ -1471,7 +1488,10 @@ class Logsheet(models.Model):
                     interval = towplane.oil_change_interval or Decimal("50.0")
                     if stop_tach is not None:
                         hours_to_due = due - stop_tach
-                        if hours_to_due <= 10 and hours_to_due > 0:
+                        if (
+                            hours_to_due <= MAINTENANCE_WARNING_HOURS
+                            and hours_to_due > 0
+                        ):
                             MaintenanceIssue.objects.get_or_create(
                                 towplane=towplane,
                                 logsheet=self,
@@ -1492,7 +1512,10 @@ class Logsheet(models.Model):
                     due = towplane.next_100hr_due
                     if stop_tach is not None:
                         hours_to_due = due - stop_tach
-                        if hours_to_due <= 10 and hours_to_due > 0:
+                        if (
+                            hours_to_due <= MAINTENANCE_WARNING_HOURS
+                            and hours_to_due > 0
+                        ):
                             MaintenanceIssue.objects.get_or_create(
                                 towplane=towplane,
                                 logsheet=self,
@@ -2473,6 +2496,67 @@ class AircraftMeister(models.Model):
     def __str__(self):
         aircraft = self.glider or self.towplane
         return f"{self.member} – {aircraft}"
+
+
+####################################################
+# OilUnit / OilAddition models
+#
+# Dated oil top-up history for towplanes (issue #1224).
+# Top-ups are logbook events only: recording one NEVER changes
+# ``next_oil_change_due`` or the oil-change status of the towplane.
+#
+
+# Maximum quantity supported by OilAddition.quantity (max_digits=5,
+# decimal_places=1).
+OIL_ADDITION_QUANTUM = Decimal(10) ** (-1)
+OIL_ADDITION_MAX_QUANTITY = Decimal(10) ** (5 - 1) - OIL_ADDITION_QUANTUM
+
+
+class OilUnit(models.TextChoices):
+    US_QUARTS = "usqt", "US quarts"
+    LITERS = "L", "Liters"
+
+
+class OilAddition(models.Model):
+    towplane = models.ForeignKey(
+        Towplane, on_delete=models.CASCADE, related_name="oil_additions"
+    )
+    date = models.DateField(help_text="Date oil was added (club local date).")
+    quantity = models.DecimalField(max_digits=5, decimal_places=1)
+    unit = models.CharField(max_length=4, choices=OilUnit)
+    tach_at_time = models.DecimalField(
+        max_digits=8,
+        decimal_places=1,
+        null=True,
+        blank=True,
+        help_text="Optional tach reading at the time of the top-up.",
+    )
+    note = models.CharField(max_length=500, blank=True)
+    entered_by = models.ForeignKey(
+        Member,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="oil_additions_entered",
+        help_text="Member who recorded this top-up.",
+    )
+    updated_by = models.ForeignKey(
+        Member,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="oil_additions_updated",
+        help_text="Member who last corrected this top-up (if any).",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        tach = f" @ tach {self.tach_at_time}" if self.tach_at_time is not None else ""
+        return f"{self.towplane}: {self.quantity} {self.get_unit_display()}{tach} on {self.date}"
 
 
 ####################################################

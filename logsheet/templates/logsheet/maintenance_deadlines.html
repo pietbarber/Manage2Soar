@@ -100,6 +100,7 @@
               data-towplane-id="{{ towplane.id }}"
               data-towplane-name="{{ towplane }}"
               data-current-oil-due="{% if towplane.next_oil_change_due is not None %}{{ towplane.next_oil_change_due|floatformat:1 }}{% endif %}"
+              data-current-tach="{% if towplane.latest_tach is not None %}{{ towplane.latest_tach|floatformat:1 }}{% endif %}"
               aria-label="Update oil deadline for {{ towplane }}">
               ✏️ Update
             </button>
@@ -161,18 +162,48 @@
       <div class="modal-body">
         <p><strong>Towplane:</strong> <span id="oil-modal-aircraft"></span></p>
         <p><strong>Current Due:</strong> <span id="oil-modal-current-due"></span></p>
+        <div id="update-oil-error-message" class="alert alert-danger d-none"></div>
+
+        <form id="record-oil-change-form" class="mb-4">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="record-change">
+          <h6 class="text-uppercase text-body-secondary">Record oil change</h6>
+          <p class="form-text mb-2">Use this when an oil change actually happened. All three values are saved together.</p>
+          <div class="mb-3">
+            <label for="last-oil-change-date" class="form-label">Oil Change Date</label>
+            <input type="date" class="form-control" id="last-oil-change-date" name="last_oil_change_date" required>
+            <div class="form-text">The date the oil change was performed (must not be in the future).</div>
+          </div>
+          <div class="mb-3">
+            <label for="last-oil-change-tach" class="form-label">Tach at Oil Change</label>
+            <input type="number" class="form-control" id="last-oil-change-tach" name="last_oil_change_tach" step="0.1" min="0" required>
+            <div class="form-text">Prefilled with the latest recorded tach — confirm or correct before saving.</div>
+          </div>
+          <div class="mb-3">
+            <label for="record-change-oil-due" class="form-label">Next Oil Change Due (tach)</label>
+            <input type="number" class="form-control" id="record-change-oil-due" name="next_oil_change_due" step="0.1" min="0" required>
+          </div>
+          <div class="modal-footer px-0">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="record-oil-change-btn">Record Oil Change</button>
+          </div>
+        </form>
+
+        <hr>
 
         <form id="update-oil-deadline-form">
           {% csrf_token %}
+          <input type="hidden" name="action" value="correct-due">
+          <h6 class="text-uppercase text-body-secondary">Correct next-due tach only</h6>
+          <p class="form-text mb-2">Use this to fix a wrong due reading. It does <strong>not</strong> record an oil change and leaves the recorded oil-change history untouched.</p>
           <div class="mb-3">
             <label for="new-oil-due" class="form-label">Next Oil Change Due (tach)</label>
             <input type="number" class="form-control" id="new-oil-due" name="next_oil_change_due" step="0.1" min="0" required>
             <div class="form-text">Enter tach time in hours with one decimal place (example: 1234.5).</div>
           </div>
-          <div id="update-oil-error-message" class="alert alert-danger d-none"></div>
-          <div class="modal-footer">
+          <div class="modal-footer px-0">
             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-            <button type="submit" class="btn btn-primary" id="save-oil-deadline-btn">Save Changes</button>
+            <button type="submit" class="btn btn-primary" id="save-oil-deadline-btn">Save Due Tach</button>
           </div>
         </form>
       </div>
@@ -300,78 +331,106 @@
         const currentDue = this.dataset.currentOilDue || 'Not set';
         document.getElementById('oil-modal-aircraft').textContent = this.dataset.towplaneName;
         document.getElementById('oil-modal-current-due').textContent = currentDue;
+        // Both sections share the due reading; the change-date input is
+        // deliberately never prefilled — an oil change date must be entered.
         document.getElementById('new-oil-due').value = this.dataset.currentOilDue || '';
+        document.getElementById('record-change-oil-due').value = this.dataset.currentOilDue || '';
+        document.getElementById('last-oil-change-tach').value = this.dataset.currentTach || '';
+        document.getElementById('last-oil-change-date').value = '';
         document.getElementById('update-oil-error-message').classList.add('d-none');
         oilModal.show();
       });
     });
 
-    document.getElementById('update-oil-deadline-form').addEventListener('submit', function(e) {
-      e.preventDefault();
-      const formData = new FormData(this);
-      const errorDiv = document.getElementById('update-oil-error-message');
-      const submitBtn = document.getElementById('save-oil-deadline-btn');
+    // Both modal sections POST to the same endpoint; the hidden `action`
+    // field ("record-change" / "correct-due") tells the server what to do.
+    function submitOilDeadlineForm(form, submitBtn, idleLabel, reloadAfter) {
+      form.addEventListener('submit', function(e) {
+        e.preventDefault();
+        const formData = new FormData(this);
+        const errorDiv = document.getElementById('update-oil-error-message');
+        errorDiv.classList.add('d-none');
 
-      submitBtn.disabled = true;
-      submitBtn.textContent = 'Saving...';
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
 
-      const url = updateOilUrl.replace('{id}', currentTowplaneId);
+        const url = updateOilUrl.replace('{id}', currentTowplaneId);
 
-      fetch(url, {
-        method: 'POST',
-        body: formData,
-        headers: {
-          'X-CSRFToken': csrfToken,
-          'X-Requested-With': 'XMLHttpRequest'
-        }
-      })
-      .then(async (response) => {
-        const contentType = response.headers.get('content-type') || '';
-        let data = null;
-
-        if (contentType.includes('application/json')) {
-          try {
-            data = await response.json();
-          } catch (e) {
-            data = null;
+        fetch(url, {
+          method: 'POST',
+          body: formData,
+          headers: {
+            'X-CSRFToken': csrfToken,
+            'X-Requested-With': 'XMLHttpRequest'
           }
-        }
+        })
+        .then(async (response) => {
+          const contentType = response.headers.get('content-type') || '';
+          let data = null;
 
-        if (!response.ok) {
-          const message =
-            (data && (data.error || data.message)) ||
-            `Request failed with status ${response.status}`;
-          throw new Error(message);
-        }
+          if (contentType.includes('application/json')) {
+            try {
+              data = await response.json();
+            } catch (e) {
+              data = null;
+            }
+          }
 
-        if (!data) {
-          throw new Error('Invalid server response. Please try again.');
-        }
+          if (!response.ok) {
+            const message =
+              (data && (data.error || data.message)) ||
+              `Request failed with status ${response.status}`;
+            throw new Error(message);
+          }
 
-        return data;
-      })
-      .then(data => {
-        if (data.success) {
-          document.getElementById(`oil-due-${currentTowplaneId}`).textContent = data.new_due;
-          oilModal.hide();
+          if (!data) {
+            throw new Error('Invalid server response. Please try again.');
+          }
 
-          document.getElementById('toast-message').textContent = data.message;
-          const toast = new bootstrap.Toast(document.getElementById('successToast'));
-          toast.show();
-        } else {
-          errorDiv.textContent = data.error || data.message || 'An error occurred. Please try again.';
+          return data;
+        })
+        .then(data => {
+          if (data.success) {
+            document.getElementById(`oil-due-${currentTowplaneId}`).textContent = data.new_due;
+            oilModal.hide();
+
+            document.getElementById('toast-message').textContent = data.message;
+            const toast = new bootstrap.Toast(document.getElementById('successToast'));
+            toast.show();
+
+            if (reloadAfter) {
+              // Oil-change history changed — reload so any prefilled
+              // readings elsewhere pick up the new data.
+              setTimeout(() => location.reload(), 1500);
+            }
+          } else {
+            errorDiv.textContent = data.error || data.message || 'An error occurred. Please try again.';
+            errorDiv.classList.remove('d-none');
+          }
+        })
+        .catch(error => {
+          errorDiv.textContent = error.message || 'An error occurred. Please try again.';
           errorDiv.classList.remove('d-none');
-        }
-      })
-      .catch(error => {
-        errorDiv.textContent = error.message || 'An error occurred. Please try again.';
-        errorDiv.classList.remove('d-none');
-      })
-      .finally(() => {
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Save Changes';
+        })
+        .finally(() => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = idleLabel;
+        });
       });
-    });
+    }
+
+    submitOilDeadlineForm(
+      document.getElementById('record-oil-change-form'),
+      document.getElementById('record-oil-change-btn'),
+      'Record Oil Change',
+      true
+    );
+    submitOilDeadlineForm(
+      document.getElementById('update-oil-deadline-form'),
+      document.getElementById('save-oil-deadline-btn'),
+      'Save Due Tach',
+      false
+    );
     {% endif %}
   });
 </script>
