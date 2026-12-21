@@ -1,4 +1,5 @@
 from decimal import Decimal
+from typing import TypedDict
 
 from django import forms
 
@@ -10,13 +11,24 @@ from members.models import Member
 from members.utils.membership import get_active_membership_statuses
 from siteconfig.timezone_utils import get_club_today
 
-OPTIONAL_AMOUNT = dict(
-    required=False,
-    min_value=Decimal("0"),
-    max_digits=12,
-    decimal_places=2,
-    error_messages={**AMOUNT_ERRORS, "min_value": "Enter an amount of $0 or more."},
-)
+
+class OptionalAmount(TypedDict):
+    """Typed kwargs for an optional money field (shared via ``**`` unpacking)."""
+
+    required: bool
+    min_value: Decimal
+    max_digits: int
+    decimal_places: int
+    error_messages: dict[str, str]
+
+
+OPTIONAL_AMOUNT: OptionalAmount = {
+    "required": False,
+    "min_value": Decimal("0"),
+    "max_digits": 12,
+    "decimal_places": 2,
+    "error_messages": {**AMOUNT_ERRORS, "min_value": "Enter an amount of $0 or more."},
+}
 
 
 class MemberChoiceField(forms.ModelChoiceField):
