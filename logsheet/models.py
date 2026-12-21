@@ -1005,10 +1005,15 @@ class FinalizationEmailOutbox(models.Model):
     STATUS_PENDING = "pending"
     STATUS_SENT = "sent"
     STATUS_FAILED = "failed"
+    # Terminal status for a job that resolved zero recipients (for example an
+    # empty configured members list), so it stays distinguishable from a
+    # successful send instead of being silently marked sent.
+    STATUS_SKIPPED = "skipped"
     STATUS_CHOICES = [
         (STATUS_PENDING, "Pending"),
         (STATUS_SENT, "Sent"),
         (STATUS_FAILED, "Failed"),
+        (STATUS_SKIPPED, "Skipped"),
     ]
 
     logsheet = models.OneToOneField(

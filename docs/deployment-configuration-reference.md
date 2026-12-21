@@ -252,7 +252,8 @@ At minimum, define these in the target encrypted Vault file:
 | `vault_django_secret_key_<prefix>` | Tenant Django | Multi-tenant mode when per-tenant signing isolation is enabled; falls back to the shared key if absent |
 | `vault_postgresql_password` | Single-tenant Django/PostgreSQL | Single-tenant mode |
 | `vault_postgresql_password_<prefix>` | Tenant Django/PostgreSQL | Multi-tenant mode, once per tenant |
-| `vault_email_host_user`, `vault_email_host_password` | Django local SMTP submission | Authenticated loopback submission is enabled; distinct from external relay credentials |
+| `vault_local_submission_password` | Django authenticated submission to loopback Postfix (127.0.0.1:10026) | Postfix-authenticated local submission is enabled; the single-host playbook fails fast if it is empty or a `change_me` placeholder |
+| `vault_email_host_user`, `vault_email_host_password` | Django external SMTP provider | Django sends mail through an external SMTP provider. Legacy local-only inventories without `vault_local_submission_password` fall back to `vault_email_host_password` for loopback submission |
 | `vault_google_oauth_client_id`, `vault_google_oauth_client_secret` | Single-tenant OAuth | Google OAuth is enabled |
 | `vault_google_oauth_client_id_<prefix>`, `vault_google_oauth_client_secret_<prefix>` | Tenant OAuth | Per-tenant Google OAuth is enabled |
 | `vault_smtp_relay_username`, `vault_smtp_relay_password` | Postfix/mail role | External SMTP relay auth is enabled |

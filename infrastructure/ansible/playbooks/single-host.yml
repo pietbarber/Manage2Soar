@@ -240,6 +240,15 @@
       ansible.builtin.meta: flush_handlers
       tags: [app, application]
 
+    - name: Flush pending mail handlers before mail activation
+      # On --tags mail runs the app-tagged flush above does not execute, so a
+      # notified Postfix restart would otherwise fire at end of play -- after
+      # the loopback verification and after the activation marker is cleared.
+      # Flushing here makes a failed restart abort the play while the marker
+      # still exists. On full runs this is a harmless no-op.
+      ansible.builtin.meta: flush_handlers
+      tags: [mail, postfix]
+
     - name: Check for pending Gunicorn restart
       ansible.builtin.stat:
         path: "{{ m2s_gunicorn_restart_marker | default('/var/lib/m2s/gunicorn-restart-pending') }}"
@@ -313,6 +322,11 @@
             from siteconfig.models import SiteConfiguration
 
             recipients, mode = _get_finalization_recipients(SiteConfiguration.objects.first())
+            # Line 1 is the delivery mode so the playbook can distinguish
+            # individual delivery (no alias needed) from an empty members
+            # list (alias missing, delivery skipped). Line 2, when present,
+            # is the closeout alias to verify in Postfix.
+            print(mode)
             if mode == "mailing-list" and recipients:
                 print(recipients[0])
         chdir: "{{ m2s_app_home }}/app"
@@ -426,15 +440,35 @@
       tags: [app, application]
 
     - name: Verify the exact closeout alias before switching SMTP routes
+      # Runs only when the resolve step found a closeout alias (line 2 of
+      # its output). An empty members list resolves to the mode line only;
+      # the next task warns about that case instead of verifying nothing.
       ansible.builtin.shell:
         cmd: >-
-          /usr/sbin/postmap -q {{ m2s_closeout_alias.stdout | trim | quote }}
+          /usr/sbin/postmap -q {{ m2s_closeout_alias.stdout_lines[1] | quote }}
           {{ ('hash:' ~ postfix_config_dir ~ '/virtual') | quote }} >/dev/null
       changed_when: false
       when:
         - m2s_stage_mail_environment | bool
         - not ansible_check_mode
-        - m2s_closeout_alias.stdout | trim | length > 0
+        - m2s_closeout_alias.stdout_lines | default([]) | length > 1
+      tags: [app, application]
+
+    - name: Warn when the members list resolved no closeout alias
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the configured members mailing list resolved zero
+          recipients (delivery mode '{{ m2s_closeout_alias.stdout_lines[0] }}').
+          No closeout alias exists in Postfix, so finalization summary emails
+          will be skipped (outbox status "skipped") until the list has
+          subscribers. Populate the members list and re-finalize affected
+          logsheets, or accept that closeout summaries will not be delivered.
+      when:
+        - m2s_stage_mail_environment | bool
+        - not ansible_check_mode
+        - m2s_closeout_alias.stdout_lines | default([]) | length > 0
+        - m2s_closeout_alias.stdout_lines[0] == 'mailing-list'
+        - m2s_closeout_alias.stdout_lines | default([]) | length < 2
       tags: [app, application]
 
     - name: Publish the verified Django environment
@@ -492,9 +526,9 @@
 
     - name: Remove staged Django environment pending file
       # Do not leave a second copy of the production secrets on disk.  Runs
-      # unconditionally (state: absent is a no-op when the file is missing)
-      # so a stale staged file is also removed if mail staging is later
-      # disabled.
+      # on every app-tagged execution outside check mode (state: absent is a
+      # no-op when the file is missing) so a stale staged file is also
+      # removed if mail staging is later disabled.
       ansible.builtin.file:
         path: "{{ m2s_app_home }}/.env.pending"
         state: absent

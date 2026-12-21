@@ -163,6 +163,7 @@ def test_mail_only_tags_do_not_change_the_application():
     names = [task["name"] for task in post_tasks]
     assert (
         names.index("Flush deployment handlers after all roles succeed")
+        < names.index("Flush pending mail handlers before mail activation")
         < names.index("Restart Postfix after a pending configuration update")
         < names.index("Ensure Postfix is active after updating the mail server")
         < names.index(
@@ -174,12 +175,25 @@ def test_mail_only_tags_do_not_change_the_application():
         )
         < names.index("Sync inbound aliases after Django is ready")
         < names.index("Verify the exact closeout alias before switching SMTP routes")
+        < names.index("Warn when the members list resolved no closeout alias")
         < names.index("Publish the verified Django environment")
         < names.index("Activate Gunicorn only after the configured mail route is ready")
         < names.index("Wait for Django before completing the mail cutover")
         < names.index("Clear pending Gunicorn restart after successful switch")
     )
+    sync_task = next(
+        task
+        for task in post_tasks
+        if task["name"] == "Sync inbound aliases after Django is ready"
+    )
+    # --require-sync keeps alias sync authoritative during the cutover: a
+    # paused or stale sync must fail the deployment instead of publishing.
+    assert sync_task["ansible.builtin.command"]["argv"] == [
+        "{{ m2s_sync_dir }}/sync-aliases.py",
+        "--require-sync",
+    ]
     server_tasks = {
+        "Flush pending mail handlers before mail activation",
         "Check for pending Postfix activation",
         "Restart Postfix after a pending configuration update",
         "Ensure Postfix is active after updating the mail server",

@@ -456,7 +456,7 @@ To disable inbound lists after switching to the loopback listener, set `mail_ser
 
 Keep `vault_email_host_user` and `vault_email_host_password` for the external provider if app-only rollback will use it. Local-only inventories can continue to use `vault_email_host_password` for Postfix until they set the dedicated local submission password.
 
-For a credential rotation that must keep mail available through a failed deployment, set a new `m2s_email_username` along with the new `vault_local_submission_password`. Keep the previous SASL account until the new route is active. Changing the password for the same username replaces it in Postfix before Django picks up the new value, so a deployment failure can interrupt mail until the deployment succeeds.
+For a credential rotation that must keep mail available through a failed deployment, add a new entry to the `smtp_auth_users` group variable with the new `m2s_email_username` and `vault_local_submission_password`, and keep the previous entry until the new route is active. The postfix role rebuilds sasldb from the `smtp_auth_users` list on every run (`saslpasswd2 -c`), so dropping an entry removes that SASL account immediately — "keeping the old account" means keeping its entry in `smtp_auth_users`, not just not editing it elsewhere. Changing the password for an existing username replaces it in the same rebuild, before Django picks up the new value, so a deployment failure can interrupt mail until the deployment succeeds; a second list entry avoids that window.
 
 Postfix then handles:
 - DKIM signing via OpenDKIM milter (configured automatically by the opendkim role tasks)
