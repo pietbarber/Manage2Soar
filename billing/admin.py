@@ -4,11 +4,13 @@ from billing.models import (
     Account,
     BillingPeriod,
     BillingPeriodEvent,
+    ClubObligation,
     FlightChargeSnapshot,
     JournalEntry,
     JournalLine,
     Ledger,
     LedgerEntry,
+    ObligationCompletion,
 )
 
 
@@ -101,3 +103,46 @@ class JournalEntryAdmin(ViewOnlyAdminMixin, admin.ModelAdmin):
     search_fields = ("memo", "payee", "reference", "source_key")
     readonly_fields = tuple(field.name for field in JournalEntry._meta.fields)
     inlines = (JournalLineInline,)
+
+
+class ObligationCompletionInline(admin.TabularInline):
+    model = ObligationCompletion
+    extra = 0
+    can_delete = False
+    fields = (
+        "due_date",
+        "completed_on",
+        "completed_by",
+        "amount_paid",
+        "confirmation",
+        "document_link",
+        "notes",
+        "recorded_by",
+        "recorded_at",
+    )
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ClubObligation)
+class ClubObligationAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "agency",
+        "next_due_date",
+        "interval_months",
+        "responsible",
+        "is_active",
+    )
+    list_filter = ("is_active",)
+    search_fields = ("name", "agency")
+    readonly_fields = (
+        "reminder_stage_sent",
+        "last_reminded_on",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+    inlines = (ObligationCompletionInline,)

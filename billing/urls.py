@@ -1,6 +1,6 @@
 from django.urls import path
 
-from billing import ledger_views, views
+from billing import ledger_views, obligation_views, views
 
 app_name = "billing"
 
@@ -74,5 +74,25 @@ urlpatterns = [
         "books/entries/<int:entry_id>/reverse/",
         ledger_views.journal_reverse,
         name="journal_reverse",
+    ),
+    # Club obligations: recurring paperwork checklist with reminders.
+    path("obligations/", obligation_views.obligation_list, name="obligation_list"),
+    path(
+        "obligations/new/", obligation_views.obligation_edit, name="obligation_create"
+    ),
+    path(
+        "obligations/<int:obligation_id>/",
+        obligation_views.obligation_detail,
+        name="obligation_detail",
+    ),
+    path(
+        "obligations/<int:obligation_id>/edit/",
+        obligation_views.obligation_edit,
+        name="obligation_edit",
+    ),
+    path(
+        "obligations/<int:obligation_id>/complete/",
+        obligation_views.obligation_complete,
+        name="obligation_complete",
     ),
 ]
