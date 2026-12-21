@@ -120,8 +120,8 @@ use local filesystem storage regardless of these GCS variables.
 | `EMAIL_PORT` | `gke_email_port` | `m2s_email_port` | `587` by default, `10026` for single-host deployments with inbound lists enabled | SMTP port. |
 | `EMAIL_USE_TLS` | `gke_email_use_tls` | `m2s_email_use_tls` | true GKE / false single-host role default | Enable SMTP TLS. |
 | `EMAIL_TIMEOUT` | `gke_email_timeout` (template default `20`) | `m2s_email_timeout` (template default `20`) | `30` in GKE settings; `20` in single-host role | SMTP connection timeout in seconds. |
-| `EMAIL_HOST_USER` | Vault | Vault or empty | unset/empty | Authenticated SMTP username. |
-| `EMAIL_HOST_PASSWORD` | Vault | Vault or empty | unset/empty | Authenticated SMTP password. |
+| `EMAIL_HOST_USER` | Vault | loopback auth or Vault | unset/empty | Authenticated SMTP username. Single-host Postfix submission auth renders `m2s-app@<mail_domain>` (override with `m2s_email_username`); external SMTP providers use `vault_email_host_user`. |
+| `EMAIL_HOST_PASSWORD` | Vault | loopback auth or Vault | unset/empty | Authenticated SMTP password. Single-host Postfix submission auth renders `m2s_local_submission_password` (see the vault variables table for the legacy fallback); external SMTP providers use `vault_email_host_password`. |
 | `DEFAULT_FROM_EMAIL` | `gke_default_from_email` or tenant override | `m2s_default_from_email` | `noreply@<mail_domain>` or `noreply@example.com` | Sender used by Django. |
 | `EMAIL_DEV_MODE` | `gke_email_dev_mode` or tenant override | `email_dev_mode` | false in GKE role; template fallback is true for single host | Redirect all Django email when enabled. **Never leave this enabled for production delivery.** |
 | `EMAIL_DEV_MODE_REDIRECT_TO` | `gke_email_dev_mode_redirect_to` or tenant override | `email_dev_mode_redirect_to` | empty | Comma-separated safe recipient(s) used by email dev mode. |
