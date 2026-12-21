@@ -22,12 +22,16 @@
  *     every open AND on hide.bs.modal (when dismissal *starts*), and the
  *     check happens after response.text(), immediately before any DOM
  *     insertion — success or error. A late response for a closed modal is
- *     dropped entirely and never paints into it.
+ *     dropped entirely and never paints into it. The in-flight fetch, if
+ *     any, is also aborted when dismissal starts (the resulting
+ *     AbortError is dropped by the same stale-token check, since the bump
+ *     happens before the abort).
  *   - fetch() follows the login redirect and reports 200 when the session
  *     has expired; response.redirected is therefore treated as a session
  *     error instead of injecting the login page.
- *   - The fetch carries an AbortController timeout: a request that never
- *     settles shows a timeout alert instead of spinning forever.
+ *   - The fetch carries an AbortController timeout covering headers AND
+ *     body streaming: a request that never settles shows a timeout alert
+ *     instead of spinning forever.
  *   - HTTP failures are status-aware: 403 (access changed since the page
  *     loaded) and 404 (question deleted) get specific alerts; anything
  *     else (network error, 5xx) gets the generic load-failed alert.
@@ -52,6 +56,11 @@
     // every open and when dismissal starts; responses (success and error
     // alike) check it after reading the body and before touching the DOM.
     var openToken = 0;
+    // The current opening's fetch AbortController (null when unsupported
+    // or between opens). Aborted when dismissal starts so a fetch still
+    // in flight during the closing animation is cancelled, not just
+    // dropped by the stale-token check.
+    var activeController = null;
 
     function getModal() {
         return document.getElementById(MODAL_ID);
@@ -91,6 +100,7 @@
         // Abort the fetch if it never settles within the timeout.
         var controller =
             typeof AbortController === 'function' ? new AbortController() : null;
+        activeController = controller;
         var timeoutId = window.setTimeout(function () {
             if (controller) {
                 controller.abort();
@@ -102,7 +112,6 @@
             signal: controller ? controller.signal : undefined
         })
             .then(function (response) {
-                window.clearTimeout(timeoutId);
                 // fetch() follows the login redirect and reports 200 when
                 // the session expired: treat that as an error, not content.
                 if (response.redirected) {
@@ -118,6 +127,11 @@
                 });
             })
             .then(function (result) {
+                // Disarm the timeout only now, once the body has been read:
+                // clearing it when the headers arrived would let a response
+                // whose body stalls mid-stream spin forever. Every error
+                // path clears it in the catch below.
+                window.clearTimeout(timeoutId);
                 // Stale-response check happens after the body has been read
                 // and immediately before any insertion.
                 if (token !== openToken) {
@@ -152,9 +166,12 @@
                     );
                 } else if (err && err.status === 403) {
                     // The access gate rejected us: access changed since the
-                    // page was loaded.
+                    // page was loaded. Re-signing in will not restore it
+                    // (this is a capability loss, not an expired session —
+                    // that is the separate redirect branch above), so point
+                    // at the administrator instead.
                     renderAlert(
-                        'Your access to the question bank has changed. Please reload and sign in again.'
+                        'Your access to the question bank has changed. Please contact your administrator if you believe this is an error.'
                     );
                 } else if (err && err.status === 404) {
                     renderAlert(
@@ -208,6 +225,9 @@
         // paints into the modal.
         modal.addEventListener('hide.bs.modal', function () {
             openToken++;
+            if (activeController) {
+                activeController.abort();
+            }
         });
 
         // Dismissal has *completed*: restore the loading shell for the next

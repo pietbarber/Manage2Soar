@@ -8,15 +8,17 @@ Covers the browser-side acceptance criteria:
   question number and status — while keeping the modal header (title +
   Close control) in place;
 * Escape dismisses the modal and focus returns to the triggering button;
-* a LATE SUCCESSFUL fragment response arriving after dismissal is dropped
-  by the JS open-token check: the modal stays closed and its body is never
-  painted (the guard against stale responses, per the issue review);
+* a LATE SUCCESSFUL fragment response arriving after dismissal is never
+  painted: the modal stays closed and its body is dropped (the fetch is
+  aborted when dismissal starts, with the JS open-token check as the
+  backstop for the race where the body was fully read before dismissal);
 * the JS error paths each render the user-visible alert instead of failing
   silently — an HTTP 500 response body is never painted (and content from
-  an earlier successful preview does not survive the failed load), a
-  followed redirect is treated as session expiry without inserting the
-  redirected page's HTML, and a rejected fetch (network failure) shows the
-  same alert as an HTTP error.
+  an earlier successful preview does not survive the failed load), an HTTP
+  403 renders the access-changed alert pointing at the administrator (not
+  a sign-in prompt), a followed redirect is treated as session expiry
+  without inserting the redirected page's HTML, and a rejected fetch
+  (network failure) shows the same alert as an HTTP error.
 """
 
 import time
@@ -184,9 +186,12 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
         self.page.keyboard.press("Escape")
         self.wait_modal_hidden()
 
-        # NOW deliver a real, successful fragment body — the exact case the
-        # JS open-token check guards (a route abort would test a different
-        # path). It must be dropped entirely.
+        # NOW deliver a real, successful fragment body. With abort-on-hide
+        # (hide.bs.modal) the fetch above is already aborted, so this
+        # fulfilment lands on a cancelled request — the test verifies the
+        # end-to-end contract that a late 200 body is never painted. The
+        # JS open-token check remains as the backstop for the narrow race
+        # where the body was fully read before dismissal began.
         held[0].fulfill(
             status=200,
             content_type="text/html",
@@ -259,6 +264,43 @@ class TestQuestionPreviewE2E(DjangoPlaywrightTestCase):
         assert "Preview modal keyboard question?" not in body_text
         assert "Preview A" not in body_text
         assert "✓ correct" not in body_text
+
+    def test_http_403_renders_access_changed_alert(self):
+        # A 403 from the fragment endpoint means the capability gate
+        # rejected the request (access changed since the page loaded).
+        # Re-signing in would not restore access — this is a capability
+        # loss, not an expired session — so the alert must point at the
+        # administrator, and the 403 response body is never painted.
+        self.recreate_context_without_service_worker()
+        self.login(username="previewinstructor")
+        self.open_bank()
+
+        preview_path = reverse("knowledgetest:question-preview", args=[self.QNUM])
+        self.page.route(
+            f"{self.live_server_url}{preview_path}",
+            lambda route: route.fulfill(
+                status=403,
+                content_type="text/html",
+                body="<div>FORBIDDEN BODY MARKER</div>",
+            ),
+        )
+
+        self.preview_trigger().click()
+        self.wait_modal_shown()
+
+        alert = self.page.locator("#questionPreviewModal .alert-danger")
+        alert.wait_for(state="visible", timeout=10000)
+        alert_text = alert.text_content() or ""
+        assert "access to the question bank has changed" in alert_text
+        # The old copy ("Please reload and sign in again") must be gone:
+        # signing in again does not restore a lost capability.
+        assert "sign in again" not in alert_text
+
+        body_text = (
+            self.page.locator("#questionPreviewModal .modal-body").text_content() or ""
+        )
+        assert "FORBIDDEN BODY MARKER" not in body_text
+        assert "Preview modal keyboard question?" not in body_text
 
     def test_redirect_is_treated_as_session_expiry(self):
         # fetch() follows redirects and reports 200, so a redirect to the
