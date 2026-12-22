@@ -137,17 +137,17 @@ and no webmaster alert.)
 | Visitor sees "couldn't complete the spam verification… try again" repeatedly | Ordinary token failures (`invalid-token`) — bot-like browsers, heavy ad/tracker blocking | Nothing to fix if occasional; persistent cluster may indicate a widget/hostname misconfiguration |
 | Visitor sees "verification expired… complete it again" | Token aged out or was reused (`expired-or-duplicate`) | Normal; widget re-renders automatically |
 | Rejected with no obvious visitor fault, logs show `hostname-mismatch` | Token issued on a hostname not in the permitted list | Add the hostname in Cloudflare **and** in `turnstile_allowed_hostnames` (step 2) |
-| Alerts during a Cloudflare outage (`service-error` / `timeout`) | Cloudflare-side or network problem | Transient; see outage guidance below |
+| Submissions blocked with repeated `service-error` / `timeout` WARNING logs during a Cloudflare outage | Cloudflare-side or network problem | Transient, and **no webmaster alert fires** (only `configuration-error` alerts); for a long outage see the guidance below |
 
 ### Log categories → Cloudflare error codes
 
-Logs (`utils.turnstile`, `cms.views`) record **categories and Cloudflare
-error codes only** — never tokens, secrets, response bodies, or message
-contents:
+Logs (`utils.turnstile`, `cms.views`) record **outcome categories, Cloudflare
+error codes, HTTP status codes, and rejected hostnames only** — never tokens,
+secrets, response bodies, or message contents:
 
 | Category | Cloudflare codes / cause | Webmaster alert? |
 |---|---|---|
-| `invalid-token` | `missing-input-response`, `invalid-input-response` | No |
+| `invalid-token` | `missing-input-response`, `invalid-input-response`; also the fail-closed default for any unknown or absent error codes | No |
 | `expired-or-duplicate` | `timeout-or-duplicate` | No |
 | `configuration-error` | `missing-input-secret`, `invalid-input-secret` (Cloudflare returns these with HTTP 400), or enabled-but-unconfigured tenant | **Yes** (the only alerting category) |
 | `service-error` | `bad-request`, `internal-error`, network failure, non-200 without credential codes, malformed JSON | No |

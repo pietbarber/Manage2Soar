@@ -1284,19 +1284,6 @@ class SiteConfiguration(models.Model):
             if line.strip()
         ]
 
-    def get_turnstile_allowed_hostname_list(self):
-        """Return normalized extra Turnstile hostnames (blank lines dropped)."""
-        from utils.turnstile import normalize_hostname
-
-        return [
-            normalized
-            for normalized in (
-                normalize_hostname(line)
-                for line in self.turnstile_allowed_hostnames.splitlines()
-            )
-            if normalized
-        ]
-
     @property
     def turnstile_site_key_configured(self):
         """Whether the public Turnstile site key is present (not validated)."""
@@ -1312,14 +1299,6 @@ class SiteConfiguration(models.Model):
         from django.conf import settings
 
         return bool(getattr(settings, "CLOUDFLARE_TURNSTILE_SECRET_KEY", ""))
-
-    def turnstile_diagnostics(self):
-        """Return (enabled, has_site_key, has_secret) for admin indicators."""
-        return (
-            bool(self.turnstile_contact_enabled),
-            self.turnstile_site_key_configured,
-            self.turnstile_secret_configured,
-        )
 
     def clean(self):
         if SiteConfiguration.objects.exclude(id=self.id).exists():
@@ -1437,8 +1416,9 @@ class SiteConfiguration(models.Model):
 
         # Validate turnstile_allowed_hostnames line by line (issue #1099).
         # This runs through full_clean(), which SiteConfiguration.save() calls
-        # explicitly, so every supported write path (admin form, ORM save,
-        # fixture loads that go through save()) is covered.
+        # explicitly, so every write path that goes through save() is covered
+        # (admin form, ORM save, fixture loaders). Raw queryset.update() /
+        # bulk_create() bypass save() and are not validated here.
         from utils.turnstile import is_valid_hostname
 
         for line_number, line in enumerate(

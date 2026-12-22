@@ -15,6 +15,7 @@ from django.test import override_settings
 
 from utils.turnstile import (
     DEFAULT_VERIFY_TIMEOUT,
+    TURNSTILE_OUTCOMES,
     TURNSTILE_SITEVERIFY_URL,
     get_permitted_hostnames,
     is_valid_hostname,
@@ -410,6 +411,12 @@ def test_is_valid_hostname_rejects(hostname):
         # Bare host:port is NOT parsed as a URL; it stays as-is and fails the
         # hostname regex rather than being silently accepted.
         ("example.org:8080", "example.org:8080"),
+        # Malformed URLs with unclosed IPv6 brackets make urlparse raise
+        # ValueError; normalization must fail closed with "" instead.
+        ("http://[", ""),
+        ("https://[example.org", ""),
+        ("//[", ""),
+        ("http://[example.org", ""),
         ("", ""),
         ("   ", ""),
         (None, ""),
@@ -425,6 +432,61 @@ def test_normalize_hostname(value, expected):
         assert is_valid_hostname(normalized)
     else:
         assert not is_valid_hostname(normalized)
+
+
+# ---------------------------------------------------------------------------
+# Error-code extraction and outcome vocabulary: wrong shapes never crash
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "codes_field,expected_codes",
+    [
+        ("not-a-list", ()),
+        ({"a": 1}, ()),
+        (None, ()),
+        ([], ()),
+        # Non-string entries are filtered out; the isinstance check is
+        # load-bearing because unhashable junk would otherwise raise when
+        # the codes are intersected with the documented code sets.
+        ([123, None, ["nested"]], ()),
+        (["timeout-or-duplicate", 42], ("timeout-or-duplicate",)),
+        (["invalid-input-response", 42], ("invalid-input-response",)),
+    ],
+)
+def test_verify_token_tolerates_wrong_shaped_error_codes(codes_field, expected_codes):
+    body = {"success": False, "error-codes": codes_field}
+    with patch(
+        "utils.turnstile.requests.post",
+        return_value=_siteverify_response(body),
+    ):
+        result = verify_token("tok", secret="secret")
+    # Wrong-shaped junk must never be accepted as success and must never
+    # crash the verification path.
+    assert result.error_codes == expected_codes
+    assert not result.ok
+    assert result.outcome in TURNSTILE_OUTCOMES
+
+
+def test_turnstile_outcomes_vocabulary_is_pinned():
+    """Consumers key visitor messages off these outcome strings.
+
+    Adding or renaming an outcome must update this set, the module
+    docstring, and the visitor-message mapping in cms/views.py together.
+    """
+    assert TURNSTILE_OUTCOMES == frozenset(
+        {
+            "success",
+            "invalid-token",
+            "expired-or-duplicate",
+            "configuration-error",
+            "service-error",
+            "timeout",
+            "invalid-response",
+            "disabled",
+            "hostname-mismatch",
+        }
+    )
 
 
 # ---------------------------------------------------------------------------

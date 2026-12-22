@@ -33,6 +33,7 @@ ROLE_TASKS = ROLE_DIR / "tasks" / "main.yml"
 
 SHARED_SECURITY_CONTRACT = {
     "AUTHENTICATION_BACKENDS",
+    "CLOUDFLARE_TURNSTILE_SECRET_KEY",
     "CSRF_COOKIE_SAMESITE",
     "CSRF_TRUSTED_ORIGINS",
     "EMAIL_DEV_MODE",
@@ -43,6 +44,7 @@ SHARED_SECURITY_CONTRACT = {
     "SESSION_COOKIE_SAMESITE",
     "SOCIAL_AUTH_PROTECTED_USER_FIELDS",
     "TINYMCE_JS_URL",
+    "TURNSTILE_VERIFY_TIMEOUT",
 }
 
 REQUIRED_DEPLOYMENT_ENV = {
@@ -136,6 +138,35 @@ def test_base_and_single_host_share_the_security_contract():
     assert _module_literal(base_tree, "SOCIAL_AUTH_PROTECTED_USER_FIELDS") == (
         _module_literal(single_tree, "SOCIAL_AUTH_PROTECTED_USER_FIELDS")
     )
+
+
+def test_turnstile_timeout_parser_matches_single_host_settings(monkeypatch):
+    """The duplicated timeout parser must behave identically in both modules.
+
+    ``_parse_turnstile_verify_timeout`` is copy-pasted between
+    settings.py and settings_single_host.py (settings modules cannot import
+    each other), so behavior equivalence needs an executable guard, not just
+    the assignment-presence check above.
+    """
+    from manage2soar.settings import _parse_turnstile_verify_timeout as base_parser
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *_args, **_kwargs: None)
+    single_host = runpy.run_module("manage2soar.settings_single_host")
+    single_host_parser = single_host["_parse_turnstile_verify_timeout"]
+
+    cases = [
+        ("7.5", 7.5),
+        ("0.1", 0.5),  # clamped up to the minimum
+        ("100", 30.0),  # clamped down to the maximum
+        ("garbage", 5.0),
+        ("nan", 5.0),
+        ("-3", 5.0),
+        ("", 5.0),
+    ]
+    for raw, expected in cases:
+        monkeypatch.setenv("TURNSTILE_VERIFY_TIMEOUT", raw)
+        assert base_parser() == expected, raw
+        assert single_host_parser() == expected, raw
 
 
 def test_single_host_debug_is_not_derived_from_test_detection():

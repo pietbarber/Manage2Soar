@@ -38,7 +38,11 @@ from members.decorators import active_member_required
 from members.utils import is_active_member
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.ip_utils import get_client_ip as _get_client_ip  # Issue #1110: shared helper
-from utils.turnstile import verify_for_site_config
+from utils.turnstile import (
+    DETAIL_MISSING_SECRET,
+    DETAIL_MISSING_SITE_KEY,
+    verify_for_site_config,
+)
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
 from .models import Document, Page, PageMemberPermission, PageRolePermission
@@ -577,6 +581,11 @@ def _turnstile_mode(site_config):
       the widget and verify submissions server-side.
     - ``"misconfigured"`` -- enabled but a key is missing: the widget/script
       is never rendered and submissions are blocked (fail closed).
+
+    The returned strings are a two-sided contract with
+    cms/templates/cms/contact.html, which compares ``turnstile_mode`` against
+    these literals directly; cms/tests/test_contact_turnstile.py pins all
+    three states.
     """
     if not site_config or not site_config.turnstile_contact_enabled:
         return "off"
@@ -631,12 +640,13 @@ def _turnstile_misconfiguration_reason(site_config):
 
 def _turnstile_configuration_failure_reason(result, site_config):
     """Administrator-facing description of a runtime configuration failure."""
-    if result.detail == "missing-secret":
+    # Branch on the module's exported detail markers (cross-module protocol).
+    if result.detail == DETAIL_MISSING_SECRET:
         problem = (
             "the secret key is missing "
             "(CLOUDFLARE_TURNSTILE_SECRET_KEY is not set in the deployment)"
         )
-    elif result.detail == "missing-site-key":
+    elif result.detail == DETAIL_MISSING_SITE_KEY:
         problem = "the site key is missing in SiteConfiguration"
     else:
         codes = ", ".join(result.error_codes) or "unknown error"
@@ -662,6 +672,11 @@ def _alert_webmasters_of_turnstile_problem(reason, *, site_config):
     transaction. No per-recipient try/except: a single failure rolls the
     whole transaction back (no partial alerts).
 
+    When the tenant has no active webmaster users there is nothing to dedup
+    against and nothing to create, so the helper returns before opening the
+    transaction: repeated failures must not serialize on the config-row lock
+    just to discover the recipient list is empty.
+
     Never raises: a notification failure is logged and must not turn the
     visitor's retry page into a 500.
     """
@@ -671,6 +686,9 @@ def _alert_webmasters_of_turnstile_problem(reason, *, site_config):
         from siteconfig.models import SiteConfiguration
 
         cooldown_start = timezone.now() - TURNSTILE_ALERT_COOLDOWN
+        webmasters = list(Member.objects.filter(webmaster=True, is_active=True))
+        if not webmasters:
+            return
         with transaction.atomic():
             # Serialize concurrent alerts for this tenant. (SQLite treats
             # select_for_update as a no-op, which is harmless there.)
@@ -685,7 +703,7 @@ def _alert_webmasters_of_turnstile_problem(reason, *, site_config):
 
             message = f"{TURNSTILE_ALERT_MARKER} {reason}"
             admin_url = f"/admin/siteconfig/siteconfiguration/{site_config.pk}/change/"
-            for webmaster in Member.objects.filter(webmaster=True, is_active=True):
+            for webmaster in webmasters:
                 Notification.objects.create(
                     user=webmaster, message=message, url=admin_url
                 )

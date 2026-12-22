@@ -11,17 +11,20 @@ Security rules baked in here:
   by the caller and passed in as a keyword argument -- it is never stored on,
   or read from, ``SiteConfiguration``.
 * Verification never logs the token, the secret, response bodies, or Cloudflare
-  message contents -- only outcome categories and documented error codes.
+  message contents -- only outcome categories, error codes, HTTP status codes,
+  and rejected hostnames (none of which are secrets).
 * The response contract is strict: ``success`` must be the boolean ``True``
   and a success response must carry a usable hostname. Malformed or junk
   responses are rejections, never accepted.
 * Requests use a bounded timeout; verification never blocks a request
   indefinitely.
 
-Outcome categories returned in :attr:`TurnstileResult.outcome`:
+Outcome categories returned in :attr:`TurnstileResult.outcome` (canonical
+vocabulary: :data:`TURNSTILE_OUTCOMES`):
 
 * ``success`` -- token verified against a permitted hostname.
-* ``invalid-token`` -- ``missing-input-response`` / ``invalid-input-response``.
+* ``invalid-token`` -- ``missing-input-response`` / ``invalid-input-response``,
+  and the fail-closed default for any unknown or absent error codes.
 * ``expired-or-duplicate`` -- ``timeout-or-duplicate``; callers show a
   "verification expired, please re-verify" message rather than a generic
   failure.
@@ -42,7 +45,7 @@ Outcome categories returned in :attr:`TurnstileResult.outcome`:
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import requests
@@ -59,6 +62,29 @@ DEFAULT_VERIFY_TIMEOUT = 5.0
 _INVALID_TOKEN_CODES = frozenset({"missing-input-response", "invalid-input-response"})
 _CONFIGURATION_ERROR_CODES = frozenset({"missing-input-secret", "invalid-input-secret"})
 _SERVICE_ERROR_CODES = frozenset({"bad-request", "internal-error"})
+
+# Canonical vocabulary for ``TurnstileResult.outcome``. Consumers (e.g.
+# cms/views.py) map visitor-facing messages per outcome; keep this set in
+# sync with the module docstring when adding a category.
+TURNSTILE_OUTCOMES = frozenset(
+    {
+        "success",
+        "invalid-token",
+        "expired-or-duplicate",
+        "configuration-error",
+        "service-error",
+        "timeout",
+        "invalid-response",
+        "disabled",
+        "hostname-mismatch",
+    }
+)
+
+# Stable ``detail`` markers for enabled-but-unconfigured tenants. These are a
+# cross-module protocol: cms/views.py branches on them to word the webmaster
+# alert, so consumers should import them rather than match string literals.
+DETAIL_MISSING_SECRET = "missing-secret"
+DETAIL_MISSING_SITE_KEY = "missing-site-key"
 
 # Hostname shape: dot-separated labels of letters/digits, each label 1-63
 # chars with no leading/trailing hyphen, at least two labels total. This is
@@ -84,19 +110,28 @@ class TurnstileResult:
     error_codes: tuple = ()
     hostname: str = ""
     detail: str = ""
-    meta: dict = field(default_factory=dict)
 
     @property
     def ok(self):
+        """True only for a verified ``success`` outcome.
+
+        Note that ``disabled`` is also not ok: callers that must distinguish
+        "Turnstile is off for this tenant" from "verification failed" should
+        branch on ``outcome``. :func:`verify_for_site_config` returns
+        ``disabled`` before any verification, so its callers only see real
+        outcomes when the tenant is enabled.
+        """
         return self.outcome == "success"
 
 
 def is_valid_hostname(hostname):
-    """Return True when ``hostname`` is a plausible lowercase hostname.
+    """Return True when ``hostname`` is a plausible bare hostname.
 
-    Accepts a bare hostname only -- no scheme, path, port, spaces, or
-    trailing dot. Used both for validating ``turnstile_allowed_hostnames``
-    entries and for checking Cloudflare's response hostname.
+    The shape check itself is case-insensitive (it accepts ASCII letters in
+    both cases); callers normally pass an already-lowercased value. Accepts
+    a bare hostname only -- no scheme, path, port, spaces, or trailing dot.
+    Used both for validating ``turnstile_allowed_hostnames`` entries and for
+    checking Cloudflare's response hostname.
     """
     if not isinstance(hostname, str):
         return False
@@ -116,8 +151,15 @@ def normalize_hostname(value):
     if not candidate:
         return ""
     if "://" in candidate or candidate.startswith("//"):
-        parsed = urlparse(candidate)
-        candidate = (parsed.hostname or "").strip().lower()
+        try:
+            parsed = urlparse(candidate)
+            candidate = (parsed.hostname or "").strip().lower()
+        except ValueError:
+            # urlparse raises on malformed URLs with unclosed IPv6 brackets
+            # (e.g. "http://[example.org"). Configured hostname fields are
+            # free-form text, so treat an unparseable value as "no usable
+            # hostname": callers skip empty normalizations, which fails closed.
+            return ""
     # Strip a single trailing root dot ("example.org.").
     if candidate.endswith("."):
         candidate = candidate[:-1]
@@ -204,8 +246,8 @@ def verify_token(token, *, secret, remote_ip=None, timeout=None):
 
     Returns a :class:`TurnstileResult`. Never raises for expected failures
     (network errors, timeouts, malformed responses all map to outcomes).
-    Logs diagnostic categories and Cloudflare error codes only -- never the
-    token, secret, response bodies, or message contents.
+    Logs diagnostic categories, Cloudflare error codes, and HTTP status codes
+    only -- never the token, secret, response bodies, or message contents.
     """
     if timeout is None:
         timeout = DEFAULT_VERIFY_TIMEOUT
@@ -282,10 +324,17 @@ def verify_for_site_config(token, site_config, *, secret, remote_ip=None, timeou
             "Turnstile is enabled but no secret key is configured "
             "(settings.CLOUDFLARE_TURNSTILE_SECRET_KEY)"
         )
-        return TurnstileResult(outcome="configuration-error", detail="missing-secret")
+        return TurnstileResult(
+            outcome="configuration-error", detail=DETAIL_MISSING_SECRET
+        )
+    # Mirrors SiteConfiguration.turnstile_site_key_configured; deliberately
+    # an inline getattr check because this module is framework-light and
+    # callers (including tests) may pass plain stubs without model properties.
     if not (getattr(site_config, "turnstile_site_key", "") or "").strip():
         logger.error("Turnstile is enabled but no site key is configured")
-        return TurnstileResult(outcome="configuration-error", detail="missing-site-key")
+        return TurnstileResult(
+            outcome="configuration-error", detail=DETAIL_MISSING_SITE_KEY
+        )
 
     result = verify_token(token, secret=secret, remote_ip=remote_ip, timeout=timeout)
     if not result.ok:

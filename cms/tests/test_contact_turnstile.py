@@ -35,6 +35,7 @@ from members.models import Member
 from notifications.models import Notification
 from siteconfig.admin import SiteConfigurationAdminForm
 from siteconfig.models import SiteConfiguration
+from utils.turnstile import TURNSTILE_OUTCOMES, get_permitted_hostnames
 
 CONTACT_SETTINGS_OVERRIDES = {
     "DEFAULT_FROM_EMAIL": "noreply@testclub.com",
@@ -77,6 +78,15 @@ def siteverify_failure(*codes, status_code=200):
         "error-codes": list(codes),
     }
     return response
+
+
+def test_retry_messages_only_use_known_outcomes():
+    """The visitor-facing retry map must key off the outcome vocabulary.
+
+    If a new outcome category is added to utils.turnstile, this fails until
+    the view decides what message (if any) it deserves.
+    """
+    assert set(_TURNSTILE_RETRY_MESSAGES) <= TURNSTILE_OUTCOMES
 
 
 class ContactTurnstileTestMixin:
@@ -220,6 +230,11 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         self.assertEqual(kwargs["data"]["response"], "good-token")
         self.assertEqual(kwargs["data"]["secret"], "deployment-secret")
         self.assertEqual(kwargs["timeout"], settings.TURNSTILE_VERIFY_TIMEOUT)
+        # The visitor's client IP is forwarded -- asserted against the saved
+        # row so the check stays robust to _get_client_ip's internals.
+        self.assertEqual(
+            kwargs["data"]["remoteip"], VisitorContact.objects.get().ip_address
+        )
 
     @patch("utils.turnstile.requests.post")
     def test_invalid_token_rejected_with_retry_message(self, post_mock):
@@ -314,7 +329,11 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
         # A missing secret short-circuits: no HTTP call is made at all.
         post_mock.assert_not_called()
-        self.assertEqual(self.marker_alerts().count(), 1)
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        # The alert names the missing deployment setting (the view branches on
+        # the module's DETAIL_MISSING_SECRET marker for this wording).
+        self.assertIn("CLOUDFLARE_TURNSTILE_SECRET_KEY", alerts.first().message)
 
     @override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="")
     def test_get_misconfigured_renders_notice_and_alerts(self):
@@ -448,6 +467,58 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         post_mock.assert_not_called()
         self.assertEqual(VisitorContact.objects.count(), 2)
 
+    @patch("utils.turnstile.requests.post")
+    def test_post_without_token_field_is_rejected(self, post_mock):
+        # A POST that omits the response field entirely still goes through
+        # verification: the view forwards an empty token and Cloudflare
+        # rejects it with missing-input-response.
+        post_mock.return_value = siteverify_failure("missing-input-response")
+        data = dict(VALID_POST)
+
+        response = self.client.post(reverse("contact"), data)
+
+        self.assertBlockedWithMessage(
+            response, _TURNSTILE_RETRY_MESSAGES["invalid-token"]
+        )
+        self.assertEqual(post_mock.call_count, 1)
+        _, kwargs = post_mock.call_args
+        self.assertEqual(kwargs["data"]["response"], "")
+
+    @patch("utils.turnstile.requests.post")
+    def test_malformed_domain_name_fails_closed_without_500(self, post_mock):
+        # Regression: domain_name is free-form text, and a URL with unclosed
+        # IPv6 brackets ("https://[testclub.com") used to make urlparse raise
+        # inside hostname normalization -- a reachable 500 on every blocked
+        # submission. Normalization must fail closed (empty -> permitted list
+        # empty -> hostname-mismatch rejection) instead of crashing.
+        self.config.domain_name = "https://[testclub.com"
+        self.config.save()
+        post_mock.return_value = siteverify_ok("testclub.com")
+
+        response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        # A hostname mismatch is an ordinary rejection: no alert, no crash.
+        self.assertEqual(self.marker_alerts().count(), 0)
+
+    @override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="")
+    def test_misconfigured_get_without_active_webmasters(self):
+        # With zero active webmaster users the helper returns before opening
+        # its transaction: the page still renders the misconfigured notice
+        # and logs the ERROR, but no alert rows are created (and repeated
+        # failures never serialize on the config-row lock).
+        self.config.turnstile_site_key = ""
+        self.config.save()
+        self.webmaster.is_active = False
+        self.webmaster.save()
+
+        with self.assertLogs("cms.views", level="ERROR"):
+            response = self.client.get(reverse("contact"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["turnstile_mode"], "misconfigured")
+        self.assertEqual(self.marker_alerts().count(), 0)
+
 
 @override_settings(**CONTACT_SETTINGS_OVERRIDES)
 class TurnstileHostnameValidationTests(ContactTurnstileTestMixin, TestCase):
@@ -477,9 +548,11 @@ class TurnstileHostnameValidationTests(ContactTurnstileTestMixin, TestCase):
             "www.testclub.com\nTESTCLUB.COM\n\nclub.testclub.com"
         )
         self.config.save()
+        # domain_name comes first, then the alias lines; "TESTCLUB.COM"
+        # dedupes against the lowercased domain_name.
         self.assertEqual(
-            self.config.get_turnstile_allowed_hostname_list(),
-            ["www.testclub.com", "testclub.com", "club.testclub.com"],
+            get_permitted_hostnames(self.config),
+            ["testclub.com", "www.testclub.com", "club.testclub.com"],
         )
 
     def test_admin_form_rejects_bad_hostname_naming_the_line(self):

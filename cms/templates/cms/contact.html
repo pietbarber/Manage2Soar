@@ -93,6 +93,9 @@
 
                         {# Cloudflare Turnstile (issue #1099). The site key is public #}
                         {# by design; the secret never reaches this template. #}
+                        {# turnstile_mode is a two-sided string contract with #}
+                        {# _turnstile_mode() in cms/views.py: exactly "off", #}
+                        {# "ready", or "misconfigured" -- tests pin all three. #}
                         {% if turnstile_mode == "ready" %}
                             <div class="cf-turnstile mb-2" data-sitekey="{{ turnstile_site_key }}"></div>
                             <div id="turnstile-status" class="alert alert-warning d-none mt-2 mb-0" role="alert" aria-live="polite"></div>
