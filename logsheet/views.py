@@ -68,6 +68,7 @@ from .models import (
     OIL_ADDITION_MAX_QUANTITY,
     OIL_ADDITION_QUANTUM,
     AircraftMeister,
+    CloseoutOilReceipt,
     CommercialRide,
     CommercialTicket,
     Flight,
@@ -84,6 +85,7 @@ from .models import (
     OilAddition,
     OilUnit,
     RevisionLog,
+    StaleCloseoutOilEntry,
     StatsDumpOutbox,
     Towplane,
     TowplaneChargeScheme,
@@ -2146,6 +2148,9 @@ def manage_logsheet(request, pk):
             "n_number"
         ),
         "towplanes": Towplane.objects.filter(is_active=True).order_by("n_number"),
+        "oil_additions": OilAddition.objects.filter(date=logsheet.log_date)
+        .select_related("towplane")
+        .order_by("towplane__n_number", "pk"),
     }
     # Find previous logsheet
     previous_logsheet = (
@@ -3624,7 +3629,10 @@ def edit_logsheet_closeout(request, pk):
     formset_class = TowplaneCloseoutFormSet
     closeout_form_kwargs = {
         "queryset": queryset,
-        "form_kwargs": {"towplane_choices": get_towplane_closeout_choices()},
+        "form_kwargs": {
+            "towplane_choices": get_towplane_closeout_choices(),
+            "allow_oil_entry": logsheet.log_date <= timezone.localdate(),
+        },
     }
 
     # Rental charges are enabled only when site config allows them.
@@ -3715,6 +3723,30 @@ def edit_logsheet_closeout(request, pk):
             and roster_formset_valid
         )
 
+        oil_entries = []
+        for closeout_form in formset:
+            oil_form = getattr(closeout_form, "oil_form", None)
+            if oil_form is None:
+                continue
+            if not oil_form.is_valid():
+                forms_valid = False
+            elif oil_form.cleaned_data["quantity"] is not None:
+                towplane = closeout_form.oil_towplane
+                # Only compare when the posted towplane choice passed field
+                # validation. An invalid choice already carries its own field
+                # error (and blocks the save via the formset), so stacking
+                # "Save the towplane change..." on top would just confuse.
+                if (
+                    "towplane" in closeout_form.cleaned_data
+                    and closeout_form.cleaned_data["towplane"] != towplane
+                ):
+                    oil_form.add_error(
+                        None, "Save the towplane change before recording oil."
+                    )
+                    forms_valid = False
+                else:
+                    oil_entries.append((towplane, oil_form))
+
         rental_formsets = _build_rental_formsets(formset, is_post=True)
 
         if _rental_on:
@@ -3745,112 +3777,151 @@ def edit_logsheet_closeout(request, pk):
                     break
 
         if forms_valid:
-            operator_touched_closeout_towplane_ids = set()
-            if roster_submitted:
-                for closeout_form in formset.forms:
-                    if not closeout_form.instance.pk:
-                        continue
-                    towplane_id = closeout_form.instance.towplane_id
-                    posted_closeout_tach = closeout_form.cleaned_data.get("start_tach")
-                    if posted_closeout_tach != prior_closeout_start_tach.get(
-                        towplane_id
-                    ):
-                        operator_touched_closeout_towplane_ids.add(towplane_id)
-            form.save()
-            duty_form.save()
-            formset.save()
-            if roster_submitted and operator_touched_closeout_towplane_ids:
-                touched_closeouts = TowplaneCloseout.objects.filter(
-                    logsheet=logsheet,
-                    towplane_id__in=operator_touched_closeout_towplane_ids,
-                )
-                for touched_closeout in touched_closeouts:
-                    touched_closeout.start_tach_auto_derived_from_roster = False
-                    touched_closeout.start_tach_manually_cleared = (
-                        touched_closeout.start_tach is None
-                    )
-                    touched_closeout.tach_time = None
-                    touched_closeout.save(
-                        update_fields=[
-                            "start_tach_auto_derived_from_roster",
-                            "start_tach_manually_cleared",
-                            "tach_time",
-                        ]
-                    )
-            # Save the per-day towplane roster (towplane → pilot, start tach).
-            # Only when the client actually submitted the formset — otherwise
-            # we leave any existing roster rows untouched.
-            if roster_submitted:
-                final_roster_rows = [
-                    roster_form.instance
-                    for roster_form in roster_formset.forms
-                    if not roster_form.cleaned_data.get("DELETE")
-                    and roster_form.cleaned_data.get("towplane")
-                ]
-                with transaction.atomic():
-                    LogsheetTowplane.objects.filter(logsheet=logsheet).delete()
-                    for row in final_roster_rows:
-                        row.pk = None
-                        row.logsheet = logsheet
-                        row.save()
+            # Scope the transaction to this POST's writes: oil additions and
+            # receipts commit or roll back together with the closeout, duty,
+            # roster and rental saves. Keeping it off the view decorator
+            # stops GET requests and the final template render from holding
+            # a transaction open.
+            with transaction.atomic():
+                if oil_entries:
+                    for towplane, oil_form in oil_entries:
+                        oil = oil_form.cleaned_data
+                        details = {
+                            "towplane_id": towplane.pk,
+                            "date": logsheet.log_date,
+                            "quantity": oil["quantity"],
+                            "unit": oil["unit"],
+                            "tach_at_time": oil["tach_at_time"],
+                            "note": oil["note"],
+                            "entered_by_id": request.user.pk,
+                        }
+                        try:
+                            CloseoutOilReceipt.record(oil["entry_id"], details)
+                        except StaleCloseoutOilEntry:
+                            oil_form.add_error(
+                                None,
+                                "This oil entry was already saved and has changed or been deleted. "
+                                "Open Edit Closeout again to record another addition.",
+                            )
+                            # Discard any oil entries recorded earlier in the
+                            # loop so a retry starts clean.
+                            forms_valid = False
+                            transaction.set_rollback(True)
+                            break
 
-                        towplane_closeout, _ = TowplaneCloseout.objects.get_or_create(
-                            logsheet=logsheet,
-                            towplane=row.towplane,
-                        )
-                        if towplane_closeout:
-                            prior_closeout_tach = prior_closeout_start_tach.get(
-                                row.towplane_id
+                if forms_valid:
+                    operator_touched_closeout_towplane_ids = set()
+                    if roster_submitted:
+                        for closeout_form in formset.forms:
+                            if not closeout_form.instance.pk:
+                                continue
+                            towplane_id = closeout_form.instance.towplane_id
+                            posted_closeout_tach = closeout_form.cleaned_data.get(
+                                "start_tach"
                             )
-                            # The operator explicitly edited the closeout's
-                            # start tach on this POST when the posted value
-                            # differs from the value persisted before the
-                            # save. An explicit set or an explicit clear both
-                            # must be respected, so we never overwrite them
-                            # with the roster value.
-                            operator_touched_closeout = (
-                                row.towplane_id
-                                in operator_touched_closeout_towplane_ids
-                            )
-                            if operator_touched_closeout:
-                                closeout_was_auto_derived = False
-                            elif (
-                                prior_closeout_tach is None
-                                and not towplane_closeout.start_tach_manually_cleared
+                            if posted_closeout_tach != prior_closeout_start_tach.get(
+                                towplane_id
                             ):
-                                # Closeout was empty before this save and the
-                                # operator left it untouched: safe to seed it
-                                # from the roster, or clear it if the roster
-                                # value was itself cleared.
-                                closeout_was_auto_derived = True
-                            else:
-                                closeout_was_auto_derived = (
-                                    towplane_closeout.start_tach_auto_derived_from_roster
-                                )
-                            if closeout_was_auto_derived:
-                                towplane_closeout.start_tach = row.start_tach
-                                towplane_closeout.start_tach_auto_derived_from_roster = (
-                                    row.start_tach is not None
-                                )
-                                # Reset the derived duration unconditionally;
-                                # TowplaneCloseout.save() recomputes it only
-                                # when both readings are present, so a stale
-                                # duration does not survive a cleared reading.
-                                towplane_closeout.tach_time = None
-                                towplane_closeout.save(
-                                    update_fields=[
-                                        "start_tach",
-                                        "start_tach_auto_derived_from_roster",
-                                        "tach_time",
-                                    ]
-                                )
+                                operator_touched_closeout_towplane_ids.add(towplane_id)
+                    form.save()
+                    duty_form.save()
+                    formset.save()
+                    if roster_submitted and operator_touched_closeout_towplane_ids:
+                        touched_closeouts = TowplaneCloseout.objects.filter(
+                            logsheet=logsheet,
+                            towplane_id__in=operator_touched_closeout_towplane_ids,
+                        )
+                        for touched_closeout in touched_closeouts:
+                            touched_closeout.start_tach_auto_derived_from_roster = False
+                            touched_closeout.start_tach_manually_cleared = (
+                                touched_closeout.start_tach is None
+                            )
+                            touched_closeout.tach_time = None
+                            touched_closeout.save(
+                                update_fields=[
+                                    "start_tach_auto_derived_from_roster",
+                                    "start_tach_manually_cleared",
+                                    "tach_time",
+                                ]
+                            )
+                    # Save the per-day towplane roster (towplane → pilot, start tach).
+                    # Only when the client actually submitted the formset — otherwise
+                    # we leave any existing roster rows untouched.
+                    if roster_submitted:
+                        final_roster_rows = [
+                            roster_form.instance
+                            for roster_form in roster_formset.forms
+                            if not roster_form.cleaned_data.get("DELETE")
+                            and roster_form.cleaned_data.get("towplane")
+                        ]
+                        with transaction.atomic():
+                            LogsheetTowplane.objects.filter(logsheet=logsheet).delete()
+                            for row in final_roster_rows:
+                                row.pk = None
+                                row.logsheet = logsheet
+                                row.save()
 
-            if _rental_on:
-                for rc_formset in rental_formsets:
-                    rc_formset.save()
+                                towplane_closeout, _ = (
+                                    TowplaneCloseout.objects.get_or_create(
+                                        logsheet=logsheet,
+                                        towplane=row.towplane,
+                                    )
+                                )
+                                if towplane_closeout:
+                                    prior_closeout_tach = prior_closeout_start_tach.get(
+                                        row.towplane_id
+                                    )
+                                    # The operator explicitly edited the closeout's
+                                    # start tach on this POST when the posted value
+                                    # differs from the value persisted before the
+                                    # save. An explicit set or an explicit clear both
+                                    # must be respected, so we never overwrite them
+                                    # with the roster value.
+                                    operator_touched_closeout = (
+                                        row.towplane_id
+                                        in operator_touched_closeout_towplane_ids
+                                    )
+                                    if operator_touched_closeout:
+                                        closeout_was_auto_derived = False
+                                    elif (
+                                        prior_closeout_tach is None
+                                        and not towplane_closeout.start_tach_manually_cleared
+                                    ):
+                                        # Closeout was empty before this save and the
+                                        # operator left it untouched: safe to seed it
+                                        # from the roster, or clear it if the roster
+                                        # value was itself cleared.
+                                        closeout_was_auto_derived = True
+                                    else:
+                                        closeout_was_auto_derived = (
+                                            towplane_closeout.start_tach_auto_derived_from_roster
+                                        )
+                                    if closeout_was_auto_derived:
+                                        towplane_closeout.start_tach = row.start_tach
+                                        towplane_closeout.start_tach_auto_derived_from_roster = (
+                                            row.start_tach is not None
+                                        )
+                                        # Reset the derived duration unconditionally;
+                                        # TowplaneCloseout.save() recomputes it only
+                                        # when both readings are present, so a stale
+                                        # duration does not survive a cleared reading.
+                                        towplane_closeout.tach_time = None
+                                        towplane_closeout.save(
+                                            update_fields=[
+                                                "start_tach",
+                                                "start_tach_auto_derived_from_roster",
+                                                "tach_time",
+                                            ]
+                                        )
 
-            messages.success(request, "Closeout, duty crew, and towplane info updated.")
-            return redirect("logsheet:manage", pk=logsheet.pk)
+                    if _rental_on:
+                        for rc_formset in rental_formsets:
+                            rc_formset.save()
+
+                    messages.success(
+                        request, "Closeout, duty crew, and towplane info updated."
+                    )
+                    return redirect("logsheet:manage", pk=logsheet.pk)
 
     else:
         form = LogsheetCloseoutForm(instance=closeout)
@@ -3947,6 +4018,12 @@ def edit_logsheet_closeout(request, pk):
         )
         tow_pilots_data[pilot_key]["total_tows"] += row["tow_count"]
         tow_pilots_data[pilot_key]["total_feet"] += row["total_feet"] or 0
+
+    oil_by_towplane = {}
+    for addition in OilAddition.objects.filter(date=logsheet.log_date).order_by("pk"):
+        oil_by_towplane.setdefault(addition.towplane_id, []).append(addition)
+    for towform in formset:
+        towform.oil_additions = oil_by_towplane.get(towform.instance.towplane_id, ())
 
     return render(
         request,
@@ -5104,28 +5181,28 @@ def _can_manage_oil_addition(member, towplane):
 def _parse_oil_addition_fields(request, *, tach_label="Tach reading"):
     """Validate the shared oil-addition form fields.
 
-    Returns ``(fields, None)`` with ``fields`` a dict ready to build/update
-    an OilAddition, or ``(None, error_message)``. Never trust the client.
+    Returns a dict of fields ready to build/update an OilAddition, or an
+    error message string. Never trust the client.
     """
     date_str = (request.POST.get("date") or "").strip()
     if not date_str:
-        return None, "Date is required."
+        return "Date is required."
     try:
         addition_date = datetime.strptime(date_str, "%Y-%m-%d").date()
     except ValueError:
-        return None, "Invalid date format. Use YYYY-MM-DD."
+        return "Invalid date format. Use YYYY-MM-DD."
 
     if addition_date > timezone.localdate():
-        return None, "Oil addition date cannot be in the future."
+        return "Oil addition date cannot be in the future."
 
     quantity, quantity_error = _parse_oil_quantity(request.POST.get("quantity"))
     if quantity_error:
-        return None, quantity_error
+        return quantity_error
 
     unit = (request.POST.get("unit") or "").strip()
     valid_units = {value for value, _ in OilUnit.choices}
     if unit not in valid_units:
-        return None, "Invalid unit. Choose US quarts or Liters."
+        return "Invalid unit. Choose US quarts or Liters."
 
     tach_raw = (request.POST.get("tach_at_time") or "").strip()
     tach_at_time = None
@@ -5138,22 +5215,19 @@ def _parse_oil_addition_fields(request, *, tach_label="Tach reading"):
             label=tach_label,
         )
         if tach_error:
-            return None, tach_error
+            return tach_error
 
     note = (request.POST.get("note") or "").strip()
     if len(note) > 500:
-        return None, "Note cannot exceed 500 characters."
+        return "Note cannot exceed 500 characters."
 
-    return (
-        {
-            "date": addition_date,
-            "quantity": quantity,
-            "unit": unit,
-            "tach_at_time": tach_at_time,
-            "note": note,
-        },
-        None,
-    )
+    return {
+        "date": addition_date,
+        "quantity": quantity,
+        "unit": unit,
+        "tach_at_time": tach_at_time,
+        "note": note,
+    }
 
 
 def _oil_addition_payload(addition):
@@ -5191,9 +5265,9 @@ def add_towplane_oil_addition(request, towplane_id):
     )
     member = request.user
 
-    fields, error = _parse_oil_addition_fields(request)
-    if error:
-        return JsonResponse({"success": False, "error": error}, status=400)
+    fields = _parse_oil_addition_fields(request)
+    if isinstance(fields, str):
+        return JsonResponse({"success": False, "error": fields}, status=400)
 
     addition = OilAddition.objects.create(
         towplane=towplane,
@@ -5223,36 +5297,37 @@ def add_towplane_oil_addition(request, towplane_id):
 def _get_editable_oil_addition(request, addition_id):
     """Fetch an OilAddition and verify webmaster/meister authz.
 
-    Returns ``(addition, None)`` or ``(None, JsonResponse)``.
+    Returns the addition, or a 403 JsonResponse when the member may not
+    edit oil additions for its towplane.
     """
     addition = get_object_or_404(
         OilAddition.objects.select_related("towplane"), pk=addition_id
     )
     if not _can_manage_oil_addition(request.user, addition.towplane):
-        return None, JsonResponse(
+        return JsonResponse(
             {
                 "success": False,
                 "error": (
-                    "You are not authorized to edit oil additions for this " "towplane."
+                    "You are not authorized to edit oil additions for this towplane."
                 ),
             },
             status=403,
         )
-    return addition, None
+    return addition
 
 
 @require_POST
 @active_member_required
 def update_towplane_oil_addition(request, addition_id):
     """Correct an oil top-up. Webmaster/meister only; keeps entered_by."""
-    addition, error_response = _get_editable_oil_addition(request, addition_id)
-    if error_response:
-        return error_response
+    addition = _get_editable_oil_addition(request, addition_id)
+    if isinstance(addition, JsonResponse):
+        return addition
     member = request.user
 
-    fields, error = _parse_oil_addition_fields(request)
-    if error:
-        return JsonResponse({"success": False, "error": error}, status=400)
+    fields = _parse_oil_addition_fields(request)
+    if isinstance(fields, str):
+        return JsonResponse({"success": False, "error": fields}, status=400)
 
     old = (
         addition.date,
@@ -5297,9 +5372,9 @@ def update_towplane_oil_addition(request, addition_id):
 @active_member_required
 def delete_towplane_oil_addition(request, addition_id):
     """Delete an oil top-up. Webmaster/meister only; hard delete + audit log."""
-    addition, error_response = _get_editable_oil_addition(request, addition_id)
-    if error_response:
-        return error_response
+    addition = _get_editable_oil_addition(request, addition_id)
+    if isinstance(addition, JsonResponse):
+        return addition
     member = request.user
 
     payload = _oil_addition_payload(addition)
@@ -5881,7 +5956,11 @@ def towplane_logbook(request, pk: int):
         "status": status,
         # Magnitude of the overdue amount, for the "Overdue by X.X hours"
         # wording (hours_remaining itself stays negative).
-        "hours_overdue": -hours_remaining if status == "overdue" else None,
+        "hours_overdue": (
+            -hours_remaining
+            if status == "overdue" and hours_remaining is not None
+            else None
+        ),
         "warning_threshold_hours": MAINTENANCE_WARNING_HOURS,
     }
 
@@ -5965,8 +6044,6 @@ def towplane_logbook(request, pk: int):
         "can_add_oil": can_add_oil,
         "can_manage_oil": can_manage_oil,
         "club_today_iso": club_today.isoformat(),
-        "oil_units": [
-            {"value": value, "label": label} for value, label in OilUnit.choices
-        ],
+        "oil_units": OilUnit.choices,
     }
     return render(request, "logsheet/equipment_logbook.html", context)

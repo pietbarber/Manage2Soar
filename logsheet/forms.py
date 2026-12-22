@@ -1,5 +1,6 @@
 import logging
 from typing import Optional
+from uuid import uuid4
 
 from django import forms
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
@@ -15,6 +16,7 @@ from siteconfig.models import MembershipStatus, SiteConfiguration
 from siteconfig.utils import get_member_name_ordering
 
 from .models import (
+    OIL_ADDITION_QUANTUM,
     Airfield,
     CommercialTicket,
     Flight,
@@ -22,6 +24,8 @@ from .models import (
     LogsheetCloseout,
     LogsheetTowplane,
     MemberCharge,
+    OilAddition,
+    OilUnit,
     TowplaneCloseout,
     TowplaneRentalCharge,
 )
@@ -1087,6 +1091,48 @@ class LogsheetDutyCrewForm(forms.ModelForm):
 
 
 # TowplaneCloseoutForm with optgroup logic for towplane field
+class CloseoutOilForm(forms.Form):
+    entry_id = forms.UUIDField(required=False, initial=uuid4, widget=forms.HiddenInput)
+    quantity = OilAddition._meta.get_field("quantity").formfield(
+        label="Oil added",
+        required=False,
+        min_value=OIL_ADDITION_QUANTUM,
+        widget=forms.NumberInput(
+            attrs={"class": "form-control", "placeholder": "Quantity"}
+        ),
+    )
+    unit = forms.ChoiceField(
+        choices=OilUnit.choices,
+        label="Oil unit",
+        initial=OilUnit.US_QUARTS,
+        required=False,
+        widget=forms.Select(
+            attrs={"class": "form-select w-auto", "aria-label": "Oil unit"}
+        ),
+    )
+    tach_at_time = OilAddition._meta.get_field("tach_at_time").formfield(
+        label="Tach when oil was added",
+        min_value=0,
+        widget=forms.NumberInput(attrs={"class": "form-control"}),
+    )
+    note = OilAddition._meta.get_field("note").formfield(
+        label="Oil note", widget=forms.TextInput(attrs={"class": "form-control"})
+    )
+
+    def clean(self):
+        cleaned_data = super().clean() or {}
+        if cleaned_data.get("quantity") is not None:
+            if not cleaned_data.get("unit") and "unit" not in self.errors:
+                self.add_error("unit", "Choose a unit.")
+            if not cleaned_data.get("entry_id") and "entry_id" not in self.errors:
+                self.add_error("entry_id", "Reload the closeout before recording oil.")
+        elif "quantity" not in self.errors and (
+            cleaned_data.get("tach_at_time") is not None or cleaned_data.get("note")
+        ):
+            self.add_error("quantity", "Enter how much oil was added.")
+        return cleaned_data
+
+
 class TowplaneCloseoutForm(forms.ModelForm):
     class Meta:
         model = TowplaneCloseout
@@ -1098,16 +1144,28 @@ class TowplaneCloseoutForm(forms.ModelForm):
             "notes",
         ]
         widgets = {
+            "start_tach": forms.NumberInput(attrs={"class": "form-control"}),
+            "end_tach": forms.NumberInput(attrs={"class": "form-control"}),
+            "fuel_added": forms.NumberInput(attrs={"class": "form-control"}),
             "notes": TinyMCE(mce_attrs={"height": 300}),
         }
 
     def __init__(self, *args, **kwargs):
         towplane_choices = kwargs.pop("towplane_choices", None)
+        allow_oil_entry = kwargs.pop("allow_oil_entry", False)
         super().__init__(*args, **kwargs)
 
         if towplane_choices is None:
             towplane_choices = get_towplane_closeout_choices()
         self.fields["towplane"].choices = towplane_choices
+        if allow_oil_entry and self.instance.pk:
+            towplane = self.instance.towplane
+            if towplane.is_active and not towplane.is_virtual:
+                self.oil_towplane = towplane
+                self.oil_form = CloseoutOilForm(
+                    self.data if self.is_bound else None,
+                    prefix=f"{self.prefix}-oil",
+                )
 
 
 def get_towplane_closeout_choices():

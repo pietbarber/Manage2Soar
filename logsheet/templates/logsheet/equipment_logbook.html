@@ -23,7 +23,7 @@
             <h5 class="mb-0">🛢️ Oil Status</h5>
             {% if can_add_oil %}
             <button type="button" class="btn btn-sm btn-outline-primary" id="add-oil-addition-btn">
-                + Add oil addition
+                Record Oil Added
             </button>
             {% endif %}
         </div>
@@ -360,44 +360,44 @@
 
 {% if can_add_oil or can_manage_oil %}
 <!-- Oil addition modal (add: any active member; edit: webmaster/meister) -->
-<div class="modal fade" id="oilAdditionModal" tabindex="-1" aria-labelledby="oilAdditionModalLabel" aria-hidden="true"
+<div class="modal fade" id="oilAdditionModal" tabindex="-1" aria-labelledby="oilAdditionModalLabel"
+    aria-hidden="true"
     data-today="{{ club_today_iso }}"
-    data-current-tach="{% if oil_summary.current_tach is not None %}{{ oil_summary.current_tach|floatformat:1 }}{% endif %}"
     data-add-url="{% url 'logsheet:add_towplane_oil_addition' towplane_id=object.pk %}"
     data-update-url="{% url 'logsheet:update_towplane_oil_addition' addition_id=0 %}"
     data-delete-url="{% url 'logsheet:delete_towplane_oil_addition' addition_id=0 %}">
     <div class="modal-dialog">
         <form class="modal-content" id="oilAdditionForm">
             {% csrf_token %}
-            <div class="modal-header">
-                <h5 class="modal-title" id="oilAdditionModalLabel">Add oil addition</h5>
+            <div class="modal-header align-items-start">
+                <h5 class="modal-title" id="oilAdditionModalLabel">Record oil added</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <div id="oil-addition-error" class="alert alert-danger py-1 px-2 small d-none" role="alert"></div>
                 <input type="hidden" name="addition_id" id="oil-addition-id" value="">
-                <div class="mb-3">
-                    <label for="oil-addition-date" class="form-label">Date <span class="text-danger">*</span></label>
-                    <input type="date" class="form-control" id="oil-addition-date" name="date" required>
-                    <div class="form-text">Date the oil was added (club-local). Future dates are rejected.</div>
-                </div>
                 <div class="row g-2">
                     <div class="col-6 mb-3">
-                        <label for="oil-addition-quantity" class="form-label">Quantity <span class="text-danger">*</span></label>
+                        <label for="oil-addition-quantity" class="form-label">Quantity</label>
                         <input type="number" class="form-control" id="oil-addition-quantity" name="quantity"
                             step="0.1" min="0.1" max="9999.9" required>
                     </div>
                     <div class="col-6 mb-3">
                         <label for="oil-addition-unit" class="form-label">Unit</label>
                         <select class="form-select" id="oil-addition-unit" name="unit">
-                            {% for unit in oil_units %}
-                            <option value="{{ unit.value }}">{{ unit.label }}</option>
+                            {% for value, label in oil_units %}
+                            <option value="{{ value }}">{{ label }}</option>
                             {% endfor %}
                         </select>
                     </div>
                 </div>
                 <div class="mb-3">
-                    <label for="oil-addition-tach" class="form-label">Tach reading (optional)</label>
+                    <label for="oil-addition-date" class="form-label">Date added</label>
+                    <input type="date" class="form-control" id="oil-addition-date" name="date"
+                        max="{{ club_today_iso }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="oil-addition-tach" class="form-label">Tach when oil was added (optional)</label>
                     <input type="number" class="form-control" id="oil-addition-tach" name="tach_at_time"
                         step="0.1" min="0" max="9999999.9">
                 </div>
@@ -405,13 +405,10 @@
                     <label for="oil-addition-note" class="form-label">Note (optional)</label>
                     <input type="text" class="form-control" id="oil-addition-note" name="note" maxlength="500">
                 </div>
-                <small class="text-muted">
-                    Oil top-ups appear as logbook events. They never change the oil-change due reading.
-                </small>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-primary" id="oil-addition-submit-btn">Save oil addition</button>
+                <button type="submit" class="btn btn-primary" id="oil-addition-submit-btn">Save</button>
             </div>
         </form>
     </div>
@@ -419,33 +416,41 @@
 
 <!-- Bootstrap Toast for success messages -->
 <div class="position-fixed bottom-0 end-0 p-3" style="z-index: 11">
-    <div id="successToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
-        <div class="toast-header bg-success text-white">
-            <strong class="me-auto">✓ Success</strong>
-            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="toast" aria-label="Close"></button>
+    <div id="oil-success-toast" class="toast" role="status" aria-atomic="true">
+        <div class="d-flex align-items-center">
+            <div class="toast-body" id="oil-toast-message"></div>
+            <button type="button" class="btn-close me-2" data-bs-dismiss="toast" aria-label="Close"></button>
         </div>
-        <div class="toast-body" id="toast-message"></div>
     </div>
 </div>
 {% endif %}
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {
-        // The oil-addition modal only renders for members with oil
-        // permissions. Guard on the modal element rather than template tags
-        // so this script stays valid JavaScript in editors and the browser.
         var modalEl = document.getElementById('oilAdditionModal');
         if (modalEl) {
-            var csrfToken = (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value || '';
-            var oilModal = new bootstrap.Modal(modalEl);
             var oilForm = document.getElementById('oilAdditionForm');
+            var csrfToken = oilForm.elements.csrfmiddlewaretoken.value;
+            var oilModal = new bootstrap.Modal(modalEl);
+            var trigger;
+            var saving = false;
             var oilError = document.getElementById('oil-addition-error');
             var oilSubmitBtn = document.getElementById('oil-addition-submit-btn');
             var oilTitle = document.getElementById('oilAdditionModalLabel');
 
+            modalEl.addEventListener('shown.bs.modal', function () {
+                oilForm.elements.quantity.focus();
+            });
+            modalEl.addEventListener('hide.bs.modal', function (event) {
+                if (saving) event.preventDefault();
+            });
+            modalEl.addEventListener('hidden.bs.modal', function () {
+                trigger?.focus();
+            });
+
             function showOilToast(message) {
-                document.getElementById('toast-message').textContent = message;
-                new bootstrap.Toast(document.getElementById('successToast')).show();
+                document.getElementById('oil-toast-message').textContent = message;
+                bootstrap.Toast.getOrCreateInstance(document.getElementById('oil-success-toast')).show();
             }
 
             function parseJsonResponse(response) {
@@ -465,22 +470,21 @@
                 });
             }
 
-            var addBtn = document.getElementById('add-oil-addition-btn');
-            if (addBtn) {
-                addBtn.addEventListener('click', function () {
+            document.querySelectorAll('#add-oil-addition-btn').forEach(function (button) {
+                button.addEventListener('click', function () {
+                    trigger = button;
                     oilForm.reset();
                     document.getElementById('oil-addition-id').value = '';
                     document.getElementById('oil-addition-date').value = modalEl.dataset.today || '';
-                    document.getElementById('oil-addition-tach').value = modalEl.dataset.currentTach || '';
-                    oilTitle.textContent = 'Add oil addition';
-                    oilSubmitBtn.textContent = 'Save oil addition';
+                    oilTitle.textContent = 'Record oil added';
                     oilError.classList.add('d-none');
                     oilModal.show();
                 });
-            }
+            });
 
             document.querySelectorAll('.oil-addition-edit').forEach(function (button) {
                 button.addEventListener('click', function () {
+                    trigger = button;
                     document.getElementById('oil-addition-id').value = this.dataset.additionId;
                     document.getElementById('oil-addition-date').value = this.dataset.date || '';
                     document.getElementById('oil-addition-quantity').value = this.dataset.quantity || '';
@@ -488,7 +492,6 @@
                     document.getElementById('oil-addition-tach').value = this.dataset.tach || '';
                     document.getElementById('oil-addition-note').value = this.dataset.note || '';
                     oilTitle.textContent = 'Edit oil addition';
-                    oilSubmitBtn.textContent = 'Save changes';
                     oilError.classList.add('d-none');
                     oilModal.show();
                 });
@@ -496,6 +499,8 @@
 
             oilForm.addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (saving) return;
+                saving = true;
                 oilError.classList.add('d-none');
                 oilSubmitBtn.disabled = true;
                 oilSubmitBtn.textContent = 'Saving...';
@@ -505,6 +510,7 @@
                     ? modalEl.dataset.updateUrl.replace('/0/', '/' + additionId + '/')
                     : modalEl.dataset.addUrl;
 
+                var saved = false;
                 fetch(url, {
                     method: 'POST',
                     body: new FormData(this),
@@ -516,9 +522,10 @@
                     .then(parseJsonResponse)
                     .then(function (data) {
                         if (data.success) {
+                            saving = false;
                             oilModal.hide();
                             showOilToast(data.message || 'Oil addition saved.');
-                            // New/changed entries alter the Events column and totals.
+                            saved = true;
                             setTimeout(function () { location.reload(); }, 1000);
                         } else {
                             oilError.textContent = data.error || data.message || 'An error occurred. Please try again.';
@@ -530,9 +537,10 @@
                         oilError.classList.remove('d-none');
                     })
                     .finally(function () {
+                        saving = false;
+                        if (saved) return;
                         oilSubmitBtn.disabled = false;
-                        oilSubmitBtn.textContent = document.getElementById('oil-addition-id').value
-                            ? 'Save changes' : 'Save oil addition';
+                        oilSubmitBtn.textContent = 'Save';
                     });
             });
 

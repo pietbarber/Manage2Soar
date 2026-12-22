@@ -13,10 +13,14 @@ Covers:
 - Period filter + per-unit totals: since-change/year/all/range, range
   inclusivity, and server-side refusal of invalid/reversed/future ranges
   and hand-supplied since-change without a recorded change date.
+- Closeout oil entry: idempotent receipts (CloseoutOilReceipt.record),
+  oil-form validation branches, the future-logsheet guard, and the
+  towplane-change guard on the closeout edit form.
 """
 
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from django.contrib.auth.models import Group
 from django.test import Client, TestCase
@@ -26,8 +30,10 @@ from django.utils import timezone
 from logsheet.models import (
     AircraftMeister,
     Airfield,
+    CloseoutOilReceipt,
     Logsheet,
     OilAddition,
+    StaleCloseoutOilEntry,
     Towplane,
     TowplaneCloseout,
 )
@@ -383,6 +389,96 @@ class OilAdditionLogbookIntegrationTests(OilAdditionTestCase):
         client = self.login(self.pilot)
         return client.get(f"{self.logbook_url}{query}")
 
+    def test_towplane_closeout_uses_shared_oil_history_and_entry_form(self):
+        log_date = timezone.localdate() - timedelta(days=2)
+        logsheet = Logsheet.objects.create(
+            log_date=log_date,
+            airfield=self.airfield,
+            duty_officer=self.pilot,
+            created_by=self.pilot,
+        )
+        closeouts = {
+            towplane: TowplaneCloseout.objects.create(
+                logsheet=logsheet, towplane=towplane
+            )
+            for towplane in (self.towplane, self.other_towplane)
+        }
+        self.make_addition(note="Oil added on a different day")
+        client = self.login(self.pilot)
+        manage_url = reverse("logsheet:manage", args=[logsheet.pk])
+        closeout_url = reverse("logsheet:edit_logsheet_closeout", args=[logsheet.pk])
+
+        response = client.get(closeout_url)
+        self.assertContains(response, "Oil added</label>", count=2)
+        self.assertNotContains(response, 'id="oilAdditionModal"')
+        data = {"form-TOTAL_FORMS": "2", "form-INITIAL_FORMS": "2"}
+        target_form = next(
+            towform
+            for towform in response.context["formset"]
+            if towform.instance.towplane == self.towplane
+        )
+        for towform in response.context["formset"]:
+            data[f"{towform.prefix}-id"] = towform.instance.pk
+            data[f"{towform.prefix}-towplane"] = towform.instance.towplane_id
+
+        target = closeouts[self.towplane]
+        target_prefix = target_form.prefix
+        data[f"{target_prefix}-fuel_added"] = "18.0"
+        data[f"{target_prefix}-oil-entry_id"] = target_form.oil_form["entry_id"].value()
+        data[f"{target_prefix}-oil-quantity"] = "1.5"
+        data[f"{target_prefix}-oil-unit"] = "usqt"
+        data[f"{target_prefix}-oil-note"] = "Before towing"
+
+        invalid_data = data.copy()
+        invalid_data[f"{target_prefix}-end_tach"] = "invalid"
+        self.assertEqual(client.post(closeout_url, invalid_data).status_code, 200)
+        self.assertFalse(OilAddition.objects.filter(date=log_date).exists())
+
+        self.assertEqual(client.post(closeout_url, data).status_code, 302)
+        self.assertEqual(client.post(closeout_url, data).status_code, 302)
+        self.assertEqual(OilAddition.objects.filter(date=log_date).count(), 1)
+        target.refresh_from_db()
+        self.assertEqual(target.fuel_added, Decimal("18.0"))
+        revised_data = {
+            **data,
+            f"{target_prefix}-fuel_added": "19.0",
+            f"{target_prefix}-oil-quantity": "2.5",
+        }
+        response = client.post(closeout_url, revised_data)
+        self.assertContains(response, "This oil entry was already saved")
+        revised_oil_form = next(
+            towform.oil_form
+            for towform in response.context["formset"]
+            if towform.prefix == target_prefix
+        )
+        self.assertEqual(revised_oil_form["quantity"].value(), "2.5")
+        self.assertEqual(
+            OilAddition.objects.get(date=log_date).quantity, Decimal("1.5")
+        )
+        target.refresh_from_db()
+        self.assertEqual(target.fuel_added, Decimal("18.0"))
+
+        response = client.get(closeout_url)
+        for towform in response.context["formset"]:
+            expected_notes = (
+                ["Before towing"] if towform.instance.towplane == self.towplane else []
+            )
+            self.assertEqual(
+                [addition.note for addition in towform.oil_additions], expected_notes
+            )
+        response = client.get(manage_url)
+        self.assertNotContains(response, "Record Oil Added")
+        self.assertContains(response, "Before towing")
+        self.assertNotContains(response, "Oil added on a different day")
+        self.assertContains(client.get(self.logbook_url), "Before towing")
+
+        entry = OilAddition.objects.get(date=log_date)
+        deleted = self.login(self.meister).post(self.delete_url(entry.pk))
+        self.assertEqual(deleted.status_code, 200)
+        replayed = client.post(closeout_url, data)
+        self.assertContains(replayed, "This oil entry was already saved")
+        self.assertFalse(OilAddition.objects.filter(date=log_date).exists())
+
     def test_addition_appears_on_flight_day_events(self):
         flight_day = timezone.localdate()
         logsheet = Logsheet.objects.create(
@@ -445,6 +541,182 @@ class OilAdditionLogbookIntegrationTests(OilAdditionTestCase):
         meister_page = self.login(self.meister).get(self.logbook_url)
         self.assertTrue(meister_page.context["can_manage_oil"])
         self.assertContains(meister_page, f'data-addition-id="{addition.pk}"')
+
+
+class CloseoutOilReceiptRecordTests(OilAdditionTestCase):
+    """Unit tests for the idempotency invariant on CloseoutOilReceipt.record."""
+
+    def _details(self, **overrides):
+        details = dict(
+            towplane_id=self.towplane.pk,
+            date=timezone.localdate(),
+            quantity=Decimal("1.5"),
+            unit="usqt",
+            tach_at_time=None,
+            note="Before towing",
+            entered_by_id=self.pilot.pk,
+        )
+        details.update(overrides)
+        return details
+
+    def test_fresh_entry_creates_addition_and_receipt(self):
+        entry_id = uuid4()
+        self.assertTrue(CloseoutOilReceipt.record(entry_id, self._details()))
+        addition = OilAddition.objects.get()
+        self.assertEqual(addition.closeout_entry_id, entry_id)
+        self.assertEqual(addition.quantity, Decimal("1.5"))
+        self.assertTrue(CloseoutOilReceipt.objects.filter(pk=entry_id).exists())
+
+    def test_exact_replay_is_a_noop(self):
+        entry_id = uuid4()
+        details = self._details()
+        CloseoutOilReceipt.record(entry_id, details)
+        self.assertFalse(CloseoutOilReceipt.record(entry_id, details))
+        self.assertEqual(OilAddition.objects.count(), 1)
+
+    def test_replay_after_addition_deleted_raises(self):
+        entry_id = uuid4()
+        details = self._details()
+        CloseoutOilReceipt.record(entry_id, details)
+        OilAddition.objects.all().delete()
+        with self.assertRaises(StaleCloseoutOilEntry):
+            CloseoutOilReceipt.record(entry_id, details)
+
+    def test_replay_with_changed_details_raises(self):
+        entry_id = uuid4()
+        CloseoutOilReceipt.record(entry_id, self._details())
+        with self.assertRaises(StaleCloseoutOilEntry):
+            CloseoutOilReceipt.record(entry_id, self._details(quantity=Decimal("2.0")))
+
+    def test_consumed_at_is_recorded(self):
+        entry_id = uuid4()
+        CloseoutOilReceipt.record(entry_id, self._details())
+        self.assertIsNotNone(CloseoutOilReceipt.objects.get().consumed_at)
+
+
+class CloseoutOilEntryFormTests(OilAdditionTestCase):
+    """Coverage for the oil-entry path on the towplane closeout edit form."""
+
+    def _setup(self, towplanes=None, log_date=None):
+        """Create a closeout edit form for *towplanes* and return the
+        GET-built POST data plus a towplane → form mapping."""
+        towplanes = towplanes if towplanes is not None else [self.towplane]
+        log_date = log_date or timezone.localdate() - timedelta(days=2)
+        logsheet = Logsheet.objects.create(
+            log_date=log_date,
+            airfield=self.airfield,
+            duty_officer=self.pilot,
+            created_by=self.pilot,
+        )
+        for towplane in towplanes:
+            TowplaneCloseout.objects.create(logsheet=logsheet, towplane=towplane)
+        client = self.login(self.pilot)
+        url = reverse("logsheet:edit_logsheet_closeout", args=[logsheet.pk])
+        response = client.get(url)
+        self.assertEqual(response.status_code, 200)
+        data = {
+            "form-TOTAL_FORMS": str(len(response.context["formset"])),
+            "form-INITIAL_FORMS": str(len(response.context["formset"])),
+        }
+        forms_by_towplane = {}
+        for towform in response.context["formset"]:
+            data[f"{towform.prefix}-id"] = towform.instance.pk
+            data[f"{towform.prefix}-towplane"] = towform.instance.towplane_id
+            forms_by_towplane[towform.instance.towplane] = towform
+        return client, url, logsheet, data, forms_by_towplane
+
+    def _oil_fields(self, towform, quantity="1.5"):
+        prefix = towform.prefix
+        return {
+            f"{prefix}-oil-entry_id": towform.oil_form["entry_id"].value(),
+            f"{prefix}-oil-quantity": quantity,
+            f"{prefix}-oil-unit": "usqt",
+        }
+
+    def test_future_logsheet_hides_and_rejects_oil_entry(self):
+        future = timezone.localdate() + timedelta(days=1)
+        client, url, _logsheet, data, forms = self._setup(
+            towplanes=[self.towplane, self.other_towplane], log_date=future
+        )
+        self.assertNotContains(client.get(url), "Oil added</label>")
+
+        # Oil fields smuggled into the POST bind to nothing — the formset
+        # never builds oil forms for a future logsheet — and the closeout
+        # itself still saves. Use a fresh entry_id since no form supplied one.
+        prefix = forms[self.towplane].prefix
+        data[f"{prefix}-oil-entry_id"] = str(uuid4())
+        data[f"{prefix}-oil-quantity"] = "1.5"
+        data[f"{prefix}-oil-unit"] = "usqt"
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(OilAddition.objects.count(), 0)
+        self.assertEqual(CloseoutOilReceipt.objects.count(), 0)
+
+    def test_oil_without_unit_rejected(self):
+        client, url, _logsheet, data, forms = self._setup()
+        towform = forms[self.towplane]
+        data.update(self._oil_fields(towform))
+        del data[f"{towform.prefix}-oil-unit"]
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Choose a unit.")
+        self.assertEqual(OilAddition.objects.count(), 0)
+        self.assertEqual(CloseoutOilReceipt.objects.count(), 0)
+
+    def test_oil_without_entry_id_rejected(self):
+        client, url, _logsheet, data, forms = self._setup()
+        prefix = forms[self.towplane].prefix
+        data[f"{prefix}-oil-quantity"] = "1.5"
+        data[f"{prefix}-oil-unit"] = "usqt"
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Reload the closeout before recording oil.")
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_oil_tach_without_quantity_rejected(self):
+        client, url, _logsheet, data, forms = self._setup()
+        towform = forms[self.towplane]
+        prefix = towform.prefix
+        data[f"{prefix}-oil-entry_id"] = towform.oil_form["entry_id"].value()
+        data[f"{prefix}-oil-tach_at_time"] = "100.0"
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Enter how much oil was added.")
+        self.assertEqual(OilAddition.objects.count(), 0)
+
+    def test_oil_with_towplane_change_blocked(self):
+        client, url, _logsheet, data, forms = self._setup()
+        towform = forms[self.towplane]
+        data.update(self._oil_fields(towform))
+        # Swap the row's towplane in the same POST the oil is recorded on.
+        data[f"{towform.prefix}-towplane"] = self.other_towplane.pk
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Save the towplane change before recording oil.")
+        self.assertEqual(OilAddition.objects.count(), 0)
+        self.assertEqual(CloseoutOilReceipt.objects.count(), 0)
+
+    def test_oil_recorded_for_multiple_towplanes(self):
+        client, url, logsheet, data, forms = self._setup(
+            towplanes=[self.towplane, self.other_towplane]
+        )
+        data.update(self._oil_fields(forms[self.towplane], quantity="1.5"))
+        data.update(self._oil_fields(forms[self.other_towplane], quantity="2.5"))
+        response = client.post(url, data)
+        self.assertEqual(response.status_code, 302)
+        additions = list(OilAddition.objects.order_by("quantity"))
+        self.assertEqual(
+            [(a.towplane_id, a.quantity) for a in additions],
+            [
+                (self.towplane.pk, Decimal("1.5")),
+                (self.other_towplane.pk, Decimal("2.5")),
+            ],
+        )
+        for addition in additions:
+            self.assertEqual(addition.date, logsheet.log_date)
+            self.assertEqual(addition.entered_by_id, self.pilot.pk)
+            self.assertIsNotNone(addition.closeout_entry_id)
+        self.assertEqual(CloseoutOilReceipt.objects.count(), 2)
 
 
 class OilTotalsPeriodFilterTests(OilAdditionTestCase):
@@ -617,6 +889,8 @@ class OilContextPermissionTests(OilAdditionTestCase):
         form_start = content.index('id="oilAdditionForm"')
         segment = content[form_start : form_start + 400]
         self.assertIn("csrfmiddlewaretoken", segment)
+        self.assertContains(response, '<label for="oil-addition-date"')
+        self.assertContains(response, f'max="{timezone.localdate().isoformat()}"')
 
     def test_kiosk_session_gets_oil_ui_matching_endpoints(self):
         # Round-2 finding: @active_member_required lets kiosk sessions

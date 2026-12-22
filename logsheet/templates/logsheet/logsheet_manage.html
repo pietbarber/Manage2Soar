@@ -624,6 +624,19 @@
       </button>
     </div>
 
+    {% if oil_additions %}
+      <h5 class="text-muted mt-3 mb-2">Oil Added</h5>
+      <ul class="mb-3">
+        {% for addition in oil_additions %}
+          <li>
+            {{ addition.towplane }}: {{ addition.quantity|floatformat:1 }} {{ addition.get_unit_display }}
+            {% if addition.tach_at_time is not None %} · Tach {{ addition.tach_at_time|floatformat:1 }}{% endif %}
+            {% if addition.note %} · {{ addition.note }}{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
     {% if maintenance_issues %}
       <h5 class="text-muted mb-2"><i class="bi bi-wrench me-1"></i>Maintenance Issues ({{ maintenance_issues|length }})</h5>
       {% for issue in maintenance_issues %}
