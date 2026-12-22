@@ -341,6 +341,37 @@ DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@example.com")
 EMAIL_DEV_MODE = os.getenv("EMAIL_DEV_MODE", "false").lower() in ("true", "1", "yes")
 EMAIL_DEV_MODE_REDIRECT_TO = os.getenv("EMAIL_DEV_MODE_REDIRECT_TO", "")
 
+# Cloudflare Turnstile (issue #1099) - public Contact Us form
+# Private secret key for server-side token verification. Provisioned from
+# Ansible Vault via deployment environment (env.j2 / k8s Secret); NEVER put a
+# real value in source control, fixtures, or the database. Empty means
+# "not configured": tenants with Turnstile enabled then block submissions and
+# alert webmasters (they never silently bypass).
+CLOUDFLARE_TURNSTILE_SECRET_KEY = os.getenv("CLOUDFLARE_TURNSTILE_SECRET_KEY", "")
+
+# Bounded timeout (seconds) for the siteverify HTTP call. Validated at
+# settings load: parse failures, NaN/inf, and non-positive values fall back
+# to the 5s default; the result is clamped to [0.5, 30].
+TURNSTILE_VERIFY_TIMEOUT_DEFAULT = 5.0
+TURNSTILE_VERIFY_TIMEOUT_MIN = 0.5
+TURNSTILE_VERIFY_TIMEOUT_MAX = 30.0
+
+
+def _parse_turnstile_verify_timeout():
+    raw = os.getenv("TURNSTILE_VERIFY_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    # NaN fails every comparison, so `not value > 0` also rejects NaN and
+    # non-positive values; +inf passes `> 0` and needs the explicit check.
+    if not value > 0 or value == float("inf"):
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    return max(TURNSTILE_VERIFY_TIMEOUT_MIN, min(TURNSTILE_VERIFY_TIMEOUT_MAX, value))
+
+
+TURNSTILE_VERIFY_TIMEOUT = _parse_turnstile_verify_timeout()
+
 # Security settings for production
 # Only enable SSL-related settings if SSL is actually configured
 SSL_ENABLED = os.getenv("SSL_ENABLED", "False").lower() in ("true", "1", "yes")

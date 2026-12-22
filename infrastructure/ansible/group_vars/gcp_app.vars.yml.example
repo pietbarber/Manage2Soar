@@ -128,6 +128,17 @@ mail_port: 587
 mail_domain: "manage2soar.com"
 
 # ============================================================
+# CLOUDFLARE TURNSTILE (OPTIONAL)
+# ============================================================
+# The optional Cloudflare Turnstile spam check on the Contact Us form
+# (issue #1099) reads its secret from the CLOUDFLARE_TURNSTILE_SECRET_KEY
+# environment variable. Store the real value in the vault file
+# (gcp_app.vault.yml) as: vault_cloudflare_turnstile_secret_key
+# The k8s-secrets template only emits the variable when it is defined, so
+# leaving it out is safe for deployments that do not use Turnstile.
+# Setup and troubleshooting: docs/turnstile-contact-protection.md
+
+# ============================================================
 # DOCKER IMAGE CONFIGURATION
 # ============================================================
 

@@ -1,0 +1,547 @@
+"""Integration tests for optional Cloudflare Turnstile on the contact form.
+
+Issue #1099. All Cloudflare traffic is mocked at ``utils.turnstile.requests.post``
+-- no test here (or anywhere in the suite) reaches live Cloudflare. The mocked
+responses mirror Cloudflare's documented siteverify payloads.
+
+Coverage per the approved plan:
+- disabled mode = today's exact behavior, zero HTTP calls
+- ready mode: happy path, per-code rejections with input preserved, hostname
+  checks (including explicit www. aliases), credential-error alerting with
+  DB-backed cooldown dedup, honeypot/keyword checks running before Cloudflare
+- misconfigured mode: blocked submissions, never a silent bypass
+- hostname validation through the model/admin-form path
+- the SiteConfiguration admin changeform warning
+"""
+
+from datetime import timedelta
+from unittest.mock import MagicMock, patch
+
+from django.conf import settings
+from django.core import mail
+from django.core.exceptions import ValidationError
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.html import escape
+
+from cms.models import VisitorContact
+from cms.views import (
+    _TURNSTILE_RETRY_MESSAGES,
+    _TURNSTILE_UNAVAILABLE_MESSAGE,
+    TURNSTILE_ALERT_MARKER,
+)
+from members.models import Member
+from notifications.models import Notification
+from siteconfig.admin import SiteConfigurationAdminForm
+from siteconfig.models import SiteConfiguration
+
+CONTACT_SETTINGS_OVERRIDES = {
+    "DEFAULT_FROM_EMAIL": "noreply@testclub.com",
+    "SITE_URL": "https://testclub.com",
+    "EMAIL_DEV_MODE": False,
+}
+
+VALID_POST = {
+    "name": "Real Visitor",
+    "email": "visitor@example.com",
+    "phone": "555-0100",
+    "subject": "Membership inquiry",
+    "message": "I would like to know more about joining the club.",
+    "website": "",  # honeypot left empty
+}
+
+
+def siteverify_ok(hostname="testclub.com"):
+    """A mocked siteverify success response."""
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {
+        "success": True,
+        "challenge_ts": "2026-01-01T00:00:00Z",
+        "hostname": hostname,
+    }
+    return response
+
+
+def siteverify_failure(*codes, status_code=200):
+    """A mocked siteverify failure response with the given error codes.
+
+    Real Cloudflare delivers credential errors (``*-input-secret``) with
+    HTTP 400; pass ``status_code=400`` to mirror that exactly.
+    """
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = {
+        "success": False,
+        "error-codes": list(codes),
+    }
+    return response
+
+
+class ContactTurnstileTestMixin:
+    """Shared fixtures: one tenant config, a member manager, a webmaster."""
+
+    def setUp(self):
+        self.config = SiteConfiguration.objects.create(
+            club_name="Test Soaring Club",
+            domain_name="testclub.com",
+            club_abbreviation="TSC",
+        )
+
+        self.member_manager = Member.objects.create_user(
+            username="manager@test.com",
+            email="manager@test.com",
+            first_name="Manager",
+            last_name="Person",
+        )
+        self.member_manager.member_manager = True
+        self.member_manager.membership_status = "Full Member"
+        self.member_manager.save()
+
+        self.webmaster = Member.objects.create_user(
+            username="webmaster@test.com",
+            email="webmaster@test.com",
+            first_name="Web",
+            last_name="Master",
+        )
+        self.webmaster.webmaster = True
+        self.webmaster.membership_status = "Full Member"
+        self.webmaster.save()
+
+        mail.outbox = []
+
+    def enable_turnstile(self, site_key="sitekey-test", allowed=""):
+        """Turn on the tenant's Turnstile flag with a public site key."""
+        self.config.turnstile_contact_enabled = True
+        self.config.turnstile_site_key = site_key
+        self.config.turnstile_allowed_hostnames = allowed
+        self.config.save()
+
+    def post_contact(self, token="good-token", **overrides):
+        data = dict(VALID_POST)
+        data["cf-turnstile-response"] = token
+        data.update(overrides)
+        return self.client.post(reverse("contact"), data)
+
+    def marker_alerts(self):
+        return Notification.objects.filter(message__startswith=TURNSTILE_ALERT_MARKER)
+
+    def assertBlockedWithMessage(
+        self, response, message, *, expected_contacts=0, expected_mails=0
+    ):
+        """A rejected submission: no NEW row/mail, bound form with message.
+
+        ``expected_contacts``/``expected_mails`` let tests that already made
+        a successful submission assert the rejected POST added nothing rather
+        than that the database is empty.
+        """
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(VisitorContact.objects.count(), expected_contacts)
+        self.assertEqual(len(mail.outbox), expected_mails)
+        form = response.context["form"]
+        self.assertIn(message, form.non_field_errors())
+
+
+@override_settings(**CONTACT_SETTINGS_OVERRIDES)
+class ContactTurnstileDisabledTests(ContactTurnstileTestMixin, TestCase):
+    """Turnstile disabled: today's exact behavior, zero Cloudflare calls."""
+
+    def test_get_renders_no_turnstile_anywhere(self):
+        response = self.client.get(reverse("contact"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["turnstile_mode"], "off")
+        self.assertNotIn("turnstile_site_key", response.context)
+        self.assertNotIn("challenges.cloudflare.com", response.content.decode())
+
+    @patch("utils.turnstile.requests.post")
+    def test_post_submits_without_any_cloudflare_call(self, post_mock):
+        response = self.post_contact()
+        self.assertRedirects(response, reverse("contact_success"))
+        self.assertEqual(VisitorContact.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        post_mock.assert_not_called()
+
+        # The member manager was notified about the new contact, and no
+        # Turnstile configuration alert exists.
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.member_manager,
+                message__contains="New visitor contact from",
+            ).exists()
+        )
+        self.assertEqual(self.marker_alerts().count(), 0)
+
+
+@override_settings(
+    CLOUDFLARE_TURNSTILE_SECRET_KEY="deployment-secret",
+    **CONTACT_SETTINGS_OVERRIDES,
+)
+class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
+    """Turnstile enabled with both keys present."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable_turnstile()
+        # The secret lives in settings only -- never as a model attribute.
+        self.assertFalse(hasattr(self.config, "turnstile_secret_key"))
+
+    def test_get_renders_widget_and_never_the_secret(self):
+        response = self.client.get(reverse("contact"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["turnstile_mode"], "ready")
+        self.assertEqual(response.context["turnstile_site_key"], "sitekey-test")
+        content = response.content.decode()
+        self.assertIn('data-sitekey="sitekey-test"', content)
+        self.assertIn("challenges.cloudflare.com/turnstile/v0/api.js", content)
+        self.assertNotIn("deployment-secret", content)
+
+    @patch("utils.turnstile.requests.post")
+    def test_happy_path_saves_and_notifies(self, post_mock):
+        post_mock.return_value = siteverify_ok("testclub.com")
+
+        response = self.post_contact(token="good-token")
+
+        self.assertRedirects(response, reverse("contact_success"))
+        self.assertEqual(VisitorContact.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.member_manager,
+                message__contains="New visitor contact from",
+            ).exists()
+        )
+        # An ordinary success creates no configuration alerts.
+        self.assertEqual(self.marker_alerts().count(), 0)
+
+        # The secret came from settings, the token from the POST, and the
+        # request used the configured bounded timeout.
+        _, kwargs = post_mock.call_args
+        self.assertEqual(kwargs["data"]["response"], "good-token")
+        self.assertEqual(kwargs["data"]["secret"], "deployment-secret")
+        self.assertEqual(kwargs["timeout"], settings.TURNSTILE_VERIFY_TIMEOUT)
+
+    @patch("utils.turnstile.requests.post")
+    def test_invalid_token_rejected_with_retry_message(self, post_mock):
+        post_mock.return_value = siteverify_failure("invalid-input-response")
+
+        response = self.post_contact(token="bad-token")
+
+        self.assertBlockedWithMessage(
+            response, _TURNSTILE_RETRY_MESSAGES["invalid-token"]
+        )
+        # The message reaches the rendered page, HTML-escaped by the template.
+        self.assertIn(
+            escape(_TURNSTILE_RETRY_MESSAGES["invalid-token"]),
+            response.content.decode(),
+        )
+        # Visitor input is preserved on the re-rendered form.
+        form = response.context["form"]
+        self.assertEqual(form.data["subject"], VALID_POST["subject"])
+        self.assertEqual(form.data["message"], VALID_POST["message"])
+        # No notification of any kind for an ordinary verification failure.
+        self.assertEqual(Notification.objects.count(), 0)
+
+    @patch("utils.turnstile.requests.post")
+    def test_expired_token_rejected_with_reverify_message(self, post_mock):
+        post_mock.return_value = siteverify_failure("timeout-or-duplicate")
+
+        response = self.post_contact(token="stale-token")
+
+        self.assertBlockedWithMessage(
+            response, _TURNSTILE_RETRY_MESSAGES["expired-or-duplicate"]
+        )
+        self.assertEqual(Notification.objects.count(), 0)
+
+    @patch("utils.turnstile.requests.post")
+    def test_hostname_mismatch_rejected_without_alert(self, post_mock):
+        post_mock.return_value = siteverify_ok("other.example")
+
+        response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertEqual(self.marker_alerts().count(), 0)
+
+    @patch("utils.turnstile.requests.post")
+    def test_www_alias_requires_explicit_configuration(self, post_mock):
+        # The widget passes for www.testclub.com, but the server-side
+        # hostname check only knows explicitly configured hostnames.
+        post_mock.return_value = siteverify_ok("www.testclub.com")
+        response = self.post_contact()
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+
+        # Adding the alias explicitly allows it through.
+        self.config.turnstile_allowed_hostnames = "www.testclub.com"
+        self.config.save()
+
+        post_mock.return_value = siteverify_ok("www.testclub.com")
+        response = self.post_contact()
+        self.assertRedirects(response, reverse("contact_success"))
+        self.assertEqual(VisitorContact.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+    @patch("utils.turnstile.requests.post")
+    def test_invalid_input_secret_blocks_logs_error_and_alerts(self, post_mock):
+        # HTTP 400 mirrors what real Cloudflare returns for credential
+        # errors -- the alerting path must fire on that status too.
+        post_mock.return_value = siteverify_failure(
+            "invalid-input-secret", status_code=400
+        )
+
+        with self.assertLogs("cms.views", level="ERROR") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertTrue(
+            any("configuration-error" in line for line in logs.output),
+            "The reject must be logged at ERROR with its category",
+        )
+
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        alert = alerts.first()
+        self.assertEqual(alert.user, self.webmaster)
+        self.assertIn("invalid-input-secret", alert.message)
+        # Only the webmaster is alerted; the member manager hears nothing.
+        self.assertFalse(Notification.objects.filter(user=self.member_manager).exists())
+
+    @patch("utils.turnstile.requests.post")
+    def test_missing_secret_blocks_submission_without_silent_bypass(self, post_mock):
+        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
+            with self.assertLogs("cms.views", level="ERROR"):
+                response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        # A missing secret short-circuits: no HTTP call is made at all.
+        post_mock.assert_not_called()
+        self.assertEqual(self.marker_alerts().count(), 1)
+
+    @override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="")
+    def test_get_misconfigured_renders_notice_and_alerts(self):
+        self.config.turnstile_site_key = ""
+        self.config.save()
+
+        with self.assertLogs("cms.views", level="ERROR"):
+            response = self.client.get(reverse("contact"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["turnstile_mode"], "misconfigured")
+        content = response.content.decode()
+        self.assertIn("temporarily unavailable", content)
+        # The widget script is never rendered in the misconfigured state.
+        self.assertNotIn("challenges.cloudflare.com", content)
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        self.assertIn("site key", alerts.first().message)
+
+    @patch("utils.turnstile.requests.post")
+    def test_missing_site_key_blocks_submission(self, post_mock):
+        self.config.turnstile_site_key = ""
+        self.config.save()
+
+        with self.assertLogs("cms.views", level="ERROR"):
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        post_mock.assert_not_called()
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        self.assertIn("site key", alerts.first().message)
+
+    @patch("utils.turnstile.requests.post")
+    def test_alerts_dedup_within_cooldown(self, post_mock):
+        post_mock.return_value = siteverify_failure("invalid-input-secret")
+
+        self.post_contact()
+        self.post_contact()
+        self.post_contact()
+
+        self.assertEqual(self.marker_alerts().count(), 1)
+
+    @patch("utils.turnstile.requests.post")
+    def test_read_or_dismissed_alert_still_dedupes(self, post_mock):
+        post_mock.return_value = siteverify_failure("invalid-input-secret")
+
+        self.post_contact()
+        # A webmaster who has read and dismissed the alert does not re-arm
+        # the cooldown window.
+        Notification.objects.update(read=True, dismissed=True)
+        self.post_contact()
+
+        self.assertEqual(self.marker_alerts().count(), 1)
+
+    @patch("utils.turnstile.requests.post")
+    def test_alert_rearms_after_cooldown_expires(self, post_mock):
+        post_mock.return_value = siteverify_failure("invalid-input-secret")
+
+        self.post_contact()
+        Notification.objects.update(created_at=timezone.now() - timedelta(hours=2))
+        self.post_contact()
+
+        self.assertEqual(self.marker_alerts().count(), 2)
+
+    @patch("utils.turnstile.requests.post")
+    def test_alert_failure_does_not_break_retry_page(self, post_mock):
+        post_mock.return_value = siteverify_failure("invalid-input-secret")
+
+        # A broken notification path must not turn the visitor's retry page
+        # into a 500: the helper swallows and logs the failure.
+        with patch("notifications.models.Notification") as notification_mock:
+            notification_mock.objects.filter.return_value.exists.return_value = False
+            notification_mock.objects.create.side_effect = OSError("db down")
+            with self.assertLogs("cms.views", level="ERROR"):
+                response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertEqual(response.status_code, 200)
+
+    @patch("utils.turnstile.requests.post")
+    def test_honeypot_rejection_happens_before_cloudflare(self, post_mock):
+        response = self.post_contact(website="http://spam-website.com")
+
+        self.assertRedirects(response, reverse("contact_success"))
+        self.assertEqual(VisitorContact.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+        post_mock.assert_not_called()
+
+    @patch("utils.turnstile.requests.post")
+    def test_keyword_spam_rejection_happens_before_cloudflare(self, post_mock):
+        self.config.contact_spam_keywords = "exclusive offer\nbook now"
+        self.config.save()
+
+        response = self.post_contact(subject="Exclusive Offer For You")
+
+        self.assertRedirects(response, reverse("contact_success"))
+        self.assertEqual(VisitorContact.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+        post_mock.assert_not_called()
+
+    @patch("utils.turnstile.requests.post")
+    def test_toggle_on_and_off_round_trip(self, post_mock):
+        # Off: no token needed, no call.
+        self.config.turnstile_contact_enabled = False
+        self.config.save()
+        response = self.post_contact()
+        self.assertRedirects(response, reverse("contact_success"))
+        post_mock.assert_not_called()
+
+        # On: an unverified token is rejected.
+        post_mock.call_count = 0
+        self.enable_turnstile()
+        post_mock.return_value = siteverify_failure("invalid-input-response")
+        response = self.post_contact()
+        # The off-phase submission above already saved one row + one mail;
+        # the rejected POST must not add to either.
+        self.assertBlockedWithMessage(
+            response,
+            _TURNSTILE_RETRY_MESSAGES["invalid-token"],
+            expected_contacts=1,
+            expected_mails=1,
+        )
+
+        # Off again: submissions flow with zero Cloudflare calls.
+        self.config.turnstile_contact_enabled = False
+        self.config.save()
+        post_mock.call_count = 0
+        response = self.post_contact()
+        self.assertRedirects(response, reverse("contact_success"))
+        post_mock.assert_not_called()
+        self.assertEqual(VisitorContact.objects.count(), 2)
+
+
+@override_settings(**CONTACT_SETTINGS_OVERRIDES)
+class TurnstileHostnameValidationTests(ContactTurnstileTestMixin, TestCase):
+    """turnstile_allowed_hostnames validation through real save()/form paths."""
+
+    def assert_line_error(self, value, line_number):
+        self.config.turnstile_allowed_hostnames = value
+        with self.assertRaises(ValidationError) as ctx:
+            self.config.save()
+        errors = ctx.exception.message_dict["turnstile_allowed_hostnames"]
+        self.assertIn(f"Line {line_number}", errors[0])
+
+    def test_save_rejects_scheme_prefixed_hostname(self):
+        self.assert_line_error("https://testclub.com", 1)
+
+    def test_save_rejects_hostname_with_space(self):
+        self.assert_line_error("testclub.com\nbad host name", 2)
+
+    def test_save_rejects_hostname_with_port(self):
+        self.assert_line_error("testclub.com:443", 1)
+
+    def test_save_rejects_empty_label(self):
+        self.assert_line_error("www..testclub.com", 1)
+
+    def test_valid_alias_list_saves_and_normalizes(self):
+        self.config.turnstile_allowed_hostnames = (
+            "www.testclub.com\nTESTCLUB.COM\n\nclub.testclub.com"
+        )
+        self.config.save()
+        self.assertEqual(
+            self.config.get_turnstile_allowed_hostname_list(),
+            ["www.testclub.com", "testclub.com", "club.testclub.com"],
+        )
+
+    def test_admin_form_rejects_bad_hostname_naming_the_line(self):
+        form = SiteConfigurationAdminForm(
+            data={"turnstile_allowed_hostnames": "https://testclub.com"},
+            instance=self.config,
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("turnstile_allowed_hostnames", form.errors)
+        self.assertIn("Line 1", str(form.errors["turnstile_allowed_hostnames"]))
+
+    def test_admin_form_accepts_valid_alias_list(self):
+        form = SiteConfigurationAdminForm(
+            data={"turnstile_allowed_hostnames": "www.testclub.com"},
+            instance=self.config,
+        )
+        form.is_valid()
+        self.assertNotIn("turnstile_allowed_hostnames", form.errors)
+
+
+@override_settings(**CONTACT_SETTINGS_OVERRIDES)
+class TurnstileAdminChangeformTests(ContactTurnstileTestMixin, TestCase):
+    """The SiteConfiguration admin warns about half-configured Turnstile."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin_user = Member.objects.create_superuser(
+            username="admin@test.com", password="pass"
+        )
+        self.client.force_login(self.admin_user)
+        self.change_url = reverse(
+            "admin:siteconfig_siteconfiguration_change", args=[self.config.pk]
+        )
+
+    def get_changeform(self):
+        response = self.client.get(self.change_url)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_enabled_with_both_keys_missing_warns(self):
+        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
+            self.enable_turnstile(site_key="")
+            content = self.get_changeform()
+        self.assertIn("Contact form Turnstile is enabled but missing:", content)
+        self.assertIn("site key and secret key", content)
+        self.assertIn("Contact form submissions are being blocked", content)
+        self.assertIn("Not configured", content)
+
+    def test_enabled_with_missing_secret_warns_about_secret_only(self):
+        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
+            self.enable_turnstile(site_key="sitekey-test")
+            content = self.get_changeform()
+        self.assertIn(
+            "Contact form Turnstile is enabled but missing: secret key", content
+        )
+        self.assertNotIn("site key and secret key", content)
+        # The read-only indicators show presence for both keys.
+        self.assertIn("Configured", content)
+        self.assertIn("Not configured", content)
+
+    def test_enabled_with_both_keys_present_no_warning(self):
+        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="deployment-secret"):
+            self.enable_turnstile(site_key="sitekey-test")
+            content = self.get_changeform()
+        self.assertNotIn("Contact form Turnstile is enabled but missing:", content)

@@ -137,6 +137,17 @@ vault_smtp_auth_password_m2s_app: "REPLACE-WITH-STRONG-PASSWORD"
 vault_m2s_api_key: "REPLACE-WITH-LONG-RANDOM-API-KEY"
 
 # ============================================================
+# CLOUDFLARE TURNSTILE (OPTIONAL)
+# ============================================================
+# Secret key for the optional Cloudflare Turnstile spam check on the
+# Contact Us form (issue #1099). Only needed if a club enables Turnstile
+# in SiteConfiguration; the app treats an absent/empty value as "not
+# configured". Get it from the Cloudflare dashboard:
+# https://dash.cloudflare.com/?to=/:account/turnstile
+# Leave commented out when Turnstile is not in use.
+# vault_cloudflare_turnstile_secret_key: "REPLACE-WITH-TURNSTILE-SECRET-KEY"
+
+# ============================================================
 # GOOGLE OAUTH CREDENTIALS (OPTIONAL)
 # ============================================================
 # Get from: https://console.cloud.google.com/apis/credentials

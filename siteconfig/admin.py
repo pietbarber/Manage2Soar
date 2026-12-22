@@ -1,7 +1,7 @@
 from zoneinfo import available_timezones
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.utils.html import format_html
 
 from duty_roster.models import DutyRoleDefinition
@@ -310,12 +310,48 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
             request.user, "siteconfig", "siteconfiguration", "change"
         )
 
+    @admin.display(description="Turnstile site key")
+    def turnstile_site_key_status(self, obj):
+        return "Configured" if obj.turnstile_site_key_configured else "Not configured"
+
+    @admin.display(description="Turnstile secret key")
+    def turnstile_secret_status(self, obj):
+        # Presence only -- the secret's value is never displayed, logged, or
+        # exported anywhere.
+        return "Configured" if obj.turnstile_secret_configured else "Not configured"
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        # Warn about a half-configured Turnstile setup before the form
+        # renders: enabled with a missing key means contact form submissions
+        # are being blocked (fail closed, issue #1099).
+        obj = self.get_object(request, object_id) if object_id else None
+        if obj is not None and obj.turnstile_contact_enabled:
+            missing = []
+            if not obj.turnstile_site_key_configured:
+                missing.append("site key")
+            if not obj.turnstile_secret_configured:
+                missing.append("secret key")
+            if missing:
+                self.message_user(
+                    request,
+                    "Contact form Turnstile is enabled but missing: "
+                    + " and ".join(missing)
+                    + ". Contact form submissions are being blocked until "
+                    "the configuration is complete. These indicators show "
+                    "whether credentials are present, not that they are "
+                    "verified working.",
+                    messages.WARNING,
+                )
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
     readonly_fields = (
         "visiting_pilot_token",
         "visiting_pilot_token_created",
         # Set only by the setup wizard, which keeps it in step with the
         # opening entry. Editing it here would skip those checks.
         "club_accounting_start_date",
+        "turnstile_site_key_status",
+        "turnstile_secret_status",
     )
     actions = ["regenerate_visiting_pilot_token"]
     fieldsets = (
@@ -340,6 +376,12 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "contact_welcome_text",
                     "contact_response_info",
                     "contact_spam_keywords",
+                    # Optional Cloudflare Turnstile protection (issue #1099)
+                    "turnstile_contact_enabled",
+                    "turnstile_site_key",
+                    "turnstile_allowed_hostnames",
+                    "turnstile_site_key_status",
+                    "turnstile_secret_status",
                     "club_address_line1",
                     "club_address_line2",
                     "club_city",
@@ -349,7 +391,11 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "club_phone",
                     "operations_info",
                 ),
-                "description": "Contact form and location information for visitors",
+                "description": (
+                    "Contact form and location information for visitors. "
+                    "Turnstile indicators show whether credentials are "
+                    "present, not that they are verified working."
+                ),
                 "classes": ("collapse",),
             },
         ),

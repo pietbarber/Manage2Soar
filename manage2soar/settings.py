@@ -535,9 +535,11 @@ M2S_MAIL_API_KEY = os.getenv("M2S_MAIL_API_KEY", "")
 # value; the fallback preserves console output in DEBUG and SMTP in production.
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
-    "django.core.mail.backends.console.EmailBackend"
-    if DEBUG
-    else "django.core.mail.backends.smtp.EmailBackend",
+    (
+        "django.core.mail.backends.console.EmailBackend"
+        if DEBUG
+        else "django.core.mail.backends.smtp.EmailBackend"
+    ),
 )
 if not DEBUG:
     EMAIL_HOST = os.getenv("EMAIL_HOST", "mail.smtp2go.com")
@@ -547,13 +549,49 @@ if not DEBUG:
 # connection contract; the console backend simply ignores these settings.
 EMAIL_HOST = os.getenv("EMAIL_HOST", globals().get("EMAIL_HOST", "localhost"))
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", str(globals().get("EMAIL_PORT", 587))))
-EMAIL_USE_TLS = os.getenv(
-    "EMAIL_USE_TLS", str(globals().get("EMAIL_USE_TLS", True))
-).lower() == "true"
+EMAIL_USE_TLS = (
+    os.getenv("EMAIL_USE_TLS", str(globals().get("EMAIL_USE_TLS", True))).lower()
+    == "true"
+)
 if os.getenv("EMAIL_HOST_USER"):
     EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER")
     EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "30"))
+
+
+#############################################################
+# Cloudflare Turnstile (issue #1099) - public Contact Us form
+#############################################################
+
+# Private secret key for server-side token verification. Provisioned from
+# Ansible Vault via deployment environment (env.j2 / k8s Secret); NEVER put a
+# real value in source control, fixtures, or the database. Empty means
+# "not configured": tenants with Turnstile enabled then block submissions and
+# alert webmasters (they never silently bypass).
+CLOUDFLARE_TURNSTILE_SECRET_KEY = os.getenv("CLOUDFLARE_TURNSTILE_SECRET_KEY", "")
+
+# Bounded timeout (seconds) for the siteverify HTTP call. Validated at
+# settings load: parse failures, NaN/inf, and non-positive values fall back
+# to the 5s default; the result is clamped to [0.5, 30].
+TURNSTILE_VERIFY_TIMEOUT_DEFAULT = 5.0
+TURNSTILE_VERIFY_TIMEOUT_MIN = 0.5
+TURNSTILE_VERIFY_TIMEOUT_MAX = 30.0
+
+
+def _parse_turnstile_verify_timeout():
+    raw = os.getenv("TURNSTILE_VERIFY_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    # NaN fails every comparison, so `not value > 0` also rejects NaN and
+    # non-positive values; +inf passes `> 0` and needs the explicit check.
+    if not value > 0 or value == float("inf"):
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    return max(TURNSTILE_VERIFY_TIMEOUT_MIN, min(TURNSTILE_VERIFY_TIMEOUT_MAX, value))
+
+
+TURNSTILE_VERIFY_TIMEOUT = _parse_turnstile_verify_timeout()
 
 # =============================================================================
 # EMAIL DEV MODE - Safety valve for development/testing

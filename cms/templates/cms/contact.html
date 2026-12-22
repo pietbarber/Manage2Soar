@@ -28,6 +28,15 @@
                     <form method="post">
                         {% csrf_token %}
 
+                        {# Server-side rejection notices (e.g. Turnstile failure) #}
+                        {% if form.non_field_errors %}
+                            <div class="alert alert-danger" role="alert">
+                                {% for error in form.non_field_errors %}
+                                    <div>{{ error }}</div>
+                                {% endfor %}
+                            </div>
+                        {% endif %}
+
                         {# Honeypot field for spam prevention - hidden from humans via CSS #}
                         {# Do not use display:none as bots detect that. Use positioning instead. #}
                         <div aria-hidden="true" style="position: absolute; left: -9999px; top: -9999px;">
@@ -81,6 +90,37 @@
                             {% endif %}
                             {{ form.message.errors }}
                         </div>
+
+                        {# Cloudflare Turnstile (issue #1099). The site key is public #}
+                        {# by design; the secret never reaches this template. #}
+                        {% if turnstile_mode == "ready" %}
+                            <div class="cf-turnstile mb-2" data-sitekey="{{ turnstile_site_key }}"></div>
+                            <div id="turnstile-status" class="alert alert-warning d-none mt-2 mb-0" role="alert" aria-live="polite"></div>
+                            <div id="turnstile-load-failure" class="alert alert-warning d-none mt-2 mb-0" role="alert">
+                                <p class="mb-2">
+                                    We couldn't load the spam verification component.
+                                    Your message has not been lost &mdash; you can try
+                                    loading the verification again without leaving this
+                                    page.
+                                </p>
+                                <button type="button" class="btn btn-sm btn-outline-primary" id="turnstile-retry">
+                                    Retry verification
+                                </button>
+                            </div>
+                            <noscript>
+                                <div class="alert alert-warning mt-2 mb-0" role="alert">
+                                    This form uses spam verification that requires
+                                    JavaScript. Please enable JavaScript in your browser
+                                    to submit the contact form.
+                                </div>
+                            </noscript>
+                        {% elif turnstile_mode == "misconfigured" %}
+                            {# Never render the widget or script in this state. #}
+                            <div class="alert alert-warning" role="alert">
+                                The contact form is temporarily unavailable because of a
+                                site configuration problem. Please try again later.
+                            </div>
+                        {% endif %}
 
                         <div class="d-flex gap-2">
                             <button type="submit" class="btn btn-primary btn-lg">
@@ -163,4 +203,116 @@
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_scripts %}
+    {% if turnstile_mode == "ready" %}
+    <script>
+        (function () {
+            "use strict";
+
+            var TURNSTILE_API_URL =
+                "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+            var EXPIRED_MESSAGE =
+                "Your spam verification expired. Please complete it again before sending.";
+            var FAILURE_MESSAGE =
+                "Spam verification could not be completed. Please wait a moment and try again, then send your message.";
+
+            var widgetElement = document.querySelector(".cf-turnstile");
+            var statusBox = document.getElementById("turnstile-status");
+            var failureBox = document.getElementById("turnstile-load-failure");
+            var retryButton = document.getElementById("turnstile-retry");
+            var widgetId = null;
+            var errorRetryUsed = false;
+            var scriptInjected = false;
+
+            function setStatus(message) {
+                if (!statusBox) {
+                    return;
+                }
+                statusBox.textContent = message;
+                statusBox.classList.toggle("d-none", !message);
+            }
+
+            function showLoadFailure() {
+                if (failureBox) {
+                    failureBox.classList.remove("d-none");
+                }
+                setStatus("");
+            }
+
+            function hideLoadFailure() {
+                if (failureBox) {
+                    failureBox.classList.add("d-none");
+                }
+            }
+
+            function onWidgetError() {
+                setStatus(FAILURE_MESSAGE);
+                // One-shot guarded re-render so a persistently failing widget
+                // cannot retry in a loop.
+                if (!errorRetryUsed) {
+                    errorRetryUsed = true;
+                    window.setTimeout(renderWidget, 1000);
+                }
+            }
+
+            function onWidgetExpired() {
+                setStatus(EXPIRED_MESSAGE);
+                renderWidget();
+            }
+
+            function renderWidget() {
+                if (!widgetElement || !window.turnstile) {
+                    return;
+                }
+                if (widgetId !== null) {
+                    window.turnstile.remove(widgetId);
+                    widgetId = null;
+                }
+                // Read the site key from the attribute so no escaping games
+                // are needed inside JavaScript string literals.
+                widgetId = window.turnstile.render(widgetElement, {
+                    sitekey: widgetElement.getAttribute("data-sitekey"),
+                    "error-callback": onWidgetError,
+                    "timeout-callback": onWidgetError,
+                    "expired-callback": onWidgetExpired,
+                });
+            }
+
+            function onScriptLoaded() {
+                if (!window.turnstile) {
+                    showLoadFailure();
+                    return;
+                }
+                hideLoadFailure();
+                renderWidget();
+            }
+
+            function injectScript() {
+                if (scriptInjected && window.turnstile) {
+                    onScriptLoaded();
+                    return;
+                }
+                var script = document.createElement("script");
+                script.src = TURNSTILE_API_URL;
+                script.async = true;
+                script.onload = onScriptLoaded;
+                script.onerror = showLoadFailure;
+                document.head.appendChild(script);
+                scriptInjected = true;
+            }
+
+            if (retryButton) {
+                retryButton.addEventListener("click", function () {
+                    hideLoadFailure();
+                    errorRetryUsed = false;
+                    injectScript();
+                });
+            }
+
+            injectScript();
+        })();
+    </script>
+    {% endif %}
 {% endblock %}
