@@ -2,9 +2,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.contrib.admin.sites import AdminSite
+from django.urls import reverse
 
 from members.admin import CustomMemberCreationForm, MemberAdmin
 from members.models import Member
+from siteconfig.models import MembershipStatus
 
 
 @pytest.mark.django_db
@@ -24,6 +26,72 @@ def test_admin_creation_form_allows_passwordless_member_with_setup_email():
     assert form.is_valid(), form.errors
     member = form.save()
     assert not member.has_usable_password()
+    assert member.glider_rating == "student"
+
+
+@pytest.mark.django_db
+def test_membership_manager_can_set_and_update_glider_rating(
+    client, django_capture_on_commit_callbacks
+):
+    MembershipStatus.objects.get_or_create(
+        name="Full Member", defaults={"is_active": True}
+    )
+    with django_capture_on_commit_callbacks(execute=True):
+        manager = Member.objects.create_user(
+            username="ratingmanager",
+            membership_status="Full Member",
+            member_manager=True,
+        )
+    assert manager.is_active and manager.is_staff and not manager.is_superuser
+    assert manager.groups.filter(name="Member Managers").exists()
+    assert not manager.user_permissions.exists()
+    client.force_login(manager)
+
+    def submit(url, page, data):
+        for inline in page.context["inline_admin_formsets"]:
+            prefix = inline.formset.prefix
+            data[f"{prefix}-TOTAL_FORMS"] = 0
+            data[f"{prefix}-INITIAL_FORMS"] = 0
+        response = client.post(url, data)
+        assert response.status_code == 302, response.context["errors"]
+
+    add_url = reverse("admin:members_member_add")
+    page = client.get(add_url)
+    assert page.status_code == 200
+    assert "glider_rating" in page.context["adminform"].form.fields
+    data = {
+        "username": "ratingpilot",
+        "email": "ratingpilot@example.com",
+        "glider_rating": "private",
+        "send_account_setup_email": "on",
+    }
+    submit(add_url, page, data)
+    member = Member.objects.get(username="ratingpilot")
+    assert member.glider_rating == "private"
+
+    change_url = reverse("admin:members_member_change", args=[member.pk])
+    page = client.get(change_url)
+    assert page.status_code == 200
+    assert page.context["adminform"].form["glider_rating"].value() == "private"
+    data = {
+        "username": member.username,
+        "email": member.email,
+        "membership_status": member.membership_status,
+        "date_joined_0": member.date_joined.strftime("%Y-%m-%d"),
+        "date_joined_1": member.date_joined.strftime("%H:%M:%S"),
+        "glider_rating": "commercial",
+        "contact_visibility_email": "inherit",
+        "contact_visibility_phone": "inherit",
+        "contact_visibility_address": "inherit",
+        "is_staff": "on",
+        "is_superuser": "on",
+    }
+    submit(change_url, page, data)
+    member.refresh_from_db()
+    assert member.glider_rating == "commercial"
+    assert not (member.is_staff or member.is_superuser)
+    page = client.get(change_url)
+    assert page.context["adminform"].form["glider_rating"].value() == "commercial"
 
 
 @pytest.mark.django_db
