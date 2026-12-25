@@ -178,6 +178,12 @@ class DutyRosterMessage(models.Model):
 
 
 class MemberBlackout(models.Model):
+    """A date on which a member is unavailable for duty.
+
+    The roster generators do not assign the member on that date. There is at
+    most one row per member and date.
+    """
+
     member = models.ForeignKey(Member, on_delete=models.CASCADE)
     date = models.DateField()
     note = models.CharField(max_length=200, blank=True)
@@ -191,6 +197,25 @@ class MemberBlackout(models.Model):
 
 
 class DutyPreference(models.Model):
+    """A member's duty-scheduling preferences; one row per member.
+
+    ``dont_schedule`` and ``scheduling_suspended`` each keep the member out of
+    generated rosters, and ``suspended_reason`` explains a suspension.
+
+    The ``*_percent`` fields say how the member wants their duty split across
+    the roles they hold. A zero excludes the member from that role, unless
+    every role they hold is zero, in which case they are treated as fully
+    available for each.
+
+    ``max_assignments_per_month`` is a monthly rate that the roster
+    generators turn into a cap: the rate times the number of months being
+    generated, rounded up (0.5 is about once every two months over a longer
+    range). A rate of 0 blocks all assignments in the legacy generator; the
+    OR-Tools scheduler currently adds no cap for it. ``allow_weekend_double``
+    opts in to being scheduled on both days of a weekend, and
+    ``preferred_day`` is an optional preference for Saturday or Sunday.
+    """
+
     member = models.OneToOneField(Member, on_delete=models.CASCADE)
     preferred_day = models.CharField(
         max_length=10,
@@ -358,6 +383,13 @@ class MemberDutyQualification(models.Model):
 
 
 class DutyPairing(models.Model):
+    """A member's preference to be scheduled on duty with another member.
+
+    ``member`` is the one expressing the preference and ``pair_with`` the
+    member they would like to work with. The roster generators treat it as a
+    mutual preference between the two, not a requirement.
+    """
+
     member = models.ForeignKey(
         Member, on_delete=models.CASCADE, related_name="pairing_source"
     )
@@ -370,6 +402,12 @@ class DutyPairing(models.Model):
 
 
 class DutyAvoidance(models.Model):
+    """A rule that two members must not be scheduled on duty together.
+
+    The roster generators apply it in both directions, whichever of the two
+    is stored as ``member`` and which as ``avoid_with``.
+    """
+
     member = models.ForeignKey(
         Member, on_delete=models.CASCADE, related_name="avoid_source"
     )
@@ -382,6 +420,32 @@ class DutyAvoidance(models.Model):
 
 
 class DutyAssignment(models.Model):
+    """The duty crew for one operations day; one row per ``date``.
+
+    The crew is stored twice. The original columns (``duty_officer``,
+    ``assistant_duty_officer``, ``instructor``, ``tow_pilot``,
+    ``commercial_pilot`` and the two surge roles) remain, and each filled
+    column is mirrored as a ``DutyAssignmentRole`` row (``role_rows``), which
+    also carries any dynamic roles. A ``post_save`` signal calls
+    ``sync_role_rows_from_legacy_fields`` to refresh the mirror; writes that
+    bypass ``save()``, such as ``QuerySet.update``, do not.
+    ``get_member_for_role`` reads the role row first and falls back to the
+    column.
+
+    ``is_scheduled`` distinguishes a scheduled operations day from an ad-hoc
+    one; ``is_confirmed`` is only meaningful for ad-hoc days.
+    ``surge_notified`` and ``tow_surge_notified`` record that a notice asking
+    for a surge instructor or surge tow pilot has been sent, so that the
+    automatic notice is not sent again. The primary instructor's manual
+    surge request also sets ``surge_notified`` and can be re-sent regardless
+    of it.
+
+    ``DutySwapRequest`` and ``OpsIntent`` refer to a duty day by its date,
+    not by a foreign key to this model.
+
+    The model also defines the ``view_duty_delinquents`` permission.
+    """
+
     LEGACY_ROLE_TO_FIELD = {
         "instructor": "instructor",
         "duty_officer": "duty_officer",
@@ -952,6 +1016,13 @@ class DutySwapOffer(models.Model):
 
 
 class OpsIntent(models.Model):
+    """A member's stated plan to fly on a given date.
+
+    ``available_as`` is a list of activity keys from ``AVAILABLE_ACTIVITIES``;
+    older rows may hold the keys in ``LEGACY_ACTIVITY_LABELS``. ``glider`` and
+    ``notes`` are optional. There is at most one row per member and date.
+    """
+
     member = models.ForeignKey(Member, on_delete=models.CASCADE)
     date = models.DateField(db_index=True)
     # e.g. ["club_single", "club_two", "guest"]
