@@ -67,6 +67,11 @@ def biography_upload_path(instance, filename):
 
 
 class Biography(models.Model):
+    """A member's biography: optional HTML ``content`` and an uploaded image.
+
+    Each member has at most one biography.
+    """
+
     member = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     content = HTMLField(blank=True, null=True)
     uploaded_image = models.ImageField(
