@@ -57,6 +57,14 @@ class BillingPeriod(models.Model):
 
 
 class BillingPeriodEvent(models.Model):
+    """An audit record of a ``BillingPeriod`` being closed or reopened.
+
+    Each event stores the ``action``, the ``reason`` given for it and the
+    ``actor`` who performed it. ``actor`` is null when the period was closed
+    automatically by the configured close policy. Events are listed newest
+    first.
+    """
+
     class Action(models.TextChoices):
         CLOSED = "closed", "Closed"
         REOPENED = "reopened", "Reopened"
@@ -80,6 +88,26 @@ class BillingPeriodEvent(models.Model):
 
 
 class LedgerEntry(models.Model):
+    """One posted line in a member's billing ``Ledger``.
+
+    Entries are immutable. ``save`` refuses to update an existing row and
+    ``delete`` always raises, and database triggers reject queryset-level
+    updates and deletes as well. A mistake is corrected by posting a
+    ``REVERSAL`` entry that points at the original through ``reverses``.
+
+    ``kind`` says what the entry is and ``effect`` whether it is a debit or a
+    credit. ``amount`` is always positive; ``signed_amount`` gives it with a
+    sign. Charges and pending guest payments are debits; payments, credits
+    and guest remittances are credits. An opening balance may be either, and
+    a reversal takes the opposite effect of the entry it reverses.
+
+    Some kinds carry required links: a flight charge must reference its
+    ``flight``, and a guest remittance must reference, through ``remits``, the
+    pending guest payment it clears. ``source_key``, when set, is unique, and
+    a ledger holds at most one opening balance. These rules are enforced in
+    ``clean`` and by database constraints.
+    """
+
     class Kind(models.TextChoices):
         FLIGHT_CHARGE = "flight_charge", "Flight charge"
         MISC_CHARGE = "misc_charge", "Miscellaneous charge"
@@ -215,6 +243,18 @@ class LedgerEntry(models.Model):
         ]
 
     def clean(self):
+        """Validate the rules that depend on the entry's ``kind``.
+
+        Checks that the effect matches the kind, that flight charges, guest
+        payments, guest remittances and reversals carry the links and details
+        they require, and that a reversal mirrors its original (same ledger,
+        same amount, opposite effect). A reversal is accepted only when the
+        ``_service_created`` flag is set on the instance, which
+        ``billing.services.reverse_entry`` does.
+
+        Raises:
+            ValidationError: If any of those rules is broken.
+        """
         super().clean()
         debit_kinds = {
             self.Kind.FLIGHT_CHARGE,
@@ -269,16 +309,28 @@ class LedgerEntry(models.Model):
                 raise ValidationError("A reversal must have the opposite effect.")
 
     def save(self, *args, **kwargs):
+        """Insert a new entry after full validation.
+
+        Only the ledger row is written here; posting to the club books is
+        done by ``billing.services``, which is the intended way to create
+        entries.
+
+        Raises:
+            ValidationError: If the entry has already been saved (posted
+                entries cannot be edited) or fails validation.
+        """
         if self.pk:
             raise ValidationError("Posted billing entries cannot be edited.")
         self.full_clean()
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
+        """Always raise ``ValidationError``: posted entries cannot be deleted."""
         raise ValidationError("Posted billing entries cannot be deleted.")
 
     @property
     def signed_amount(self):
+        """The amount with a sign: positive for a debit, negative for a credit."""
         if self.effect == self.Effect.CREDIT:
             return -self.amount
         return self.amount
