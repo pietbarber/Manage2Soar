@@ -4,6 +4,7 @@ Signals for duty_roster app.
 Handles notifications when:
 - A student requests instruction (InstructionSlot created)
 - An instructor accepts/rejects a request (instructor_response changes)
+- A duty day is removed while swap requests for it are still open
 """
 
 import logging
@@ -11,10 +12,12 @@ import sys
 
 from django.apps import apps
 from django.conf import settings
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 
 from notifications.models import Notification
 from siteconfig.models import SiteConfiguration
@@ -544,3 +547,76 @@ def sync_assignment_role_rows_from_legacy(sender, instance, **kwargs):
         logger.exception(
             "Failed syncing normalized role rows for assignment %s", instance.pk
         )
+
+
+def _close_open_swap_requests_if_day_removed(removed_date):
+    """Cancel open swap requests for a date that no longer has a duty day.
+
+    Runs after commit so that a day deleted and recreated in one transaction
+    (roster publishing clears and rebuilds its date range) keeps its requests.
+    """
+    DutyAssignment = apps.get_model("duty_roster", "DutyAssignment")
+    DutySwapRequest = apps.get_model("duty_roster", "DutySwapRequest")
+
+    if DutyAssignment.objects.filter(date=removed_date).exists():
+        return
+
+    with transaction.atomic():
+        open_requests = list(
+            DutySwapRequest.objects.select_for_update().filter(
+                status="open", original_date=removed_date
+            )
+        )
+        for swap_request in open_requests:
+            swap_request.status = "cancelled"
+            swap_request.save(update_fields=["status", "updated_at"])
+
+            pending_offers = list(
+                swap_request.offers.select_for_update()
+                .filter(status="pending")
+                .select_related("offered_by")
+            )
+            responded_at = timezone.now()
+            for offer in pending_offers:
+                offer.status = "auto_declined"
+                offer.responded_at = responded_at
+                offer.save(update_fields=["status", "responded_at"])
+
+            message = (
+                f"The {swap_request.get_role_title()} swap request for "
+                f"{swap_request.original_date} was closed because that day is "
+                "no longer scheduled."
+            )
+            url = reverse(
+                "duty_roster:swap_request_detail",
+                kwargs={"request_id": swap_request.pk},
+            )
+            recipients = [swap_request.requester]
+            recipients.extend(offer.offered_by for offer in pending_offers)
+            for recipient in recipients:
+                _create_notification_if_not_exists(recipient, message, url=url)
+
+
+@receiver(post_delete, sender="duty_roster.DutyAssignment")
+def close_open_swap_requests_for_removed_day(sender, instance, **kwargs):
+    """Issue #1054: swap requests must not outlive their duty day.
+
+    DutySwapRequest references its duty day by date only, so no database
+    cascade applies. This covers every removal path: the ad-hoc cancel view,
+    the ad-hoc expiry job, roster publishing and Django admin.
+    """
+    if not is_safe_to_run_signals():
+        return
+
+    removed_date = instance.date
+
+    def _close():
+        try:
+            _close_open_swap_requests_if_day_removed(removed_date)
+        except Exception:
+            logger.exception(
+                "Failed closing open swap requests for removed duty day %s",
+                removed_date,
+            )
+
+    transaction.on_commit(_close)

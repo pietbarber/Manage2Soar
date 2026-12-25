@@ -359,6 +359,7 @@ Students request instruction through the duty roster UI. Instructors see pending
 - General broadcast (all eligible members) or direct request (specific member)
 - Emergency flag for urgent situations (IMSAFE, medical)
 - Status workflow (open → fulfilled/cancelled/expired)
+- Linked to its duty day by `original_date` only (no foreign key to `DutyAssignment`). A `post_delete` signal in `signals.py` cancels open requests, and auto-declines their pending offers, once the day's `DutyAssignment` is gone after the transaction commits.
 - Urgency calculation based on days until duty
 - Critical role identification (Tow Pilot, DO)
 
