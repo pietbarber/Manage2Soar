@@ -27,15 +27,17 @@ class QuestionCategory(models.Model):
 class Question(models.Model):
     """A multiple-choice question in the written-test question bank.
 
-    Each question belongs to a ``QuestionCategory`` and has four options
-    (A to D), one ``correct_answer``, an optional ``explanation`` and an
-    optional ``media`` attachment.
+    Each question belongs to a ``QuestionCategory`` and has up to four
+    options (A to D; the question-bank editor lets B to D be left empty), one
+    ``correct_answer``, an optional ``explanation`` and an optional ``media``
+    attachment.
 
-    ``qnum`` is the primary key. Numbers are handed out through
-    ``QuestionIdSequence`` and are never reused, even after a question is
-    deleted. Questions are normally retired (``is_retired``) rather than
-    deleted, so that templates and past attempts that reference them stay
-    intact.
+    ``qnum`` is the primary key. Questions created in the question-bank
+    editor get their number from ``QuestionIdSequence``, which never issues
+    the same number twice, even after a question is deleted; the Django admin
+    and the legacy import set ``qnum`` explicitly. Questions are normally
+    retired (``is_retired``) rather than deleted: deleting one removes it
+    from every template, and is blocked while any answer references it.
 
     The model also defines the ``can_manage_question_bank`` permission.
     """
@@ -181,7 +183,8 @@ class WrittenTestTemplate(models.Model):
 
     Questions are linked through ``WrittenTestTemplateQuestion``, which holds
     their order. ``pass_percentage`` is the minimum score needed to pass
-    (100% by default) and ``time_limit`` is optional.
+    (100% by default). ``time_limit`` is optional and is not currently
+    enforced when a test is taken.
 
     The model also defines the ``start_unassigned_written_test`` permission.
     """
@@ -338,8 +341,8 @@ class WrittenTestAnswer(models.Model):
     """A student's answer to one question in a ``WrittenTestAttempt``.
 
     Stores the option chosen and whether it was correct. An attempt has at
-    most one answer per question, and a question that has been answered
-    cannot be deleted.
+    most one answer per question, and a question cannot be deleted while any
+    answer references it.
     """
 
     attempt = models.ForeignKey(
@@ -359,9 +362,11 @@ class WrittenTestAnswer(models.Model):
 class WrittenTestAssignment(models.Model):
     """A written test assigned to a student, normally by an instructor.
 
-    A student can be assigned a given template only once. ``completed`` is
-    set when the student has taken the test, and ``attempt`` links to the
-    resulting ``WrittenTestAttempt``.
+    A student can be assigned a given template only once. ``completed`` and
+    ``attempt`` are set together when the student submits the test.
+    ``attempt`` is that first submitted ``WrittenTestAttempt``; later retakes
+    are not linked, and it becomes null if the attempt is deleted, while
+    ``completed`` stays true.
 
     The model also defines the
     ``delete_any_pending_written_test_assignment`` permission.
