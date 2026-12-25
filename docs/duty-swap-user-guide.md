@@ -172,9 +172,15 @@ The requester can still accept despite the warning (maybe plans changed).
 ### Automatic Expiry of Old Open Requests
 - If a request is still open after its duty date passes, the system automatically marks it as **Expired** during nightly processing.
 - This is different from **Cancelled**:
-  - **Cancelled** means you manually cancelled the request.
+  - **Cancelled** means you manually cancelled the request, or the duty day itself was removed (see below).
   - **Expired** means the system closed it because the date passed.
 - Any pending offers on that request are automatically closed.
+
+### When the Duty Day Is Removed
+- If the duty day a request belongs to is removed from the roster (for example, operations are cancelled or the day is deleted), any open request for that day is automatically marked **Cancelled** and disappears from the calendar.
+- Pending offers on that request are automatically declined.
+- The requester and anyone with a pending offer receive an in-app notification. No separate email is sent for the swap request.
+- If the roster is republished and the day is still on it, open requests for that day are left alone.
 
 ### Convert Direct to General
 If your direct request is declined:
