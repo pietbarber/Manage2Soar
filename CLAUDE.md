@@ -23,3 +23,20 @@ This repo has **git hooks and security checks** (bandit, black, isort, django-up
 - If a tool is denied, report the denial exactly.
 - Never silently remove redirection, pipelines, arguments, or command portions.
 - Verify every modification with Read or `git diff`.
+
+## Python documentation conventions
+
+- Use module, class, and function docstrings to document purpose and
+  non-obvious behavior.
+- For Django models, put the substantive description inside the class
+  docstring, rather than in a comment banner above the class.
+- Retain a three-line name-only banner above model classes for scanning,
+  following the style introduced in PR #1256.
+- Document important constraints, side effects, validation behavior,
+  and exceptions to normal behavior when relevant.
+- Do not repeat field definitions or narrate obvious code.
+- Use inline comments to explain implementation decisions and rationale.
+- When changing behavior, update the affected docstrings in the same change.
+- Verify documentation against the implementation; do not invent guarantees.
+- Apply this convention to new code and code materially changed by the task.
+  Do not rewrite unrelated documentation unless explicitly requested.
