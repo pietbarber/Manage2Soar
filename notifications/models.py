@@ -33,13 +33,16 @@ class NotificationQuerySet(models.QuerySet):
 class Notification(models.Model):
     """An in-app notification shown to one member.
 
-    ``message`` is the text and ``url`` an optional link to follow. ``read``
-    and ``dismissed`` record what the member has done with it; a dismissed
-    notification is no longer displayed. ``contact_submission`` optionally
-    ties the notification to a ``cms.VisitorContact`` submission.
+    ``message`` is the text and ``url`` an optional link to follow. A
+    ``dismissed`` notification is no longer displayed; the flag is set when
+    the member dismisses it, and by code that retires a notification that is
+    no longer relevant. ``read`` is a flag that the application does not
+    currently set. ``contact_submission`` optionally ties the notification to
+    a ``cms.VisitorContact`` submission.
 
     Member-facing lists should use ``Notification.objects.for_display(user)``,
-    which also applies the ``DISPLAY_WINDOW_DAYS`` window.
+    which returns that member's undismissed notifications from the last
+    ``DISPLAY_WINDOW_DAYS`` days.
     """
 
     user = models.ForeignKey(
