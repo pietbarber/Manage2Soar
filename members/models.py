@@ -67,7 +67,7 @@ def biography_upload_path(instance, filename):
 
 
 class Biography(models.Model):
-    """A member's biography: optional HTML ``content`` and an uploaded image.
+    """A member's biography: optional HTML ``content`` and an optional image.
 
     Each member has at most one biography.
     """
