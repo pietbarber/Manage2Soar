@@ -203,13 +203,16 @@ class DutyPreference(models.Model):
     generated rosters, and ``suspended_reason`` explains a suspension.
 
     The ``*_percent`` fields say how the member wants their duty split across
-    the roles they hold. If all of them are zero, the member is treated as
-    fully available for each of their roles.
+    the roles they hold. A zero excludes the member from that role, unless
+    every role they hold is zero, in which case they are treated as fully
+    available for each.
 
-    ``max_assignments_per_month`` is a monthly rate (0.5 means about once
-    every two months), ``allow_weekend_double`` opts in to being scheduled on
-    both days of a weekend, and ``preferred_day`` is an optional preference
-    for Saturday or Sunday.
+    ``max_assignments_per_month`` is a monthly rate that the roster
+    generators turn into a cap: the rate times the number of months being
+    generated, rounded up (0.5 is about once every two months over a longer
+    range; 0 means never). ``allow_weekend_double`` opts in to being
+    scheduled on both days of a weekend, and ``preferred_day`` is an optional
+    preference for Saturday or Sunday.
     """
 
     member = models.OneToOneField(Member, on_delete=models.CASCADE)
@@ -383,7 +386,7 @@ class DutyPairing(models.Model):
 
     ``member`` is the one expressing the preference and ``pair_with`` the
     member they would like to work with. The roster generators treat it as a
-    preference, not a requirement.
+    mutual preference between the two, not a requirement.
     """
 
     member = models.ForeignKey(
@@ -420,18 +423,22 @@ class DutyAssignment(models.Model):
 
     The crew is stored twice. The original columns (``duty_officer``,
     ``assistant_duty_officer``, ``instructor``, ``tow_pilot``,
-    ``commercial_pilot`` and the two surge roles) remain, and each is mirrored
-    as a ``DutyAssignmentRole`` row (``role_rows``), which also carries any
-    dynamic roles. ``sync_role_rows_from_legacy_fields`` keeps the mirror
-    aligned, and ``get_member_for_role`` reads a role from either place.
+    ``commercial_pilot`` and the two surge roles) remain, and each filled
+    column is mirrored as a ``DutyAssignmentRole`` row (``role_rows``), which
+    also carries any dynamic roles. A ``post_save`` signal calls
+    ``sync_role_rows_from_legacy_fields`` to refresh the mirror; writes that
+    bypass ``save()``, such as ``QuerySet.update``, do not.
+    ``get_member_for_role`` reads the role row first and falls back to the
+    column.
 
     ``is_scheduled`` distinguishes a scheduled operations day from an ad-hoc
     one; ``is_confirmed`` is only meaningful for ad-hoc days.
-    ``surge_notified`` and ``tow_surge_notified`` record that the surge emails
-    for instructors and tow pilots have been sent.
+    ``surge_notified`` and ``tow_surge_notified`` mark that the automatic
+    notice asking for a surge instructor or surge tow pilot has been
+    triggered, so that it is not repeated.
 
-    Records such as ``DutySwapRequest`` refer to a duty day by its date
-    rather than by a foreign key to this model.
+    ``DutySwapRequest`` and ``OpsIntent`` refer to a duty day by its date,
+    not by a foreign key to this model.
 
     The model also defines the ``view_duty_delinquents`` permission.
     """
