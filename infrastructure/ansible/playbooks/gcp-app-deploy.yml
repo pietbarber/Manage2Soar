@@ -75,6 +75,7 @@
   become: false
   gather_facts: true
   vars_files:
+    - ../group_vars/all/vault.yml
     - ../group_vars/gcp_app/vars.yml
     - ../group_vars/gcp_app/vault.yml
 
@@ -183,6 +184,7 @@
   become: false
   gather_facts: true
   vars_files:
+    - ../group_vars/all/vault.yml
     - ../group_vars/gcp_app/vars.yml
     - ../group_vars/gcp_app/vault.yml
 
