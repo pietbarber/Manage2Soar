@@ -433,9 +433,11 @@ class DutyAssignment(models.Model):
 
     ``is_scheduled`` distinguishes a scheduled operations day from an ad-hoc
     one; ``is_confirmed`` is only meaningful for ad-hoc days.
-    ``surge_notified`` and ``tow_surge_notified`` mark that the automatic
-    notice asking for a surge instructor or surge tow pilot has been
-    triggered, so that it is not repeated.
+    ``surge_notified`` and ``tow_surge_notified`` record that a notice asking
+    for a surge instructor or surge tow pilot has been sent, so that the
+    automatic notice is not sent again. The primary instructor's manual
+    surge request also sets ``surge_notified`` and can be re-sent regardless
+    of it.
 
     ``DutySwapRequest`` and ``OpsIntent`` refer to a duty day by its date,
     not by a foreign key to this model.
