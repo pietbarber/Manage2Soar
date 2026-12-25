@@ -1,4 +1,5 @@
 from datetime import timedelta
+from html.parser import HTMLParser
 
 import pytest
 from django.urls import reverse
@@ -16,6 +17,34 @@ from instructors.models import (
 )
 from members.models import Member
 from siteconfig.models import MembershipStatus
+
+
+class _PrintVisibilityParser(HTMLParser):
+    """Record, per link href and per <h2>, whether an ancestor is print-hidden."""
+
+    VOID_TAGS = {"br", "hr", "img", "input", "link", "meta"}
+
+    def __init__(self):
+        super().__init__()
+        self._stack = []
+        self.link_hidden = {}
+        self.h2_hidden = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        hidden = "d-print-none" in (attrs.get("class") or "").split()
+        inherited = bool(self._stack and self._stack[-1][1])
+        if tag == "a" and attrs.get("href"):
+            self.link_hidden[attrs["href"]] = hidden or inherited
+        if tag == "h2":
+            self.h2_hidden.append(hidden or inherited)
+        if tag not in self.VOID_TAGS:
+            self._stack.append((tag, hidden or inherited))
+
+    def handle_endtag(self, tag):
+        while self._stack:
+            if self._stack.pop()[0] == tag:
+                break
 
 
 @pytest.mark.django_db
@@ -251,3 +280,27 @@ class TestMemberInstructionRecordEmptyEssayEdit:
             args=[self.student.pk, report_date.strftime("%Y-%m-%d")],
         )
         assert edit_url not in content
+
+    def test_header_navigation_is_hidden_when_printing(self, client):
+        """Issue #1234: header buttons are screen-only; the title still prints."""
+        client.force_login(self.instructor)
+        response = client.get(
+            reverse("instructors:member_instruction_record", args=[self.student.pk])
+        )
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        parser = _PrintVisibilityParser()
+        parser.feed(content)
+
+        nav_urls = [
+            reverse("instructors:log_ground_instruction")
+            + f"?student_id={self.student.pk}",
+            reverse("instructors:member_training_grid", args=[self.student.pk]),
+            reverse("instructors:member_logbook_member", args=[self.student.pk]),
+        ]
+        for url in nav_urls:
+            assert parser.link_hidden.get(url) is True, url
+
+        assert "Instruction Record for" in content
+        assert parser.h2_hidden and parser.h2_hidden[0] is False
