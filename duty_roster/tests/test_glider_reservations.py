@@ -10,7 +10,7 @@ Tests cover:
 - Views and URLs
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -102,10 +102,26 @@ def private_glider(db):
     )
 
 
+# Largest offset any test adds to ``future_date``, with headroom.
+FUTURE_DATE_WINDOW_DAYS = 30
+
+
 @pytest.fixture
 def future_date():
-    """Return a date in the future."""
-    return timezone.now().date() + timedelta(days=7)
+    """Return a future date whose following 30 days stay in one calendar year.
+
+    Reservation limits are counted per calendar year, and tests book several
+    days starting from this date. A plain "today + 7 days" straddles 1 January
+    when the suite runs in December, splitting the bookings across two years
+    (issue #1244). When the window would cross the year end, start it on
+    1 January instead. Tests that check a yearly count or limit pass
+    ``future_date.year`` rather than relying on the current year.
+    """
+    candidate = timezone.now().date() + timedelta(days=7)
+    window_end = candidate + timedelta(days=FUTURE_DATE_WINDOW_DAYS)
+    if window_end.year != candidate.year:
+        candidate = date(candidate.year + 1, 1, 1)
+    return candidate
 
 
 class TestGliderReservationModel:
@@ -170,7 +186,7 @@ class TestGliderReservationModel:
     def test_yearly_count(self, site_config, member, glider, future_date):
         """Test yearly reservation count tracking."""
         # No reservations initially
-        assert GliderReservation.get_member_yearly_count(member) == 0
+        assert GliderReservation.get_member_yearly_count(member, future_date.year) == 0
 
         # Create a reservation
         GliderReservation.objects.create(
@@ -180,7 +196,7 @@ class TestGliderReservationModel:
             reservation_type="solo",
             time_preference="morning",
         )
-        assert GliderReservation.get_member_yearly_count(member) == 1
+        assert GliderReservation.get_member_yearly_count(member, future_date.year) == 1
 
         # Cancelled reservations don't count
         GliderReservation.objects.create(
@@ -191,7 +207,7 @@ class TestGliderReservationModel:
             time_preference="afternoon",
             status="cancelled",
         )
-        assert GliderReservation.get_member_yearly_count(member) == 1
+        assert GliderReservation.get_member_yearly_count(member, future_date.year) == 1
 
     def test_reservations_by_year(self, site_config, member, glider, future_date):
         """Test getting reservations grouped by year."""
@@ -255,7 +271,9 @@ class TestGliderReservationModel:
     ):
         """Test reservation limit enforcement."""
         # Can reserve initially
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is True
 
         # Create max reservations
@@ -269,7 +287,9 @@ class TestGliderReservationModel:
             )
 
         # Now at limit
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is False
         assert "limit" in message.lower()
 
@@ -291,7 +311,9 @@ class TestGliderReservationModel:
             )
 
         # Can still reserve
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is True
 
     def test_reservations_disabled(self, site_config, member):
@@ -1750,7 +1772,9 @@ class TestConcurrentReservations:
             )
 
         # Verify member can still make one more reservation
-        count_before = GliderReservation.get_member_yearly_count(member)
+        count_before = GliderReservation.get_member_yearly_count(
+            member, future_date.year
+        )
         assert count_before == site_config.max_reservations_per_year - 1
 
         # Create and validate a form (use a different day in the same year)
@@ -1782,7 +1806,9 @@ class TestConcurrentReservations:
         ), f"Reservation {reservation.pk} not found in database"
 
         # Verify member is now at limit
-        count_after = GliderReservation.get_member_yearly_count(member)
+        count_after = GliderReservation.get_member_yearly_count(
+            member, future_date.year
+        )
         all_reservations = list(
             GliderReservation.objects.filter(
                 member=member, status__in=["confirmed", "completed"]
@@ -1826,7 +1852,9 @@ class TestConcurrentReservations:
             res.cancel(reason="Testing")
 
         # Should still be able to create new reservation
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is True
 
         # Create new reservation should succeed
@@ -1895,7 +1923,9 @@ class TestMarkCompletedAndNoShow:
             res.mark_completed()
 
         # Should be at limit
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is False
         assert "limit" in message.lower()
 
@@ -1915,7 +1945,9 @@ class TestMarkCompletedAndNoShow:
             res.mark_no_show()
 
         # Should still be able to reserve (no-shows don't count)
-        can_reserve, message = GliderReservation.can_member_reserve(member)
+        can_reserve, message = GliderReservation.can_member_reserve(
+            member, year=future_date.year
+        )
         assert can_reserve is True
 
 
