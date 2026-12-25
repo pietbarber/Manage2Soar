@@ -578,8 +578,8 @@ class SiteConfiguration(models.Model):
     """The club-wide settings for this site; only one row may exist.
 
     Holds the club's identity and branding, its timezone and canonical URL,
-    and the settings and feature switches used by the other apps. Each
-    field's ``help_text`` describes what it controls.
+    and the settings and feature switches used by the other apps. Most
+    fields carry a ``help_text`` describing what they control.
 
     Saving or deleting the row clears the cached copies of the configuration.
     Saving with a new or changed ``club_logo`` also regenerates the favicon
@@ -1354,8 +1354,9 @@ class SiteConfiguration(models.Model):
             ValidationError: If another ``SiteConfiguration`` row exists, or
                 if a setting is invalid. The checks cover the surge
                 thresholds, quick altitude buttons, canonical URL, club
-                timezone, accounting, new-member status, Turnstile hostnames
-                and the operational period formats, among others.
+                timezone, accounting (which requires the billing app),
+                new-member status, Turnstile hostnames and the operational
+                period formats, among others.
         """
         if SiteConfiguration.objects.exclude(id=self.id).exists():
             raise ValidationError("Only one SiteConfiguration instance allowed.")
@@ -1522,8 +1523,9 @@ class SiteConfiguration(models.Model):
         configuration is cleared. If ``club_logo`` is new or has changed, the
         favicon and PWA icon are regenerated from it, and if the logo has been
         removed they are deleted. A missing PWA icon is also generated for an
-        existing logo. A failure in any of this is logged and does not undo
-        the save.
+        existing logo. Errors while reading the logo or writing or deleting
+        the icon files are logged rather than raised; cache errors and
+        storage existence checks are not caught.
         """
         self.full_clean()
         is_new_logo = False
