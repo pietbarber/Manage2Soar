@@ -388,6 +388,8 @@
         gke_deployment_name: "django-app-{{ tenant.prefix }}"
         gke_service_name: "django-app-{{ tenant.prefix }}"
         gke_secret_name: "manage2soar-env-{{ tenant.prefix }}"
+        gke_turnstile_encryption_key: >-
+          {{ lookup('vars', 'vault_turnstile_encryption_key_' + tenant.prefix, default='') }}
         # Pass shared image tag to role as gke_image_tag (role's expected input variable)
         gke_image_tag: "{{ gke_shared_image_tag | trim }}"
         gke_build_image: false # Already built above
@@ -416,7 +418,7 @@
         loop_var: tenant
         label: "{{ tenant.prefix }}"
       when: not ansible_check_mode
-      tags: [deploy, ingress, tls, cert-cleanup, healthcheck, migrations]
+      tags: [deploy, secrets, ingress, tls, cert-cleanup, healthcheck, migrations]
 
     - name: Wait for all tenant rollouts in parallel
       ansible.builtin.shell: |
