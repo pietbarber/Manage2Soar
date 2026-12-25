@@ -657,8 +657,8 @@ def upload_document_to(instance, filename):
 class Document(models.Model):
     """A file attached to a CMS ``Page``.
 
-    ``title`` is optional; documents are listed by title and then file name.
-    ``file_size_bytes`` caches the file's size so that rendering a page does
+    ``title`` is optional; the default ordering is by title (untitled first)
+    and then by stored file path. ``file_size_bytes`` caches the file's size so that rendering a page does
     not have to ask storage for it, and ``save`` keeps it current.
     """
 
@@ -771,7 +771,10 @@ class Document(models.Model):
 
     @property
     def extension(self):
-        """The text after the last dot in the file name, in lower case."""
+        """The text after the last dot in the stored file name, in lower case.
+
+        If the name contains no dot, the whole lower-cased name is returned.
+        """
         return (self.file.name or "").split(".")[-1].lower()
 
 
@@ -805,10 +808,12 @@ class ExternalPdfCache(models.Model):
 
 
 class HomePageContent(models.Model):
-    """Editable HTML content for a site page, for one audience.
+    """An editable HTML block for the home page or the site footer.
 
-    A page is identified by its unique ``slug``, and ``audience`` says whether
-    it is shown to the public or to logged-in members. Its gallery images are
+    Rows are not routed by URL. The home page view and the footer context
+    processor each look one up by a fixed ``slug`` and ``audience`` pair, with
+    separate rows for public visitors and for members. ``audience`` is part
+    of that lookup key, not an access check. Gallery images are
     ``HomePageImage`` rows (``images``). Saving repairs YouTube embeds in the
     content when it has changed.
     """
@@ -891,13 +896,15 @@ class HomePageImage(models.Model):
 
 # Site Feedback Model for Issue #117
 class SiteFeedback(models.Model):
-    """Feedback about the site submitted by a logged-in user.
+    """Feedback about the site submitted by a user (``user``).
 
     ``feedback_type`` is a bug report, feature request, help request or
     other, and ``referring_url`` records the page it was sent from.
-    ``status`` moves from open through in progress to resolved or closed.
-    ``admin_response`` and ``responded_by`` hold the reply, and
-    ``resolved_at`` is stamped automatically on save.
+    ``status`` is one of open (the default), in progress, resolved or closed;
+    no order of transitions is enforced. ``admin_response`` and
+    ``responded_by`` hold the reply. ``resolved_at`` is set by ``save`` when
+    the status is resolved and no time is recorded yet; queryset updates,
+    such as the admin bulk actions, bypass ``save`` and do not set it.
     """
 
     FEEDBACK_TYPE_CHOICES = [
@@ -958,7 +965,7 @@ class SiteFeedback(models.Model):
         return f"{self.get_feedback_type_display()}: {self.subject} - {self.user.full_display_name}"
 
     def save(self, *args, **kwargs):
-        """Save, stamping ``resolved_at`` the first time the status is resolved."""
+        """Save, setting ``resolved_at`` if the status is resolved and it is unset."""
         # Auto-set resolved_at when status changes to resolved
         if self.status == "resolved" and not self.resolved_at:
             from django.utils import timezone
