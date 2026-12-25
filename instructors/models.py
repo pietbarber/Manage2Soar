@@ -1,3 +1,12 @@
+"""Models for flight and ground instruction.
+
+Covers the training syllabus (``TrainingPhase``, ``TrainingLesson``,
+``SyllabusDocument``), the records instructors write (``InstructionReport``
+and ``GroundInstruction``, each with per-lesson scores), club qualifications
+(``ClubQualificationType``, ``MemberQualification`` and the permission grants
+tied to them), and the cached ``StudentProgressSnapshot``.
+"""
+
 import re
 
 from django.core.exceptions import ValidationError
@@ -22,20 +31,12 @@ SCORE_CHOICES = [
 ]
 
 
-####################################################
-# TrainingPhase model
-#
-# Represents a grouping phase in the training syllabus, such as "Before We Fly".
-# Each phase has a numeric order and a human-readable name.
-#
-# Fields:
-# - number: Ordering index for the phase.
-# - name: Title of the phase.
-#
-# Methods:
-# - __str__: Returns a string combining number and name.
-####################################################
 class TrainingPhase(models.Model):
+    """A group of lessons in the training syllabus, such as "Before We Fly".
+
+    Phases are ordered by ``number``; ``name`` is the title shown to members.
+    """
+
     number = models.PositiveSmallIntegerField()
     name = models.CharField(max_length=100)
 
@@ -44,29 +45,6 @@ class TrainingPhase(models.Model):
 
     def __str__(self):
         return f"{self.number} – {self.name}"
-
-
-####################################################
-# TrainingLesson model
-#
-# Defines an individual lesson in the syllabus.
-# Lessons include codes, titles, detailed HTML content, and references
-# to FAA requirements for solo or private certification.
-#
-# Fields:
-# - code: Unique short identifier (e.g., "2l").
-# - title: Lesson title (e.g., "Normal Landing").
-# - description: Full HTML content of the lesson.
-# - far_requirement: Text of the FAR citation for solo requirements.
-# - pts_reference: Text of the PTS citation for private rating requirements.
-# - phase: Link to TrainingPhase; may be null for unphased lessons.
-# - created_at, updated_at: Timestamps for audit.
-#
-# Methods:
-# - is_required_for_solo: True if far_requirement is non-empty.
-# - is_required_for_private: True if pts_reference is non-empty.
-# - __str__: Returns code and title.
-####################################################
 
 
 def generate_sort_key(code: str) -> str:
@@ -99,6 +77,22 @@ def generate_sort_key(code: str) -> str:
 
 
 class TrainingLesson(models.Model):
+    """An individual lesson in the training syllabus.
+
+    A lesson has a short unique ``code`` (e.g. "2l"), a ``title``, full HTML
+    ``description`` content, and an optional ``phase``; lessons with no phase
+    are allowed.
+
+    ``far_requirement`` holds the FAR citation that makes the lesson a solo
+    requirement, and ``pts_reference`` the citation that makes it a private
+    rating requirement. A lesson counts as required when the matching field is
+    non-empty.
+
+    ``sort_key`` is derived from ``code`` on every save (see
+    ``generate_sort_key``) and is the default ordering, so "1.2" sorts before
+    "1.10".
+    """
+
     code = models.CharField(max_length=5, unique=True)  # e.g., "2l"
     title = models.CharField(max_length=100)  # e.g., "Normal Landing"
     description = HTMLField(blank=True)  # full lesson content from .shtml
@@ -134,37 +128,30 @@ class TrainingLesson(models.Model):
         ordering = ["sort_key"]
 
     def save(self, *args, **kwargs):
+        """Save the lesson, regenerating ``sort_key`` from ``code`` first."""
         # Auto-generate sort_key from code before saving
         self.sort_key = generate_sort_key(self.code)
         super().save(*args, **kwargs)
 
     def is_required_for_solo(self):
+        """Return True if the lesson has a FAR citation for solo."""
         return bool(self.far_requirement)
 
     def is_required_for_private(self):
+        """Return True if the lesson has a citation for the private rating."""
         return bool(self.pts_reference)
 
     def __str__(self):
         return f"{self.code} – {self.title}"
 
 
-####################################################
-# SyllabusDocument model
-#
-# Stores HTML documents associated with the syllabus, such as a header
-# or supplemental materials. Documents are identified by a slug.
-#
-# Fields:
-# - slug: Unique key for retrieval (e.g., 'header').
-# - title: Human-friendly document title.
-# - content: Full HTML content.
-#
-# Methods:
-# - __str__: Returns the document title.
-####################################################
-
-
 class SyllabusDocument(models.Model):
+    """An HTML document that accompanies the syllabus.
+
+    Used for content such as the syllabus header or supplemental materials.
+    Documents are looked up by their unique ``slug`` (e.g. "header").
+    """
+
     slug = models.SlugField(unique=True)  # e.g. 'header', 'materials'
     title = models.CharField(max_length=200)
     content = HTMLField()
@@ -173,26 +160,15 @@ class SyllabusDocument(models.Model):
         return self.title
 
 
-####################################################
-# InstructionReport model
-#
-# Records instructor evaluations after a flight session or simulator.
-# Each report is unique per student, instructor, and flight date.
-#
-# Fields:
-# - student: Student member.
-# - instructor: Instructor member.
-# - report_date: Date of the session.
-# - report_text: HTML summary or essay.
-# - simulator: Flag indicating a simulator session.
-# - created_at, updated_at: Audit timestamps.
-#
-# Methods:
-# - __str__: Returns a summary string of student, date, and instructor.
-####################################################
-
-
 class InstructionReport(models.Model):
+    """An instructor's evaluation of a student after a flight or simulator session.
+
+    There is at most one report per student, instructor and ``report_date``.
+    ``report_text`` is the instructor's HTML summary or essay, and
+    ``simulator`` marks a simulator session. Per-lesson scores are stored as
+    ``LessonScore`` rows (``lesson_scores``).
+    """
+
     student = models.ForeignKey(
         Member, on_delete=models.CASCADE, related_name="instruction_reports"
     )
@@ -222,20 +198,14 @@ class InstructionReport(models.Model):
         )
 
 
-####################################################
-# LessonScore model
-#
-# Links an InstructionReport to individual TrainingLessons with a score.
-# Scores reflect proficiency levels from introduction to checkride standard.
-#
-# Fields:
-# - report: Reference to the InstructionReport.
-# - lesson: Reference to the TrainingLesson.
-# - score: Choice field from SCORE_CHOICES.
-####################################################
-
-
 class LessonScore(models.Model):
+    """The score a student earned on one lesson in an ``InstructionReport``.
+
+    ``score`` is one of ``SCORE_CHOICES``, from "Introduced" through
+    "Checkride Standard", plus "Needs Attention". A report holds at most one
+    score per lesson.
+    """
+
     report = models.ForeignKey(
         InstructionReport, on_delete=models.CASCADE, related_name="lesson_scores"
     )
@@ -247,27 +217,15 @@ class LessonScore(models.Model):
         ordering = ["lesson__code"]
 
 
-####################################################
-# GroundInstruction model
-#
-# Logs non-flight instruction sessions, including ground briefs and simulator.
-# Sessions can include optional duration and location metadata.
-#
-# Fields:
-# - student: Student member.
-# - instructor: Instructor member.
-# - date: Date of the session.
-# - location: Optional location description.
-# - duration: Optional duration of session.
-# - notes: HTML notes from instructor.
-# - created_at, updated_at: Audit timestamps.
-#
-# Methods:
-# - __str__: Summary with date, student, and instructor.
-####################################################
-
-
 class GroundInstruction(models.Model):
+    """A non-flight instruction session, such as a briefing or simulator time.
+
+    ``location``, ``duration`` and the instructor's HTML ``notes`` are all
+    optional. Per-lesson scores are stored as ``GroundLessonScore`` rows
+    (``lesson_scores``). The model also defines the
+    ``can_manage_ground_instruction`` permission.
+    """
+
     student = models.ForeignKey(
         Member, on_delete=models.CASCADE, related_name="ground_sessions"
     )
@@ -296,23 +254,13 @@ class GroundInstruction(models.Model):
         return f"{self.date} – {self.student} w/ {self.instructor}"
 
 
-####################################################
-# GroundLessonScore model
-#
-# Records lesson-level scores for GroundInstruction sessions.
-# Similar to LessonScore but for non-flight instruction.
-#
-# Fields:
-# - session: Reference to GroundInstruction.
-# - lesson: Reference to TrainingLesson.
-# - score: Choice field from SCORE_CHOICES.
-#
-# Methods:
-# - __str__: Returns lesson code and score display.
-####################################################
-
-
 class GroundLessonScore(models.Model):
+    """The score a student earned on one lesson in a ``GroundInstruction``.
+
+    The ground-session counterpart of ``LessonScore``, using the same
+    ``SCORE_CHOICES``. A session holds at most one score per lesson.
+    """
+
     session = models.ForeignKey(
         "GroundInstruction", on_delete=models.CASCADE, related_name="lesson_scores"
     )
@@ -327,24 +275,20 @@ class GroundLessonScore(models.Model):
         return f"{self.lesson.code} – {self.get_score_display()}"
 
 
-####################################################
-# ClubQualificationType model
-#
-# Defines types of club qualifications (e.g., CFI, ASK-Back). Each type may
-# include an icon and tooltip, and apply to students, rated pilots, or both.
-#
-# Fields:
-# - code: Unique identifier.
-# - name: Human-friendly name.
-# - icon: Optional image for UI.
-# - applies_to: Scope of qualification.
-# - is_obsolete: Soft-delete flag.
-# - tooltip: Text description for UI hints.
-
-####################################################
-
-
 class ClubQualificationType(models.Model):
+    """A kind of club qualification, such as "CFI" or "ASK-Back".
+
+    Each type has a unique ``code``, a display ``name``, and an optional
+    ``icon`` and ``tooltip`` for the UI. ``applies_to`` says whether it is for
+    students, rated pilots or both, and ``is_obsolete`` retires a type without
+    deleting it.
+
+    ``permission_group`` optionally links the type to a Group whose custom
+    action permissions apply to members while they hold the qualification.
+    ``clean`` restricts which Groups qualify, and ``save`` always runs full
+    validation.
+    """
+
     # e.g. 'CFI', 'ASK-Back'
     code = models.CharField(max_length=30, unique=True)
     name = models.CharField(max_length=100)  # Human-friendly name
@@ -373,6 +317,13 @@ class ClubQualificationType(models.Model):
         return self.name
 
     def clean(self):
+        """Validate ``permission_group`` as a qualification permission bundle.
+
+        Raises:
+            ValidationError: If the Group is not opted in as a qualification
+                bundle, is built-in, protected or system-managed, or holds any
+                permission outside ``QUALIFICATION_ALLOWED_PERMISSIONS``.
+        """
         super().clean()
         if not self.permission_group_id:
             return
@@ -412,6 +363,7 @@ class ClubQualificationType(models.Model):
             )
 
     def save(self, *args, **kwargs):
+        """Run ``full_clean`` and then save, so validation cannot be skipped."""
         self.full_clean()
         return super().save(*args, **kwargs)
 
@@ -431,6 +383,13 @@ class QualificationPermissionGrant(models.Model):
         ]
 
     def clean(self):
+        """Validate that the grant is an approved, already-assigned permission.
+
+        Raises:
+            ValidationError: If the permission is not in
+                ``QUALIFICATION_ALLOWED_PERMISSIONS``, or is not already
+                assigned to ``group``.
+        """
         super().clean()
         permission_name = (
             f"{self.permission.content_type.app_label}.{self.permission.codename}"
@@ -455,28 +414,20 @@ class QualificationPermissionGrant(models.Model):
             )
 
     def save(self, *args, **kwargs):
+        """Run ``full_clean`` and then save, so validation cannot be skipped."""
         self.full_clean()
         return super().save(*args, **kwargs)
 
 
-####################################################
-# MemberQualification model
-#
-# Links a Member to a ClubQualificationType with a status and metadata.
-# Tracks award date, expiration, and whether it was imported from legacy data.
-#
-# Fields:
-# - member: Reference to Member.
-# - qualification: Reference to ClubQualificationType.
-# - is_qualified: Current qualification status.
-# - instructor: Issuing instructor (optional).
-# - date_awarded, expiration_date: Temporal fields.
-# - notes: Optional text.
-# - imported: Flag for legacy import.
-####################################################
-
-
 class MemberQualification(models.Model):
+    """A member's status for one ``ClubQualificationType``.
+
+    A member has at most one row per qualification type. ``is_qualified`` is
+    the current status; ``instructor`` (optional) is who issued it, and
+    ``date_awarded`` and ``expiration_date`` are optional. ``imported`` marks
+    rows that came from the legacy data import.
+    """
+
     member = models.ForeignKey(Member, on_delete=models.CASCADE)
     qualification = models.ForeignKey(ClubQualificationType, on_delete=models.CASCADE)
     is_qualified = models.BooleanField(default=True)
@@ -500,23 +451,16 @@ class MemberQualification(models.Model):
         return f"{self.member} – {self.qualification.code}"
 
 
-####################################################
-# StudentProgressSnapshot model
-#
-# Precomputed summary of a student’s progress for fast dashboard rendering.
-# Stores percentages of completed solo and checkride lessons, total sessions,
-# and timestamp of last update.
-#
-# Fields:
-# - student: OneToOne reference to Member.
-# - solo_progress: Float [0.0–1.0] percent complete for solo.
-# - checkride_progress: Float [0.0–1.0] percent complete for rating.
-# - sessions: Integer total of ground + flight instruction sessions.
-# - last_updated: Timestamp auto-updated on save.
-####################################################
-
-
 class StudentProgressSnapshot(models.Model):
+    """Precomputed summary of a student's progress, for fast dashboards.
+
+    One row per student. ``solo_progress`` and ``checkride_progress`` are
+    fractions from 0.0 to 1.0 of the solo and rating requirements completed,
+    and ``sessions`` is the total number of flight and ground instruction
+    sessions. Rows are recomputed by ``instructors.utils`` when instruction
+    records change, not edited directly.
+    """
+
     student = models.OneToOneField(Member, on_delete=models.CASCADE)
     solo_progress = models.FloatField(default=0.0)  # 0.0 to 1.0
     checkride_progress = models.FloatField(default=0.0)  # 0.0 to 1.0
