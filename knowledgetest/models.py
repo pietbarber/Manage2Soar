@@ -12,6 +12,8 @@ from utils.upload_entropy import upload_written_test_media
 
 
 class QuestionCategory(models.Model):
+    """A category of written-test questions, keyed by a short ``code``."""
+
     code = models.CharField(max_length=10, primary_key=True)
     description = models.CharField(max_length=255)
 
@@ -23,6 +25,23 @@ class QuestionCategory(models.Model):
 
 
 class Question(models.Model):
+    """A multiple-choice question in the written-test question bank.
+
+    Each question belongs to a ``QuestionCategory`` and has up to four
+    options (A to D; the question-bank editor lets B to D be left empty), one
+    ``correct_answer``, an optional ``explanation`` and an optional ``media``
+    attachment.
+
+    ``qnum`` is the primary key. Questions created in the question-bank
+    editor get their number from ``QuestionIdSequence``, which never issues
+    the same number twice, even after a question is deleted; the Django admin
+    and the legacy import set ``qnum`` explicitly. Questions are normally
+    retired (``is_retired``) rather than deleted: deleting one removes it
+    from every template, and is blocked while any answer references it.
+
+    The model also defines the ``can_manage_question_bank`` permission.
+    """
+
     qnum = models.IntegerField(primary_key=True)
     category = models.ForeignKey(
         QuestionCategory, db_column="code", to_field="code", on_delete=models.CASCADE
@@ -160,6 +179,16 @@ class QuestionIdSequence(models.Model):
 
 
 class WrittenTestTemplate(models.Model):
+    """A written test: a named, ordered set of questions with a pass mark.
+
+    Questions are linked through ``WrittenTestTemplateQuestion``, which holds
+    their order. ``pass_percentage`` is the minimum score needed to pass
+    (100% by default). ``time_limit`` is optional and is not currently
+    enforced when a test is taken.
+
+    The model also defines the ``start_unassigned_written_test`` permission.
+    """
+
     name = models.CharField(max_length=100)
     description = models.TextField(blank=True)
     questions = models.ManyToManyField(
@@ -195,6 +224,11 @@ class WrittenTestTemplate(models.Model):
 
 
 class WrittenTestTemplateQuestion(models.Model):
+    """Places a ``Question`` in a ``WrittenTestTemplate`` at a given ``order``.
+
+    A question can appear at most once in a template.
+    """
+
     template = models.ForeignKey(WrittenTestTemplate, on_delete=models.CASCADE)
     question = models.ForeignKey(Question, on_delete=models.CASCADE)
     order = models.PositiveIntegerField(default=0)
@@ -304,6 +338,13 @@ class WrittenTestAttempt(models.Model):
 
 
 class WrittenTestAnswer(models.Model):
+    """A student's answer to one question in a ``WrittenTestAttempt``.
+
+    Stores the option chosen and whether it was correct. An attempt has at
+    most one answer per question, and a question cannot be deleted while any
+    answer references it.
+    """
+
     attempt = models.ForeignKey(
         WrittenTestAttempt, related_name="answers", on_delete=models.CASCADE
     )
@@ -319,6 +360,18 @@ class WrittenTestAnswer(models.Model):
 
 
 class WrittenTestAssignment(models.Model):
+    """A written test assigned to a student, normally by an instructor.
+
+    A student can be assigned a given template only once. ``completed`` and
+    ``attempt`` are set together when the student submits the test.
+    ``attempt`` is that first submitted ``WrittenTestAttempt``; later retakes
+    are not linked, and it becomes null if the attempt is deleted, while
+    ``completed`` stays true.
+
+    The model also defines the
+    ``delete_any_pending_written_test_assignment`` permission.
+    """
+
     template = models.ForeignKey(
         WrittenTestTemplate, on_delete=models.CASCADE, related_name="assignments"
     )
