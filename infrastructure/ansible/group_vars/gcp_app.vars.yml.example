@@ -130,12 +130,17 @@ mail_domain: "manage2soar.com"
 # ============================================================
 # CLOUDFLARE TURNSTILE (OPTIONAL)
 # ============================================================
-# The optional Cloudflare Turnstile spam check on the Contact Us form
-# (issue #1099) reads its secret from the CLOUDFLARE_TURNSTILE_SECRET_KEY
-# environment variable. Store the real value in the vault file
-# (gcp_app.vault.yml) as: vault_cloudflare_turnstile_secret_key
-# The k8s-secrets template only emits the variable when it is defined, so
-# leaving it out is safe for deployments that do not use Turnstile.
+# The Cloudflare Turnstile secret for the Contact Us form (issue #1099) is
+# entered per tenant in the admin (SiteConfiguration) and stored encrypted.
+# The CLOUDFLARE_TURNSTILE_SECRET_KEY environment variable is a legacy
+# import source only: migration siteconfig.0065 reads it once to encrypt an
+# existing value into the database. If you are seeding a pre-existing secret
+# during the upgrade, store it in the vault file (gcp_app.vault.yml) as:
+# vault_cloudflare_turnstile_secret_key; the k8s-secrets template only emits
+# the variable when it is defined, so new deployments can leave it out.
+# The encryption key for the stored secret is a SEPARATE vault variable,
+# vault_turnstile_encryption_key (master vault; see localhost.vault.yml.example).
+# Generate it ONCE per deployment; playbooks never regenerate it.
 # Setup and troubleshooting: docs/turnstile-contact-protection.md
 
 # ============================================================

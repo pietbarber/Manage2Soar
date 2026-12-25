@@ -216,6 +216,8 @@ Add your secrets (the editor will open):
 ansible_become_password: "your-sudo-password"
 vault_postgresql_password: "generate-strong-password"
 vault_django_secret_key: "generate-50-char-secret"
+# Only when the club uses Contact Us Turnstile (issue #1099):
+# vault_turnstile_encryption_key: "generate-once-fernet-key"
 ```
 
 Generate secure values:
@@ -226,6 +228,11 @@ openssl rand -base64 32
 
 # Django secret key
 python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+
+# Turnstile credential encryption key (issue #1099). Generate ONCE per
+# deployment and back it up: playbooks never regenerate it, and rotating it
+# requires re-encrypting stored credentials (docs/turnstile-contact-protection.md).
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 ### Step 6: Test Connection

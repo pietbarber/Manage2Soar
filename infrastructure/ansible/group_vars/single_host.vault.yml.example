@@ -48,6 +48,13 @@ vault_django_secret_key: "CHANGE_ME_generate-with-django-utils"
 # Generate with: openssl rand -hex 32
 # vault_m2s_api_key: "your-random-api-key"
 
+# Optional: Fernet key that encrypts the Turnstile secret stored in the
+# database (issue #1099). Generate ONCE per deployment; playbooks never
+# regenerate it. See docs/turnstile-contact-protection.md.
+# Generate with:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# vault_turnstile_encryption_key: "REPLACE-WITH-FERNET-ENCRYPTION-KEY"
+
 # ============================================================
 # OPTIONAL POSTFIX RELAY SECRETS
 # ============================================================

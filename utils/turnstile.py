@@ -1,15 +1,16 @@
 """Reusable Cloudflare Turnstile server-side verification (issue #1099).
 
 Framework-light helpers shared by the Contact Us form today and by future
-signup/application forms later. The module deliberately knows nothing about
-Django models or request objects: callers pass plain values and receive a
-:class:`TurnstileResult`.
+signup/application forms later. The module is model-agnostic: it never
+imports Django models or request objects and reads tenant configuration
+through plain attribute access only, so callers pass plain values and
+receive a :class:`TurnstileResult`.
 
 Security rules baked in here:
 
-* The secret is only ever read from ``settings.CLOUDFLARE_TURNSTILE_SECRET_KEY``
-  by the caller and passed in as a keyword argument -- it is never stored on,
-  or read from, ``SiteConfiguration``.
+* The caller decrypts the model-backed credential only when verification is
+  needed and passes the plaintext transiently as a keyword argument.  The
+  verification module never reads, stores, logs, or renders the secret itself.
 * Verification never logs the token, the secret, response bodies, or Cloudflare
   message contents -- only outcome categories, error codes, HTTP status codes,
   and rejected hostnames (none of which are secrets).
@@ -29,9 +30,12 @@ vocabulary: :data:`TURNSTILE_OUTCOMES`):
   "verification expired, please re-verify" message rather than a generic
   failure.
 * ``configuration-error`` -- ``missing-input-secret`` /
-  ``invalid-input-secret`` (credential problems only), or an enabled tenant
-  whose site key/secret is not configured. These are the only category that
-  warrants an operational webmaster alert.
+  ``invalid-input-secret`` (credential problems only), an enabled tenant
+  whose site key/secret is not configured, or a stored credential that cannot
+  be decrypted (detail marker ``secret-decryption-error``). This category
+  warrants an operational webmaster alert (marker ``[Turnstile
+  configuration]``); ``service-error``, ``timeout``, and ``invalid-response``
+  below also alert, under a separate ``[Turnstile service]`` marker.
 * ``service-error`` -- ``bad-request`` / ``internal-error`` per Cloudflare's
   docs, plus network exceptions, non-200 responses and malformed JSON.
 * ``timeout`` -- our bounded request timeout fired.
@@ -62,6 +66,12 @@ DEFAULT_VERIFY_TIMEOUT = 5.0
 _INVALID_TOKEN_CODES = frozenset({"missing-input-response", "invalid-input-response"})
 _CONFIGURATION_ERROR_CODES = frozenset({"missing-input-secret", "invalid-input-secret"})
 _SERVICE_ERROR_CODES = frozenset({"bad-request", "internal-error"})
+_DOCUMENTED_ERROR_CODES = frozenset(
+    _INVALID_TOKEN_CODES
+    | _CONFIGURATION_ERROR_CODES
+    | _SERVICE_ERROR_CODES
+    | {"timeout-or-duplicate"}
+)
 
 # Canonical vocabulary for ``TurnstileResult.outcome``. Consumers (e.g.
 # cms/views.py) map visitor-facing messages per outcome; keep this set in
@@ -85,6 +95,7 @@ TURNSTILE_OUTCOMES = frozenset(
 # alert, so consumers should import them rather than match string literals.
 DETAIL_MISSING_SECRET = "missing-secret"
 DETAIL_MISSING_SITE_KEY = "missing-site-key"
+DETAIL_SECRET_DECRYPTION_ERROR = "secret-decryption-error"
 
 # Hostname shape: dot-separated labels of letters/digits, each label 1-63
 # chars with no leading/trailing hyphen, at least two labels total. This is
@@ -103,13 +114,17 @@ class TurnstileResult:
 
     ``outcome`` is one of the categories documented in the module docstring.
     ``error_codes`` holds only Cloudflare's documented error-code strings
-    (never message contents or the token itself).
+    (never message contents or the token itself). ``unknown_error_codes`` is
+    a sanitized flag: it records that the response's ``error-codes`` list
+    contained entries outside the documented set, so logging can note their
+    presence without ever emitting the raw strings.
     """
 
     outcome: str
     error_codes: tuple = ()
     hostname: str = ""
     detail: str = ""
+    unknown_error_codes: bool = False
 
     @property
     def ok(self):
@@ -199,15 +214,27 @@ def get_permitted_hostnames(site_config):
 def _error_codes_from(data):
     """Extract documented error-code strings from a parsed siteverify body.
 
-    Tolerant of any body shape: non-dict bodies, a missing or non-list
-    ``error-codes`` key, and non-string entries all yield ``()``.
+    Returns ``(codes, saw_unknown)``.  ``codes`` holds only Cloudflare's
+    documented error-code strings; ``saw_unknown`` records whether the body
+    carried any entry outside that set (including non-string entries), so
+    callers can note their presence in logs without retaining the raw
+    response strings.  Tolerant of any body shape: non-dict bodies and a
+    missing or non-list ``error-codes`` key yield ``((), False)``.
     """
     if not isinstance(data, dict):
-        return ()
+        return (), False
     codes = data.get("error-codes")
     if not isinstance(codes, list):
-        return ()
-    return tuple(code for code in codes if isinstance(code, str))
+        return (), False
+    # Do not retain arbitrary response strings: callers may join these values
+    # into logs or administrator notifications.  Unknown codes still fail
+    # closed, but only Cloudflare's documented codes cross this boundary.
+    documented = tuple(
+        code
+        for code in codes
+        if isinstance(code, str) and code in _DOCUMENTED_ERROR_CODES
+    )
+    return documented, len(documented) != len(codes)
 
 
 def _result_from_siteverify_data(data):
@@ -215,20 +242,41 @@ def _result_from_siteverify_data(data):
     if not isinstance(data, dict):
         return TurnstileResult(outcome="service-error", detail="malformed-response")
 
-    codes = _error_codes_from(data)
+    codes, saw_unknown = _error_codes_from(data)
 
     if data.get("success") is not True:
         if "timeout-or-duplicate" in codes:
-            return TurnstileResult(outcome="expired-or-duplicate", error_codes=codes)
+            return TurnstileResult(
+                outcome="expired-or-duplicate",
+                error_codes=codes,
+                unknown_error_codes=saw_unknown,
+            )
         if _INVALID_TOKEN_CODES & set(codes):
-            return TurnstileResult(outcome="invalid-token", error_codes=codes)
+            return TurnstileResult(
+                outcome="invalid-token",
+                error_codes=codes,
+                unknown_error_codes=saw_unknown,
+            )
         if _CONFIGURATION_ERROR_CODES & set(codes):
-            return TurnstileResult(outcome="configuration-error", error_codes=codes)
+            return TurnstileResult(
+                outcome="configuration-error",
+                error_codes=codes,
+                unknown_error_codes=saw_unknown,
+            )
         if _SERVICE_ERROR_CODES & set(codes):
-            return TurnstileResult(outcome="service-error", error_codes=codes)
+            return TurnstileResult(
+                outcome="service-error",
+                error_codes=codes,
+                unknown_error_codes=saw_unknown,
+            )
         # Unknown or absent error codes: treat as an invalid token attempt so
-        # junk responses are never accepted.
-        return TurnstileResult(outcome="invalid-token", error_codes=codes)
+        # junk responses are never accepted.  ``saw_unknown`` keeps the
+        # sanitized marker that undocumented codes were present.
+        return TurnstileResult(
+            outcome="invalid-token",
+            error_codes=codes,
+            unknown_error_codes=saw_unknown,
+        )
 
     # success is the boolean True: require a usable hostname.
     hostname = normalize_hostname(data.get("hostname"))
@@ -237,8 +285,14 @@ def _result_from_siteverify_data(data):
             outcome="invalid-response",
             error_codes=codes,
             detail="missing-or-malformed-hostname",
+            unknown_error_codes=saw_unknown,
         )
-    return TurnstileResult(outcome="success", error_codes=codes, hostname=hostname)
+    return TurnstileResult(
+        outcome="success",
+        error_codes=codes,
+        hostname=hostname,
+        unknown_error_codes=saw_unknown,
+    )
 
 
 def verify_token(token, *, secret, remote_ip=None, timeout=None):
@@ -281,15 +335,18 @@ def verify_token(token, *, secret, remote_ip=None, timeout=None):
             data = response.json()
         except ValueError:
             data = None
-        codes = _error_codes_from(data)
+        codes, saw_unknown = _error_codes_from(data)
         if _CONFIGURATION_ERROR_CODES & set(codes):
             return TurnstileResult(
                 outcome="configuration-error",
                 error_codes=codes,
                 detail=f"http-{response.status_code}",
+                unknown_error_codes=saw_unknown,
             )
         return TurnstileResult(
-            outcome="service-error", detail=f"http-{response.status_code}"
+            outcome="service-error",
+            detail=f"http-{response.status_code}",
+            unknown_error_codes=saw_unknown,
         )
 
     try:
@@ -300,10 +357,13 @@ def verify_token(token, *, secret, remote_ip=None, timeout=None):
 
     result = _result_from_siteverify_data(data)
     if result.outcome != "success":
+        # When undocumented codes were present but none were retained, the
+        # sanitized marker says so; the raw strings are never logged.
         logger.warning(
-            "Turnstile verification failed: category=%s codes=%s",
+            "Turnstile verification failed: category=%s codes=%s%s",
             result.outcome,
             ",".join(result.error_codes) or "none",
+            " unknown-codes=present" if result.unknown_error_codes else "",
         )
     return result
 
@@ -319,14 +379,9 @@ def verify_for_site_config(token, site_config, *, secret, remote_ip=None, timeou
     if not getattr(site_config, "turnstile_contact_enabled", False):
         return TurnstileResult(outcome="disabled")
 
-    if not secret:
-        logger.error(
-            "Turnstile is enabled but no secret key is configured "
-            "(settings.CLOUDFLARE_TURNSTILE_SECRET_KEY)"
-        )
-        return TurnstileResult(
-            outcome="configuration-error", detail=DETAIL_MISSING_SECRET
-        )
+    # Check the public site key before considering credential material.  This
+    # keeps the helper's diagnostic ordering consistent with the Contact view,
+    # which avoids decrypting a stored credential when the site key is absent.
     # Mirrors SiteConfiguration.turnstile_site_key_configured; deliberately
     # an inline getattr check because this module is framework-light and
     # callers (including tests) may pass plain stubs without model properties.
@@ -334,6 +389,14 @@ def verify_for_site_config(token, site_config, *, secret, remote_ip=None, timeou
         logger.error("Turnstile is enabled but no site key is configured")
         return TurnstileResult(
             outcome="configuration-error", detail=DETAIL_MISSING_SITE_KEY
+        )
+    if not secret:
+        logger.error(
+            "Turnstile is enabled but no secret key is configured "
+            "in SiteConfiguration"
+        )
+        return TurnstileResult(
+            outcome="configuration-error", detail=DETAIL_MISSING_SECRET
         )
 
     result = verify_token(token, secret=secret, remote_ip=remote_ip, timeout=timeout)
@@ -351,5 +414,6 @@ def verify_for_site_config(token, site_config, *, secret, remote_ip=None, timeou
             outcome="hostname-mismatch",
             error_codes=result.error_codes,
             hostname=result.hostname,
+            unknown_error_codes=result.unknown_error_codes,
         )
     return result

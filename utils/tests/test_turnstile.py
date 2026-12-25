@@ -468,6 +468,94 @@ def test_verify_token_tolerates_wrong_shaped_error_codes(codes_field, expected_c
     assert result.outcome in TURNSTILE_OUTCOMES
 
 
+def test_verify_token_discards_unknown_error_strings(caplog):
+    unknown = "private-cloudflare-response-value"
+    with caplog.at_level(logging.WARNING, logger="utils.turnstile"):
+        with patch(
+            "utils.turnstile.requests.post",
+            return_value=_siteverify_response(_failure_payload(unknown)),
+        ):
+            result = verify_token("tok", secret="secret")
+
+    assert result.outcome == "invalid-token"
+    assert result.error_codes == ()
+    assert unknown not in caplog.text
+
+
+def test_verify_token_reports_unknown_codes_only_as_sanitized_marker(caplog):
+    # When undocumented error codes were present but none were retained,
+    # the failure log carries the fixed "unknown-codes=present" marker and
+    # the result carries the boolean -- the raw strings never leave either.
+    with caplog.at_level(logging.WARNING, logger="utils.turnstile"):
+        with patch(
+            "utils.turnstile.requests.post",
+            return_value=_siteverify_response(
+                _failure_payload("future-cloudflare-code", "another-unknown-code")
+            ),
+        ):
+            result = verify_token("tok", secret="secret")
+
+    assert result.error_codes == ()
+    assert result.unknown_error_codes is True
+    assert "unknown-codes=present" in caplog.text
+    assert "future-cloudflare-code" not in caplog.text
+    assert "another-unknown-code" not in caplog.text
+
+
+def test_verify_token_success_has_no_unknown_codes_marker():
+    with patch(
+        "utils.turnstile.requests.post",
+        return_value=_siteverify_response(_ok_payload()),
+    ):
+        result = verify_token("tok", secret="secret")
+
+    assert result.ok
+    assert result.unknown_error_codes is False
+
+
+def test_verify_token_success_with_unknown_codes_sets_sanitized_flag(caplog):
+    # Cloudflare may attach undocumented error-codes to a success response.
+    # The result must carry the boolean marker even on the success branch,
+    # and the raw strings must never be logged.
+    unknown = "future-cloudflare-code"
+    body = dict(_ok_payload(), **{"error-codes": [unknown]})
+    with caplog.at_level(logging.WARNING, logger="utils.turnstile"):
+        with patch(
+            "utils.turnstile.requests.post",
+            return_value=_siteverify_response(body),
+        ):
+            result = verify_token("tok", secret="secret")
+
+    assert result.ok
+    assert result.unknown_error_codes is True
+    assert unknown not in caplog.text
+
+
+def test_verify_token_invalid_response_with_unknown_codes_sets_sanitized_flag(
+    caplog,
+):
+    # Same propagation on the invalid-response branch (a success payload
+    # whose hostname cannot be validated): the marker survives even though
+    # the failure log only carries the sanitized suffix.
+    unknown = "future-cloudflare-code"
+    body = {
+        "success": True,
+        "hostname": "not a hostname",
+        "error-codes": [unknown],
+    }
+    with caplog.at_level(logging.WARNING, logger="utils.turnstile"):
+        with patch(
+            "utils.turnstile.requests.post",
+            return_value=_siteverify_response(body),
+        ):
+            result = verify_token("tok", secret="secret")
+
+    assert result.outcome == "invalid-response"
+    assert result.unknown_error_codes is True
+    assert "unknown-codes=present" in caplog.text
+    assert unknown not in caplog.text
+
+
 def test_turnstile_outcomes_vocabulary_is_pinned():
     """Consumers key visitor messages off these outcome strings.
 
@@ -606,6 +694,16 @@ def test_verify_for_site_config_missing_site_key_makes_no_call():
     config = _site_config(enabled=True, site_key="  ", domain_name="a.example")
     with patch("utils.turnstile.requests.post") as post:
         result = verify_for_site_config("token", config, secret="secret")
+
+    assert result.outcome == "configuration-error"
+    assert result.detail == "missing-site-key"
+    post.assert_not_called()
+
+
+def test_verify_for_site_config_missing_site_key_precedes_missing_secret():
+    config = _site_config(enabled=True, site_key="", domain_name="a.example")
+    with patch("utils.turnstile.requests.post") as post:
+        result = verify_for_site_config("token", config, secret="")
 
     assert result.outcome == "configuration-error"
     assert result.detail == "missing-site-key"

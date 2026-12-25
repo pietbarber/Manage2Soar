@@ -30,6 +30,15 @@
 vault_django_secret_key: "your-very-long-random-secret-key-here"
 
 # ============================================================
+# TURNSTILE SECRET ENCRYPTION KEY (issue #1099)
+# ============================================================
+# Fernet key that encrypts each tenant's Turnstile secret stored in the
+# database. Lives in the MASTER vault as vault_turnstile_encryption_key
+# (full documentation: localhost.vault.yml.example). Generate ONCE per
+# deployment; playbooks never regenerate it, and rotating it requires
+# re-encrypting stored credentials (docs/turnstile-contact-protection.md).
+
+# ============================================================
 # DATABASE PASSWORDS
 # ============================================================
 # IMPORTANT: Replace placeholder values before deployment!

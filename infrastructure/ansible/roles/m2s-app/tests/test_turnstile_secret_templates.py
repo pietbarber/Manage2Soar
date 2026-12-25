@@ -101,3 +101,63 @@ def test_k8s_secrets_isolate_tenants():
     assert "dummy-secret-a" not in _render_k8s_secrets(
         vault_cloudflare_turnstile_secret_key="dummy-secret-b"
     )
+
+
+def test_env_template_renders_each_deployment_own_encryption_key():
+    rendered_a = _render_env(vault_turnstile_encryption_key="dummy-encryption-key-a")
+    rendered_b = _render_env(vault_turnstile_encryption_key="dummy-encryption-key-b")
+
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY=dummy-encryption-key-a\n" in rendered_a
+    assert "dummy-encryption-key-a" not in rendered_b
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY=dummy-encryption-key-b\n" in rendered_b
+    assert "dummy-encryption-key-b" not in rendered_a
+
+
+def test_env_template_emits_empty_encryption_key_when_unset():
+    # The single-host .env always carries the entry, empty when the vault
+    # variable is absent -- Django reads an unset key as "not configured" and
+    # the credential flow fails closed.
+    rendered = _render_env()
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY=\n" in rendered
+
+
+def test_k8s_secrets_emits_encryption_key_only_when_defined():
+    rendered = _render_k8s_secrets(vault_turnstile_encryption_key="dummy-key-k8s")
+    data = yaml.safe_load(rendered)["stringData"]
+    assert data["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-k8s"
+
+    # Without the vault variable the entry is absent entirely -- the guarded
+    # block emits nothing, not even an empty value.
+    without = yaml.safe_load(_render_k8s_secrets())["stringData"]
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY" not in without
+
+
+def test_k8s_secrets_isolate_encryption_keys():
+    deployment_a = yaml.safe_load(
+        _render_k8s_secrets(vault_turnstile_encryption_key="dummy-key-a")
+    )["stringData"]
+    deployment_b = yaml.safe_load(
+        _render_k8s_secrets(vault_turnstile_encryption_key="dummy-key-b")
+    )["stringData"]
+    assert deployment_a["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-a"
+    assert deployment_b["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-b"
+    assert "dummy-key-b" not in _render_k8s_secrets(
+        vault_turnstile_encryption_key="dummy-key-a"
+    )
+    assert "dummy-key-a" not in _render_k8s_secrets(
+        vault_turnstile_encryption_key="dummy-key-b"
+    )
+
+
+def test_encryption_key_is_independent_of_the_cloudflare_secret():
+    # The deployment encryption key and the club's Cloudflare secret are
+    # separate vault variables: one must never stand in for the other.
+    rendered = _render_env(
+        vault_cloudflare_turnstile_secret_key="dummy-secret-only",
+        vault_turnstile_encryption_key="dummy-key-only",
+    )
+    assert "CLOUDFLARE_TURNSTILE_SECRET_KEY=dummy-secret-only\n" in rendered
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY=dummy-key-only\n" in rendered
+
+    keyless = _render_env(vault_cloudflare_turnstile_secret_key="dummy-secret-only")
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY=\n" in keyless

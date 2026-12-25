@@ -662,16 +662,17 @@ class SiteConfiguration(models.Model):
     )
 
     # Cloudflare Turnstile protection for the public contact form (issue #1099).
-    # The secret key is deliberately NOT stored here: it is provisioned via
-    # deployment settings (CLOUDFLARE_TURNSTILE_SECRET_KEY env var, supplied by
-    # Ansible Vault) so it never enters the database, fixtures, or backups.
+    # The private secret is stored only as Fernet ciphertext.  Administrators
+    # enter it through write-only form fields; it is never rendered or returned
+    # to the browser.  The dedicated encryption key comes from deployment
+    # settings and is separate from the Django signing key.
     turnstile_contact_enabled = models.BooleanField(
         default=False,
         help_text=(
             "Require a Cloudflare Turnstile verification step on the public "
             "Contact Us form. When enabled, submissions are verified with "
             "Cloudflare before being saved. Requires the widget's public site "
-            "key below and the secret key provisioned in deployment settings."
+            "key below and a secret entered in the write-only admin field."
         ),
     )
     turnstile_site_key = models.CharField(
@@ -679,9 +680,19 @@ class SiteConfiguration(models.Model):
         blank=True,
         help_text=(
             "Public Cloudflare Turnstile widget site key (safe to expose in "
-            "pages). The matching secret key is configured via deployment "
-            "settings, never here. Indicators elsewhere show presence only, "
-            "not verified-working credentials."
+            "pages). The matching private secret is entered through the "
+            "write-only admin field and stored only as ciphertext. Indicators "
+            "elsewhere show presence only, not verified-working credentials."
+        ),
+    )
+    turnstile_secret_encrypted = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        serialize=False,
+        help_text=(
+            "Encrypted Cloudflare Turnstile secret; managed only through the "
+            "write-only admin credential fields."
         ),
     )
     turnstile_allowed_hostnames = models.TextField(
@@ -1291,14 +1302,35 @@ class SiteConfiguration(models.Model):
 
     @property
     def turnstile_secret_configured(self):
-        """Whether a Turnstile secret key is present in settings.
+        """Whether encrypted Turnstile credential material is present.
 
-        Presence only -- an invalid secret cannot be detected by inspection;
-        Cloudflare reports it at verification time (configuration-error).
+        Presence only -- validity and decryptability are checked on the enabled
+        verification path.  The ciphertext itself is never displayed.
         """
-        from django.conf import settings
+        from .turnstile_crypto import is_turnstile_secret_configured
 
-        return bool(getattr(settings, "CLOUDFLARE_TURNSTILE_SECRET_KEY", ""))
+        return is_turnstile_secret_configured(self)
+
+    def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
+        """Validate loaded fields without lazy-loading sensitive values.
+
+        Django's ``clean_fields()`` reads every field with ``getattr``.  On a
+        deferred instance that would fetch the webcam URL (which may contain
+        credentials) or the encrypted Turnstile credential and populate the
+        model, defeating deferred-query and cache safeguards.  Both fields are
+        blank and have no additional model validation, so excluding them only
+        when deferred preserves validation for loaded values.
+        """
+        exclude: set[str] = set(exclude or ())
+        deferred_fields = self.get_deferred_fields()
+        for field_name in ("webcam_snapshot_url", "turnstile_secret_encrypted"):
+            if field_name in deferred_fields:
+                exclude.add(field_name)
+        super().full_clean(
+            exclude=exclude,
+            validate_unique=validate_unique,
+            validate_constraints=validate_constraints,
+        )
 
     def clean(self):
         if SiteConfiguration.objects.exclude(id=self.id).exists():

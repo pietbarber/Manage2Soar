@@ -152,3 +152,24 @@ def test_get_siteconfig_defers_webcam_snapshot_url():
         "webcam_snapshot_url should be deferred and absent from the "
         "cached object's __dict__ to prevent credential leakage."
     )
+
+
+@pytest.mark.django_db
+def test_cached_credential_presence_access_does_not_load_ciphertext():
+    from django.core import serializers
+
+    cache.clear()
+    _make_config(turnstile_secret_encrypted="cached-ciphertext")
+    get_siteconfig()
+
+    cached = cache.get("siteconfig_deferred")
+    assert cached is not None
+    assert "turnstile_secret_encrypted" not in cached.__dict__
+
+    # Presence checks must use a scalar query, not the deferred descriptor.
+    assert cached.turnstile_secret_configured is True
+    assert "turnstile_secret_encrypted" not in cached.__dict__
+
+    serialized = serializers.serialize("json", [cached])
+    assert "turnstile_secret_encrypted" not in serialized
+    assert "cached-ciphertext" not in serialized

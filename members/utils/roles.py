@@ -14,7 +14,9 @@ def _get_cached_site_configuration() -> SiteConfiguration | None:
     # invalidation in SiteConfiguration.save()/delete() stays in sync.
     config = cache.get(SITECONFIG_DEFERRED_CACHE_KEY, _MISS)
     if config is _MISS:
-        config = SiteConfiguration.objects.defer("webcam_snapshot_url").first()
+        config = SiteConfiguration.objects.defer(
+            "webcam_snapshot_url", "turnstile_secret_encrypted"
+        ).first()
         cache.set(
             SITECONFIG_DEFERRED_CACHE_KEY,
             config,

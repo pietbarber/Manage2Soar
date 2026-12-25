@@ -17,10 +17,14 @@ Coverage per the approved plan:
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+import requests
+from cryptography.fernet import Fernet
 from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
@@ -28,19 +32,29 @@ from django.utils.html import escape
 from cms.models import VisitorContact
 from cms.views import (
     _TURNSTILE_RETRY_MESSAGES,
+    _TURNSTILE_SERVICE_FAILURE_OUTCOMES,
     _TURNSTILE_UNAVAILABLE_MESSAGE,
     TURNSTILE_ALERT_MARKER,
+    TURNSTILE_SERVICE_ALERT_MARKER,
 )
 from members.models import Member
 from notifications.models import Notification
 from siteconfig.admin import SiteConfigurationAdminForm
 from siteconfig.models import SiteConfiguration
+from siteconfig.turnstile_crypto import (
+    TurnstileCredentialError,
+    encrypt_turnstile_secret,
+)
 from utils.turnstile import TURNSTILE_OUTCOMES, get_permitted_hostnames
+
+TEST_TURNSTILE_SECRET = "deployment-secret"
+TEST_TURNSTILE_ENCRYPTION_KEY = Fernet.generate_key().decode("ascii")
 
 CONTACT_SETTINGS_OVERRIDES = {
     "DEFAULT_FROM_EMAIL": "noreply@testclub.com",
     "SITE_URL": "https://testclub.com",
     "EMAIL_DEV_MODE": False,
+    "TURNSTILE_SECRET_ENCRYPTION_KEY": TEST_TURNSTILE_ENCRYPTION_KEY,
 }
 
 VALID_POST = {
@@ -80,13 +94,41 @@ def siteverify_failure(*codes, status_code=200):
     return response
 
 
-def test_retry_messages_only_use_known_outcomes():
-    """The visitor-facing retry map must key off the outcome vocabulary.
+def siteverify_bad_hostname(hostname="not a hostname"):
+    """A mocked siteverify success whose hostname fails validation.
 
-    If a new outcome category is added to utils.turnstile, this fails until
-    the view decides what message (if any) it deserves.
+    Mirrors a Cloudflare response carrying a hostname the server-side
+    ``is_valid_hostname`` check rejects (e.g. a value with spaces that no
+    real Cloudflare payload would ever contain).
+    """
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {
+        "success": True,
+        "challenge_ts": "2026-01-01T00:00:00Z",
+        "hostname": hostname,
+    }
+    return response
+
+
+def test_retry_messages_only_use_known_outcomes():
+    """Every key of the visitor-facing retry map must be a real outcome.
+
+    The subset assertion catches stale or invented keys in
+    ``_TURNSTILE_RETRY_MESSAGES`` only -- it does NOT fail when a new outcome
+    is added to utils.turnstile. Outcomes without a retry message are
+    intentional: the view falls back to ``_TURNSTILE_UNAVAILABLE_MESSAGE``.
     """
     assert set(_TURNSTILE_RETRY_MESSAGES) <= TURNSTILE_OUTCOMES
+
+
+def test_service_failure_outcomes_are_known_outcomes():
+    """The service-failure frozenset must only name real outcomes.
+
+    The view alerts under the service marker for exactly these outcomes;
+    an invented name here would silently never alert.
+    """
+    assert _TURNSTILE_SERVICE_FAILURE_OUTCOMES <= TURNSTILE_OUTCOMES
 
 
 class ContactTurnstileTestMixin:
@@ -128,6 +170,13 @@ class ContactTurnstileTestMixin:
         self.config.turnstile_allowed_hostnames = allowed
         self.config.save()
 
+    def set_turnstile_secret(self, secret=TEST_TURNSTILE_SECRET):
+        """Store a test credential only as encrypted model field material."""
+        self.config.turnstile_secret_encrypted = (
+            encrypt_turnstile_secret(secret) if secret else ""
+        )
+        self.config.save()
+
     def post_contact(self, token="good-token", **overrides):
         data = dict(VALID_POST)
         data["cf-turnstile-response"] = token
@@ -136,6 +185,11 @@ class ContactTurnstileTestMixin:
 
     def marker_alerts(self):
         return Notification.objects.filter(message__startswith=TURNSTILE_ALERT_MARKER)
+
+    def service_marker_alerts(self):
+        return Notification.objects.filter(
+            message__startswith=TURNSTILE_SERVICE_ALERT_MARKER
+        )
 
     def assertBlockedWithMessage(
         self, response, message, *, expected_contacts=0, expected_mails=0
@@ -182,19 +236,36 @@ class ContactTurnstileDisabledTests(ContactTurnstileTestMixin, TestCase):
         )
         self.assertEqual(self.marker_alerts().count(), 0)
 
+    def test_disabled_and_public_queries_do_not_select_credential(self):
+        requests = (
+            lambda: self.client.get(reverse("contact")),
+            lambda: self.client.get(reverse("contact_success")),
+            lambda: self.post_contact(),
+        )
+        for make_request in requests:
+            with self.subTest(request=make_request):
+                with CaptureQueriesContext(connection) as queries:
+                    response = make_request()
+                self.assertIn(response.status_code, (200, 302))
+                credential_queries = [
+                    query["sql"]
+                    for query in queries.captured_queries
+                    if "turnstile_secret_encrypted" in query["sql"]
+                ]
+                self.assertEqual(credential_queries, [])
 
-@override_settings(
-    CLOUDFLARE_TURNSTILE_SECRET_KEY="deployment-secret",
-    **CONTACT_SETTINGS_OVERRIDES,
-)
+
+@override_settings(**CONTACT_SETTINGS_OVERRIDES)
 class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
     """Turnstile enabled with both keys present."""
 
     def setUp(self):
         super().setUp()
         self.enable_turnstile()
-        # The secret lives in settings only -- never as a model attribute.
-        self.assertFalse(hasattr(self.config, "turnstile_secret_key"))
+        self.set_turnstile_secret()
+        self.assertNotEqual(
+            self.config.turnstile_secret_encrypted, TEST_TURNSTILE_SECRET
+        )
 
     def test_get_renders_widget_and_never_the_secret(self):
         response = self.client.get(reverse("contact"))
@@ -204,7 +275,13 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         content = response.content.decode()
         self.assertIn('data-sitekey="sitekey-test"', content)
         self.assertIn("challenges.cloudflare.com/turnstile/v0/api.js", content)
-        self.assertNotIn("deployment-secret", content)
+        self.assertNotIn(TEST_TURNSTILE_SECRET, content)
+        self.assertNotIn(self.config.turnstile_secret_encrypted, content)
+        # The context carries a public-fields-only projection, so no template
+        # change can accidentally reach the ciphertext through site_config.
+        projection = response.context["site_config"]
+        self.assertFalse(hasattr(projection, "turnstile_secret_encrypted"))
+        self.assertFalse(hasattr(projection, "turnstile_site_key_configured"))
 
     @patch("utils.turnstile.requests.post")
     def test_happy_path_saves_and_notifies(self, post_mock):
@@ -224,11 +301,11 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         # An ordinary success creates no configuration alerts.
         self.assertEqual(self.marker_alerts().count(), 0)
 
-        # The secret came from settings, the token from the POST, and the
-        # request used the configured bounded timeout.
+        # The decrypted secret is passed transiently, the token comes from
+        # the POST, and the request used the configured bounded timeout.
         _, kwargs = post_mock.call_args
         self.assertEqual(kwargs["data"]["response"], "good-token")
-        self.assertEqual(kwargs["data"]["secret"], "deployment-secret")
+        self.assertEqual(kwargs["data"]["secret"], TEST_TURNSTILE_SECRET)
         self.assertEqual(kwargs["timeout"], settings.TURNSTILE_VERIFY_TIMEOUT)
         # The visitor's client IP is forwarded -- asserted against the saved
         # row so the check stays robust to _get_client_ip's internals.
@@ -269,13 +346,32 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         self.assertEqual(Notification.objects.count(), 0)
 
     @patch("utils.turnstile.requests.post")
-    def test_hostname_mismatch_rejected_without_alert(self, post_mock):
+    def test_hostname_mismatch_alerts_webmasters_under_configuration_marker(
+        self, post_mock
+    ):
+        # The token verified, but the hostname it was issued for is not
+        # among the permitted ones: an administrative misconfiguration
+        # (e.g. a hostname added to the widget but not to SiteConfiguration)
+        # that silently blocks every affected submission unless an alert
+        # fires. WARNING log, alert under the configuration marker naming
+        # the offending (normalized, safe) hostname -- not the service one.
         post_mock.return_value = siteverify_ok("other.example")
 
-        response = self.post_contact()
+        with self.assertLogs("cms.views", level="WARNING") as logs:
+            response = self.post_contact()
 
         self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
-        self.assertEqual(self.marker_alerts().count(), 0)
+        self.assertTrue(
+            any("category=hostname-mismatch" in line for line in logs.output),
+            "The reject must be logged at WARNING with its category",
+        )
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        alert = alerts.get()
+        self.assertEqual(alert.user, self.webmaster)
+        self.assertIn("other.example", alert.message)
+        self.assertEqual(self.service_marker_alerts().count(), 0)
+        self.assertFalse(Notification.objects.filter(user=self.member_manager).exists())
 
     @patch("utils.turnstile.requests.post")
     def test_www_alias_requires_explicit_configuration(self, post_mock):
@@ -314,28 +410,49 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
 
         alerts = self.marker_alerts()
         self.assertEqual(alerts.count(), 1)
-        alert = alerts.first()
+        alert = alerts.get()
         self.assertEqual(alert.user, self.webmaster)
         self.assertIn("invalid-input-secret", alert.message)
         # Only the webmaster is alerted; the member manager hears nothing.
         self.assertFalse(Notification.objects.filter(user=self.member_manager).exists())
 
     @patch("utils.turnstile.requests.post")
+    def test_unknown_cloudflare_error_strings_do_not_reach_alerts_or_logs(
+        self, post_mock
+    ):
+        unknown = "untrusted-cloudflare-response-string"
+        post_mock.return_value = siteverify_failure(
+            "invalid-input-secret", unknown, status_code=400
+        )
+
+        with self.assertLogs(level="ERROR") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        alert_message = alerts.get().message
+        self.assertIn("invalid-input-secret", alert_message)
+        self.assertNotIn(unknown, alert_message)
+        self.assertNotIn(unknown, "\n".join(logs.output))
+
+    @patch("utils.turnstile.requests.post")
     def test_missing_secret_blocks_submission_without_silent_bypass(self, post_mock):
-        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
-            with self.assertLogs("cms.views", level="ERROR"):
-                response = self.post_contact()
+        self.set_turnstile_secret("")
+
+        with self.assertLogs("cms.views", level="ERROR"):
+            response = self.post_contact()
 
         self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
         # A missing secret short-circuits: no HTTP call is made at all.
         post_mock.assert_not_called()
         alerts = self.marker_alerts()
         self.assertEqual(alerts.count(), 1)
-        # The alert names the missing deployment setting (the view branches on
-        # the module's DETAIL_MISSING_SECRET marker for this wording).
-        self.assertIn("CLOUDFLARE_TURNSTILE_SECRET_KEY", alerts.first().message)
+        # The alert names the model-backed credential, not a settings value.
+        self.assertIn(
+            "secret key is missing from SiteConfiguration", alerts.get().message
+        )
 
-    @override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="")
     def test_get_misconfigured_renders_notice_and_alerts(self):
         self.config.turnstile_site_key = ""
         self.config.save()
@@ -351,7 +468,7 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         self.assertNotIn("challenges.cloudflare.com", content)
         alerts = self.marker_alerts()
         self.assertEqual(alerts.count(), 1)
-        self.assertIn("site key", alerts.first().message)
+        self.assertIn("site key", alerts.get().message)
 
     @patch("utils.turnstile.requests.post")
     def test_missing_site_key_blocks_submission(self, post_mock):
@@ -365,7 +482,57 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         post_mock.assert_not_called()
         alerts = self.marker_alerts()
         self.assertEqual(alerts.count(), 1)
-        self.assertIn("site key", alerts.first().message)
+        self.assertIn("site key", alerts.get().message)
+
+    @patch("cms.views.get_turnstile_secret")
+    def test_missing_site_key_precedes_credential_decryption(self, get_secret_mock):
+        self.config.turnstile_site_key = ""
+        self.config.turnstile_secret_encrypted = "undecryptable-ciphertext"
+        self.config.save()
+        get_secret_mock.side_effect = TurnstileCredentialError(
+            "The stored Turnstile secret could not be decrypted."
+        )
+
+        with self.assertLogs("cms.views", level="ERROR"):
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        get_secret_mock.assert_not_called()
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        self.assertIn("site key", alerts.get().message)
+        self.assertNotIn("decrypt", alerts.get().message)
+
+    @patch("cms.views.get_turnstile_secret")
+    @patch("utils.turnstile.requests.post")
+    def test_secret_decryption_failure_blocks_logs_error_and_alerts(
+        self, post_mock, get_secret_mock
+    ):
+        # Site key present but the stored ciphertext cannot be decrypted
+        # (e.g. the deployment encryption key was lost or rotated): the
+        # submission is blocked, no Cloudflare call is made, and the alert
+        # describes the problem without echoing the exception material --
+        # cryptographic errors can contain key or ciphertext fragments.
+        get_secret_mock.side_effect = TurnstileCredentialError(
+            "undecryptable-material-must-not-leak"
+        )
+
+        with self.assertLogs("cms.views", level="ERROR") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        post_mock.assert_not_called()
+        self.assertTrue(
+            any("configuration-error" in line for line in logs.output),
+            "The reject must be logged at ERROR with its category",
+        )
+        alerts = self.marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        self.assertIn("could not be decrypted", alerts.get().message)
+        self.assertNotIn("undecryptable-material-must-not-leak", alerts.get().message)
+        self.assertNotIn("undecryptable-material-must-not-leak", "\n".join(logs.output))
+        # Only the webmaster is alerted.
+        self.assertFalse(Notification.objects.filter(user=self.member_manager).exists())
 
     @patch("utils.turnstile.requests.post")
     def test_alerts_dedup_within_cooldown(self, post_mock):
@@ -398,6 +565,107 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         self.post_contact()
 
         self.assertEqual(self.marker_alerts().count(), 2)
+
+    @patch("utils.turnstile.requests.post")
+    def test_service_failure_alerts_webmasters_under_service_marker(self, post_mock):
+        # A Cloudflare 5xx (an outage) maps to service-error: submissions
+        # are blocked, the reject is logged at WARNING (a transient outage
+        # is not a misconfiguration), and webmasters get an alert under the
+        # service marker instead of the configuration marker.
+        post_mock.return_value = siteverify_failure("internal-error", status_code=500)
+
+        with self.assertLogs("cms.views", level="WARNING") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertTrue(
+            any("category=service-error" in line for line in logs.output),
+            "The reject must be logged at WARNING with its category",
+        )
+        alerts = self.service_marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        alert = alerts.get()
+        self.assertEqual(alert.user, self.webmaster)
+        self.assertIn("service-error", alert.message)
+        # The two alert types stay separate: no configuration alert.
+        self.assertEqual(self.marker_alerts().count(), 0)
+        self.assertFalse(Notification.objects.filter(user=self.member_manager).exists())
+
+    @patch("utils.turnstile.requests.post")
+    def test_timeout_alerts_webmasters_under_service_marker(self, post_mock):
+        # A network timeout (no HTTP response at all) also maps to a service
+        # failure: WARNING log with the outcome as its category, alert under
+        # the service marker, submissions still blocked.
+        post_mock.side_effect = requests.exceptions.ConnectTimeout()
+
+        with self.assertLogs("cms.views", level="WARNING") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertTrue(
+            any("category=timeout" in line for line in logs.output),
+            "The reject must be logged at WARNING with its category",
+        )
+        alerts = self.service_marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        alert = alerts.get()
+        self.assertEqual(alert.user, self.webmaster)
+        self.assertIn("timeout", alert.message)
+        self.assertEqual(self.marker_alerts().count(), 0)
+
+    @patch("utils.turnstile.requests.post")
+    def test_invalid_response_alerts_webmasters_under_service_marker(self, post_mock):
+        # A success payload whose hostname cannot even be validated is an
+        # invalid-response: an unusable Cloudflare reply (service-side
+        # anomaly), so it alerts under the service marker like other service
+        # failures -- and the malformed value never reaches logs or alerts.
+        post_mock.return_value = siteverify_bad_hostname()
+
+        with self.assertLogs("cms.views", level="WARNING") as logs:
+            response = self.post_contact()
+
+        self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
+        self.assertTrue(
+            any("category=invalid-response" in line for line in logs.output),
+            "The reject must be logged at WARNING with its category",
+        )
+        alerts = self.service_marker_alerts()
+        self.assertEqual(alerts.count(), 1)
+        self.assertEqual(alerts.get().user, self.webmaster)
+        self.assertEqual(self.marker_alerts().count(), 0)
+        for line in logs.output:
+            self.assertNotIn("not a hostname", line)
+
+    @patch("utils.turnstile.requests.post")
+    def test_service_alerts_dedup_within_cooldown(self, post_mock):
+        post_mock.return_value = siteverify_failure("internal-error", status_code=500)
+
+        self.post_contact()
+        self.post_contact()
+        self.post_contact()
+
+        self.assertEqual(self.service_marker_alerts().count(), 1)
+
+    @patch("utils.turnstile.requests.post")
+    def test_service_and_configuration_alerts_dedup_independently(self, post_mock):
+        # Each marker has its own cooldown window: a configuration alert
+        # already inside its window must not suppress the service alert,
+        # and vice versa.
+        Notification.objects.create(
+            user=self.webmaster,
+            message=f"{TURNSTILE_ALERT_MARKER} earlier configuration failure",
+        )
+        post_mock.return_value = siteverify_failure("internal-error", status_code=500)
+        self.post_contact()
+        self.assertEqual(self.service_marker_alerts().count(), 1)
+
+        Notification.objects.create(
+            user=self.webmaster,
+            message=f"{TURNSTILE_SERVICE_ALERT_MARKER} earlier service failure",
+        )
+        post_mock.return_value = siteverify_failure("invalid-input-secret")
+        self.post_contact()
+        self.assertEqual(self.marker_alerts().count(), 1)
 
     @patch("utils.turnstile.requests.post")
     def test_alert_failure_does_not_break_retry_page(self, post_mock):
@@ -498,10 +766,10 @@ class ContactTurnstileReadyTests(ContactTurnstileTestMixin, TestCase):
         response = self.post_contact()
 
         self.assertBlockedWithMessage(response, _TURNSTILE_UNAVAILABLE_MESSAGE)
-        # A hostname mismatch is an ordinary rejection: no alert, no crash.
-        self.assertEqual(self.marker_alerts().count(), 0)
+        # The rejection fails closed with a configuration alert (the empty
+        # permitted list is itself the misconfiguration) and no crash.
+        self.assertEqual(self.marker_alerts().count(), 1)
 
-    @override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="")
     def test_misconfigured_get_without_active_webmasters(self):
         # With zero active webmaster users the helper returns before opening
         # its transaction: the page still renders the misconfigured notice
@@ -593,18 +861,18 @@ class TurnstileAdminChangeformTests(ContactTurnstileTestMixin, TestCase):
         return response.content.decode()
 
     def test_enabled_with_both_keys_missing_warns(self):
-        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
-            self.enable_turnstile(site_key="")
-            content = self.get_changeform()
+        self.enable_turnstile(site_key="")
+        self.set_turnstile_secret("")
+        content = self.get_changeform()
         self.assertIn("Contact form Turnstile is enabled but missing:", content)
         self.assertIn("site key and secret key", content)
         self.assertIn("Contact form submissions are being blocked", content)
         self.assertIn("Not configured", content)
 
     def test_enabled_with_missing_secret_warns_about_secret_only(self):
-        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""):
-            self.enable_turnstile(site_key="sitekey-test")
-            content = self.get_changeform()
+        self.enable_turnstile(site_key="sitekey-test")
+        self.set_turnstile_secret("")
+        content = self.get_changeform()
         self.assertIn(
             "Contact form Turnstile is enabled but missing: secret key", content
         )
@@ -614,7 +882,9 @@ class TurnstileAdminChangeformTests(ContactTurnstileTestMixin, TestCase):
         self.assertIn("Not configured", content)
 
     def test_enabled_with_both_keys_present_no_warning(self):
-        with self.settings(CLOUDFLARE_TURNSTILE_SECRET_KEY="deployment-secret"):
-            self.enable_turnstile(site_key="sitekey-test")
-            content = self.get_changeform()
+        self.enable_turnstile(site_key="sitekey-test")
+        self.set_turnstile_secret()
+        content = self.get_changeform()
         self.assertNotIn("Contact form Turnstile is enabled but missing:", content)
+        self.assertNotIn(TEST_TURNSTILE_SECRET, content)
+        self.assertNotIn(self.config.turnstile_secret_encrypted, content)
