@@ -31,6 +31,9 @@ SCORE_CHOICES = [
 ]
 
 
+####################################################
+# TrainingPhase model
+####################################################
 class TrainingPhase(models.Model):
     """A group of lessons in the training syllabus, such as "Before We Fly".
 
@@ -76,6 +79,9 @@ def generate_sort_key(code: str) -> str:
     return ".".join(padded_parts)
 
 
+####################################################
+# TrainingLesson model
+####################################################
 class TrainingLesson(models.Model):
     """An individual lesson in the training syllabus.
 
@@ -145,6 +151,9 @@ class TrainingLesson(models.Model):
         return f"{self.code} – {self.title}"
 
 
+####################################################
+# SyllabusDocument model
+####################################################
 class SyllabusDocument(models.Model):
     """An HTML document that accompanies the syllabus.
 
@@ -160,13 +169,17 @@ class SyllabusDocument(models.Model):
         return self.title
 
 
+####################################################
+# InstructionReport model
+####################################################
 class InstructionReport(models.Model):
     """An instructor's evaluation of a student after a flight or simulator session.
 
     There is at most one report per student, instructor and ``report_date``.
     ``report_text`` is the instructor's HTML summary or essay, and
     ``simulator`` marks a simulator session. Per-lesson scores are stored as
-    ``LessonScore`` rows (``lesson_scores``).
+    ``LessonScore`` rows (``lesson_scores``). Completing an assigned written
+    test also creates a report, with the test's creator as ``instructor``.
     """
 
     student = models.ForeignKey(
@@ -198,12 +211,14 @@ class InstructionReport(models.Model):
         )
 
 
+####################################################
+# LessonScore model
+####################################################
 class LessonScore(models.Model):
     """The score a student earned on one lesson in an ``InstructionReport``.
 
-    ``score`` is one of ``SCORE_CHOICES``, from "Introduced" through
-    "Checkride Standard", plus "Needs Attention". A report holds at most one
-    score per lesson.
+    ``score`` takes its values from ``SCORE_CHOICES``; forms check this, the
+    database does not. A report holds at most one score per lesson.
     """
 
     report = models.ForeignKey(
@@ -217,6 +232,9 @@ class LessonScore(models.Model):
         ordering = ["lesson__code"]
 
 
+####################################################
+# GroundInstruction model
+####################################################
 class GroundInstruction(models.Model):
     """A non-flight instruction session, such as a briefing or simulator time.
 
@@ -254,6 +272,9 @@ class GroundInstruction(models.Model):
         return f"{self.date} – {self.student} w/ {self.instructor}"
 
 
+####################################################
+# GroundLessonScore model
+####################################################
 class GroundLessonScore(models.Model):
     """The score a student earned on one lesson in a ``GroundInstruction``.
 
@@ -275,6 +296,9 @@ class GroundLessonScore(models.Model):
         return f"{self.lesson.code} – {self.get_score_display()}"
 
 
+####################################################
+# ClubQualificationType model
+####################################################
 class ClubQualificationType(models.Model):
     """A kind of club qualification, such as "CFI" or "ASK-Back".
 
@@ -283,10 +307,13 @@ class ClubQualificationType(models.Model):
     students, rated pilots or both, and ``is_obsolete`` retires a type without
     deleting it.
 
-    ``permission_group`` optionally links the type to a Group whose custom
-    action permissions apply to members while they hold the qualification.
-    ``clean`` restricts which Groups qualify, and ``save`` always runs full
-    validation.
+    ``permission_group`` optionally links the type to a bundle Group. Linking
+    it is not enough to grant anything: a member with a current qualification
+    of this type (qualified, unexpired, type not obsolete) receives only
+    those Group permissions that also have a ``QualificationPermissionGrant``
+    and are listed in ``QUALIFICATION_ALLOWED_PERMISSIONS``. See
+    ``members.auth_backends.QualificationPermissionBackend``. ``clean``
+    restricts which Groups qualify, and ``save`` runs ``full_clean`` first.
     """
 
     # e.g. 'CFI', 'ASK-Back'
@@ -320,9 +347,10 @@ class ClubQualificationType(models.Model):
         """Validate ``permission_group`` as a qualification permission bundle.
 
         Raises:
-            ValidationError: If the Group is not opted in as a qualification
-                bundle, is built-in, protected or system-managed, or holds any
-                permission outside ``QUALIFICATION_ALLOWED_PERMISSIONS``.
+            ValidationError: If the Group has no role metadata or is not opted
+                in as a qualification bundle, is built-in, protected or
+                system-managed, or holds any permission outside
+                ``QUALIFICATION_ALLOWED_PERMISSIONS``.
         """
         super().clean()
         if not self.permission_group_id:
@@ -363,11 +391,18 @@ class ClubQualificationType(models.Model):
             )
 
     def save(self, *args, **kwargs):
-        """Run ``full_clean`` and then save, so validation cannot be skipped."""
+        """Run ``full_clean`` before saving.
+
+        This applies validation to saves made outside forms and the admin.
+        ``bulk_create``, ``bulk_update`` and ``QuerySet.update()`` bypass it.
+        """
         self.full_clean()
         return super().save(*args, **kwargs)
 
 
+####################################################
+# QualificationPermissionGrant model
+####################################################
 class QualificationPermissionGrant(models.Model):
     """Explicit per-permission approval for a qualification bundle action."""
 
@@ -386,9 +421,9 @@ class QualificationPermissionGrant(models.Model):
         """Validate that the grant is an approved, already-assigned permission.
 
         Raises:
-            ValidationError: If the permission is not in
-                ``QUALIFICATION_ALLOWED_PERMISSIONS``, or is not already
-                assigned to ``group``.
+            ValidationError: If the group or permission is missing, the
+                permission is not in ``QUALIFICATION_ALLOWED_PERMISSIONS``, or
+                it is not already assigned to ``group``.
         """
         super().clean()
         permission_name = (
@@ -414,11 +449,18 @@ class QualificationPermissionGrant(models.Model):
             )
 
     def save(self, *args, **kwargs):
-        """Run ``full_clean`` and then save, so validation cannot be skipped."""
+        """Run ``full_clean`` before saving.
+
+        This applies validation to saves made outside forms and the admin.
+        ``bulk_create``, ``bulk_update`` and ``QuerySet.update()`` bypass it.
+        """
         self.full_clean()
         return super().save(*args, **kwargs)
 
 
+####################################################
+# MemberQualification model
+####################################################
 class MemberQualification(models.Model):
     """A member's status for one ``ClubQualificationType``.
 
@@ -451,14 +493,22 @@ class MemberQualification(models.Model):
         return f"{self.member} – {self.qualification.code}"
 
 
+####################################################
+# StudentProgressSnapshot model
+####################################################
 class StudentProgressSnapshot(models.Model):
     """Precomputed summary of a student's progress, for fast dashboards.
 
-    One row per student. ``solo_progress`` and ``checkride_progress`` are
-    fractions from 0.0 to 1.0 of the solo and rating requirements completed,
-    and ``sessions`` is the total number of flight and ground instruction
-    sessions. Rows are recomputed by ``instructors.utils`` when instruction
-    records change, not edited directly.
+    At most one row per student. ``solo_progress`` and ``checkride_progress``
+    are fractions from 0.0 to 1.0 of the solo and rating requirements
+    completed, and ``sessions`` is the total number of flight and ground
+    instruction sessions.
+
+    Rows are written by ``instructors.utils.update_student_progress_snapshot``;
+    do not edit them directly. It runs after an ``InstructionReport`` or
+    ``GroundInstruction`` is saved, and from the
+    ``backfill_student_progress_snapshot`` command. Changes to score rows
+    alone, deletions and fixture loads do not trigger a recompute.
     """
 
     student = models.OneToOneField(Member, on_delete=models.CASCADE)
