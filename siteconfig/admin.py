@@ -390,25 +390,29 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         # Warn about a half-configured Turnstile setup before the form
         # renders: enabled with a missing key means contact form submissions
-        # are being blocked (fail closed, issue #1099).
-        obj = self.get_object(request, object_id) if object_id else None
-        if obj is not None and obj.turnstile_contact_enabled:
-            missing = []
-            if not obj.turnstile_site_key_configured:
-                missing.append("site key")
-            if not obj.turnstile_secret_configured:
-                missing.append("secret key")
-            if missing:
-                self.message_user(
-                    request,
-                    "Contact form Turnstile is enabled but missing: "
-                    + " and ".join(missing)
-                    + ". Contact form submissions are being blocked until "
-                    "the configuration is complete. These indicators show "
-                    "whether credentials are present, not that they are "
-                    "verified working.",
-                    messages.WARNING,
-                )
+        # are being blocked (fail closed, issue #1099). The check is gated on
+        # this model's permissions: get_object() does not filter by
+        # permission, and MessageMiddleware persists staged messages even on
+        # the 403 response super() returns for unauthorized callers.
+        if object_id and self.has_view_or_change_permission(request):
+            obj = self.get_object(request, object_id)
+            if obj is not None and obj.turnstile_contact_enabled:
+                missing = []
+                if not obj.turnstile_site_key_configured:
+                    missing.append("site key")
+                if not obj.turnstile_secret_configured:
+                    missing.append("secret key")
+                if missing:
+                    self.message_user(
+                        request,
+                        "Contact form Turnstile is enabled but missing: "
+                        + " and ".join(missing)
+                        + ". Contact form submissions are being blocked until "
+                        "the configuration is complete. These indicators show "
+                        "whether credentials are present, not that they are "
+                        "verified working.",
+                        messages.WARNING,
+                    )
         return super().changeform_view(request, object_id, form_url, extra_context)
 
     readonly_fields = (

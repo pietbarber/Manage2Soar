@@ -888,3 +888,31 @@ class TurnstileAdminChangeformTests(ContactTurnstileTestMixin, TestCase):
         self.assertNotIn("Contact form Turnstile is enabled but missing:", content)
         self.assertNotIn(TEST_TURNSTILE_SECRET, content)
         self.assertNotIn(self.config.turnstile_secret_encrypted, content)
+
+    def test_unauthorized_staff_gets_403_without_staged_warning(self):
+        # Regression: the half-configured warning must not be staged for a
+        # caller who lacks the siteconfig permissions. get_object() does not
+        # filter by permission and MessageMiddleware persists messages even
+        # on the 403 response, so without the permission gate the tenant's
+        # configuration state leaked to unauthorized staff via their next
+        # page.
+        self.enable_turnstile(site_key="")
+        self.set_turnstile_secret("")
+        unauthorized = Member.objects.create_user(
+            username="nostaffperm@test.com", password="pass", is_staff=True
+        )
+        # Member.save() syncs is_active with membership status on every
+        # save, which would make this user inactive and therefore anonymous
+        # to the session backends. Desync via queryset update (which bypasses
+        # save()) so the request is authenticated but unauthorized.
+        Member.objects.filter(pk=unauthorized.pk).update(is_active=True)
+        unauthorized.refresh_from_db()
+        self.client.force_login(unauthorized)
+        response = self.client.get(self.change_url)
+        self.assertEqual(response.status_code, 403)
+        follow_up = self.client.get(reverse("admin:index"))
+        self.assertEqual(follow_up.status_code, 200)
+        self.assertNotIn(
+            "Contact form Turnstile is enabled but missing",
+            follow_up.content.decode(),
+        )
