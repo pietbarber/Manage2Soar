@@ -704,10 +704,15 @@ class CommercialTicket(models.Model):
     """A ticket for a commercial ride.
 
     A ticket starts ``AVAILABLE`` and ends either ``REDEEMED`` on a flight or
-    ``REFUNDED``; both end states are final unless an admin override is used
-    (see ``transition_to``). A redeemed ticket must be linked to a ``flight``
-    and a refunded one must not be. An available ticket may be linked only to
-    a flight that has not launched yet, which reserves it for that flight.
+    ``REFUNDED``. ``transition_to`` only allows a change out of ``AVAILABLE``
+    unless it is called with ``allow_admin_override=True``. That rule is not
+    enforced by ``save`` or ``clean``: setting ``status`` directly and saving,
+    as the Django admin does, bypasses it.
+
+    Validation requires a redeemed ticket to be linked to a ``flight`` (the
+    link is cleared if that flight is later deleted) and a refunded one not
+    to be. An available ticket may be linked only to a flight that has not
+    launched yet, which reserves it for that flight.
 
     ``redeemed_at`` and ``refunded_at`` are maintained by ``save``. Create
     tickets with ``issue_next_available`` to get sequential ticket numbers.
@@ -890,7 +895,8 @@ class CommercialTicket(models.Model):
 
         Raises:
             ValidationError: If the transition is not allowed, or the
-                resulting ticket fails validation.
+                resulting ticket fails validation. In the second case the
+                instance keeps the new ``status`` and ``flight`` unsaved.
         """
         current = str(self.status)
         new_status_value = str(new_status)
@@ -916,9 +922,12 @@ class CommercialTicket(models.Model):
     def save(self, *args, **kwargs):
         """Save after syncing the status timestamps and running validation.
 
-        ``redeemed_at`` or ``refunded_at`` is stamped the first time the
-        ticket has that status, and whichever does not match the current
-        status is cleared.
+        The timestamp for the current status (``redeemed_at`` or
+        ``refunded_at``) is set if it is empty and otherwise left alone. The
+        other one is cleared, and both are cleared for an available ticket.
+
+        Raises:
+            ValidationError: If the ticket fails validation.
         """
         now = timezone.now()
 
@@ -1002,6 +1011,10 @@ class CommercialRide(models.Model):
     def clean(self):
         """Validate that the ticket can be used for this flight.
 
+        ``save`` updates an available ticket before it validates, so the
+        checks on available tickets only take effect when validation runs
+        without ``save``, for example from a form or the Django admin.
+
         Raises:
             ValidationError: If the ticket is refunded, is already linked to
                 a different flight, or is still available although the
@@ -1046,8 +1059,12 @@ class CommercialRide(models.Model):
     def save(self, *args, **kwargs):
         """Update the ticket for this flight, then validate and save.
 
-        If the ticket is still available, it is linked to the flight when the
-        flight has not launched, and redeemed on the flight when it has.
+        If the ticket is still available it is first pointed at this flight,
+        replacing any link to another flight: linked if the flight has not
+        launched, redeemed if it has. The ride is then validated and saved.
+        The ticket is saved before the ride is validated, so a ride that
+        fails validation can leave the ticket changed unless the caller wraps
+        the save in a transaction.
         """
         if self.ticket.status == CommercialTicket.Status.AVAILABLE:
             if self.flight.launch_time is None:
