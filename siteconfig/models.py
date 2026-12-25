@@ -575,6 +575,21 @@ class EmailAlias(models.Model):
 
 
 class SiteConfiguration(models.Model):
+    """The club-wide settings for this site; only one row may exist.
+
+    Holds the club's identity and branding, its timezone and canonical URL,
+    and the settings and feature switches used by the other apps. Each
+    field's ``help_text`` describes what it controls.
+
+    Saving or deleting the row clears the cached copies of the configuration.
+    Saving with a new or changed ``club_logo`` also regenerates the favicon
+    and the PWA icon from it.
+
+    The webcam snapshot URL and the encrypted Turnstile credential are
+    sensitive; ``full_clean`` avoids loading them on an instance where they
+    are deferred.
+    """
+
     club_name = models.CharField(max_length=200)
     domain_name = models.CharField(
         max_length=200, help_text="Primary domain name (e.g. example.org)"
@@ -1333,6 +1348,15 @@ class SiteConfiguration(models.Model):
         )
 
     def clean(self):
+        """Enforce the single-row rule and validate individual settings.
+
+        Raises:
+            ValidationError: If another ``SiteConfiguration`` row exists, or
+                if a setting is invalid. The checks cover the surge
+                thresholds, quick altitude buttons, canonical URL, club
+                timezone, accounting, new-member status, Turnstile hostnames
+                and the operational period formats, among others.
+        """
         if SiteConfiguration.objects.exclude(id=self.id).exists():
             raise ValidationError("Only one SiteConfiguration instance allowed.")
 
@@ -1491,6 +1515,16 @@ class SiteConfiguration(models.Model):
                 raise ValidationError({"operations_end_period": f"Invalid format: {e}"})
 
     def save(self, *args, **kwargs):
+        """Validate and save, then refresh caches and logo-derived icons.
+
+        Runs ``full_clean`` first, so an invalid configuration raises
+        ``ValidationError`` instead of being saved. Afterwards the cached
+        configuration is cleared. If ``club_logo`` is new or has changed, the
+        favicon and PWA icon are regenerated from it, and if the logo has been
+        removed they are deleted. A missing PWA icon is also generated for an
+        existing logo. A failure in any of this is logged and does not undo
+        the save.
+        """
         self.full_clean()
         is_new_logo = False
         if self.pk:
