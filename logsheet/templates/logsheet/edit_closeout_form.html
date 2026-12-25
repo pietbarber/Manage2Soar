@@ -428,7 +428,7 @@
 
         {{ formset.management_form }}
         {% for towform in formset %}
-            <div class="towplane-form-card mb-4">
+            <div class="towplane-form-card mb-3">
               {% if towform.non_field_errors %}
                 <div class="alert alert-danger">
                   <i class="bi bi-exclamation-triangle me-2"></i>
@@ -443,14 +443,12 @@
                 {% endfor %}
                 <!-- Towplane field as hidden input - towplane name shown in header -->
                 {{ towform.towplane.as_hidden }}
-                <h5 class="mb-0"><i class="bi bi-airplane-engines me-2"></i>{{ towform.instance.towplane }}</h5>
+                <h5 class="mb-0 fw-semibold">{{ towform.instance.towplane }}</h5>
               </div>
 
               <div class="card-body">
-                <div class="row">
+                <div class="row gx-3">
                   <div class="col-md-6">
-                    <!-- Towplane field hidden above - already rendered in card header -->
-
                     <div class="mb-3">
                       {{ towform.start_tach.label_tag }}
                       {{ towform.start_tach }}
@@ -471,6 +469,47 @@
                       </div>
                       {{ towform.fuel_added.errors }}
                     </div>
+                    {% with oil=towform.oil_form %}
+                    {% if oil %}
+                    <div class="mb-3">
+                      {{ oil.entry_id }}
+                      <label class="form-label" for="{{ oil.quantity.id_for_label }}">Oil added</label>
+                      <div class="input-group">
+                        {{ oil.quantity }}
+                        {{ oil.unit }}
+                      </div>
+                      {{ oil.quantity.errors }}
+                      {{ oil.unit.errors }}
+                      {{ oil.entry_id.errors }}
+                      {{ oil.non_field_errors }}
+                      <details class="mt-2"{% if oil.tach_at_time.errors or oil.note.errors or oil.tach_at_time.value or oil.note.value %} open{% endif %}>
+                        <summary class="small text-primary">Add details</summary>
+                        <div class="mt-2">
+                          {{ oil.tach_at_time.label_tag }}
+                          {{ oil.tach_at_time }}
+                          {{ oil.tach_at_time.errors }}
+                        </div>
+                        <div class="mt-2">
+                          {{ oil.note.label_tag }}
+                          {{ oil.note }}
+                          {{ oil.note.errors }}
+                        </div>
+                      </details>
+                    </div>
+                    {% endif %}
+                    {% if towform.oil_additions %}
+                      <div class="form-label">Recorded oil additions</div>
+                      <ul class="mb-2">
+                        {% for addition in towform.oil_additions %}
+                          <li>
+                            {{ addition.quantity|floatformat:1 }} {{ addition.get_unit_display }}
+                            {% if addition.tach_at_time is not None %} · Tach {{ addition.tach_at_time|floatformat:1 }}{% endif %}
+                            {% if addition.note %} · {{ addition.note }}{% endif %}
+                          </li>
+                        {% endfor %}
+                      </ul>
+                    {% endif %}
+                    {% endwith %}
                   </div>
                 </div>
                 <!-- Rental Section - per-renter charge rows (Issue #968) -->
@@ -568,8 +607,7 @@
         <i class="bi bi-x-circle me-2"></i>Cancel
       </a>
     </div>
-  </div>
-</form>
+    </form>
 
 <!-- Add Maintenance Issue Modal (reusable include) -->
 {% url 'logsheet:add_maintenance_issue' logsheet.id as closeout_form_action_url %}

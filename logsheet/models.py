@@ -2517,7 +2517,69 @@ class OilUnit(models.TextChoices):
     LITERS = "L", "Liters"
 
 
+class StaleCloseoutOilEntry(Exception):
+    """A closeout oil entry_id was already consumed and no longer matches.
+
+    Raised by CloseoutOilReceipt.record() when a submitted entry_id has a
+    receipt but the corresponding OilAddition is missing or differs from the
+    submitted details — i.e. the addition was edited or deleted since the
+    form was rendered, so the submission must be rejected.
+    """
+
+
+class CloseoutOilReceipt(models.Model):
+    """Remember a consumed oil submission ID even if the addition is deleted.
+
+    The primary key mirrors OilAddition.closeout_entry_id: submitting oil
+    from the towplane closeout form writes one receipt per hidden entry_id,
+    so the same submission can never create a second addition — even after
+    the first one is deleted.
+    """
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    consumed_at = models.DateTimeField(auto_now_add=True)
+
+    @classmethod
+    def record(cls, entry_id, details):
+        """Create the oil addition for a fresh closeout *entry_id*.
+
+        *details* maps OilAddition field names to the submitted values.
+        Returns True when the addition was created, or False when the
+        entry_id was consumed before with byte-identical details (an
+        idempotent replay that must not create a second addition). Raises
+        StaleCloseoutOilEntry when the entry_id was consumed but the
+        addition is gone or its details differ.
+
+        Callers should run this inside a transaction: on the stale path the
+        receipt write for this entry_id must be discarded along with any
+        earlier entries in the same submission.
+        """
+        _, created = cls.objects.get_or_create(pk=entry_id)
+        if created:
+            OilAddition.objects.create(closeout_entry_id=entry_id, **details)
+            return True
+        try:
+            entry = OilAddition.objects.get(closeout_entry_id=entry_id)
+        except OilAddition.DoesNotExist:
+            entry = None
+        if entry is None or any(
+            getattr(entry, field) != value for field, value in details.items()
+        ):
+            raise StaleCloseoutOilEntry(entry_id)
+        return False
+
+
 class OilAddition(models.Model):
+    # Set only for additions submitted from the towplane closeout form. The
+    # same value is stored as CloseoutOilReceipt.id so a consumed submission
+    # cannot be replayed after this row is deleted.
+    closeout_entry_id = models.UUIDField(
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        help_text="Closeout submission ID; matches CloseoutOilReceipt.id.",
+    )
     towplane = models.ForeignKey(
         Towplane, on_delete=models.CASCADE, related_name="oil_additions"
     )
