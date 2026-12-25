@@ -976,7 +976,9 @@ class DutySwapOffer(models.Model):
         ("pending", "Pending"),
         ("accepted", "Accepted"),
         ("declined", "Declined"),
-        ("auto_declined", "Auto-declined"),  # When another offer was accepted
+        # Closed by the system: another offer was accepted, the request was
+        # closed, or the day a swap offer proposed is no longer available.
+        ("auto_declined", "Auto-declined"),
         ("withdrawn", "Withdrawn"),  # Offerer withdrew their offer
     ]
     status = models.CharField(max_length=15, choices=STATUS_CHOICES, default="pending")

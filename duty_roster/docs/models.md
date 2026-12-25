@@ -414,6 +414,9 @@ Provides self-service duty coverage mechanism. Members handle their own swaps/co
 - Blackout conflict detection for swap proposals
 - Status workflow (pending → accepted/declined/auto_declined/withdrawn)
 - Auto-decline other offers when one is accepted
+- A swap offer references the day it proposes by `proposed_swap_date` only (no foreign key to `DutyAssignment`). The same `post_delete` signal that closes requests auto-declines pending swap offers proposing a day that is gone after the transaction commits, and notifies the offerer and requester; the request itself stays open.
+- Accepting a swap offer re-checks the proposed day (`_stale_swap_offer_reason` in `views_swap.py`, which locks the day's `DutyAssignment` row): if the day no longer exists, or the offerer no longer holds the requested role on it, the offer is auto-declined and both parties are notified, rather than the day being re-created or its current holder overwritten.
+- An `auto_declined` offer does not count as "already made an offer": `make_offer` and the request detail page let that member offer again while the request is open.
 
 **Fields:**
 - `swap_request` (FK to DutySwapRequest): The request being responded to
