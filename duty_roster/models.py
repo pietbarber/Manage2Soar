@@ -210,9 +210,10 @@ class DutyPreference(models.Model):
     ``max_assignments_per_month`` is a monthly rate that the roster
     generators turn into a cap: the rate times the number of months being
     generated, rounded up (0.5 is about once every two months over a longer
-    range; 0 means never). ``allow_weekend_double`` opts in to being
-    scheduled on both days of a weekend, and ``preferred_day`` is an optional
-    preference for Saturday or Sunday.
+    range). A rate of 0 blocks all assignments in the legacy generator; the
+    OR-Tools scheduler currently adds no cap for it. ``allow_weekend_double``
+    opts in to being scheduled on both days of a weekend, and
+    ``preferred_day`` is an optional preference for Saturday or Sunday.
     """
 
     member = models.OneToOneField(Member, on_delete=models.CASCADE)
