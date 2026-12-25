@@ -2968,7 +2968,12 @@ def export_member_logbook_csv(request, member_id=None):
             g = ev["obj"]
             gm = int(g.duration.total_seconds() // 60) if g.duration else 0
             titles = [ls.lesson.title for ls in g.lesson_scores.all()]
-            comments = _sanitize_csv_cell(", ".join(titles))
+            # Ground rows have no aircraft or flight values, so label them
+            # explicitly; blank cells otherwise read as missing data (#564).
+            comments = "Ground instruction"
+            if titles:
+                comments = f"{comments}: {', '.join(titles)}"
+            comments = _sanitize_csv_cell(comments)
             if g.instructor and hasattr(g.instructor, "full_display_name"):
                 instructor_name = g.instructor.full_display_name
             else:
