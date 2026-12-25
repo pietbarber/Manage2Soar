@@ -159,6 +159,10 @@ vault_m2s_api_key: "REPLACE-WITH-LONG-RANDOM-API-KEY"
 # deployments. Rotating it makes stored credentials undecryptable and
 # requires re-encrypting them -- see
 # docs/turnstile-contact-protection.md (Backup and restore / Key rotation).
+# In multi-tenant GKE deployments the gke-deploy role instead resolves the
+# tenant-suffixed vault_turnstile_encryption_key_<prefix> (and
+# vault_cloudflare_turnstile_secret_key_<prefix> for the legacy import) with
+# no global fallback -- see gcp_app.vault.yml.example.
 # Generate with:
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 # vault_turnstile_encryption_key: "REPLACE-WITH-FERNET-ENCRYPTION-KEY"

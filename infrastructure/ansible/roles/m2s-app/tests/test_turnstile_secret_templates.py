@@ -149,6 +149,109 @@ def test_k8s_secrets_isolate_encryption_keys():
     )
 
 
+def _render_k8s_secrets_multi_tenant(club_prefix, vault_vars):
+    # Render ONE tenant of a SHARED multi-tenant inventory: both tenants are
+    # present in gke_tenants and every render sees the same global vault
+    # variables, so only tenant-suffixed lookups can separate the clubs.
+    # (The single-tenant _render_k8s_secrets helper changes the global input
+    # between renders and therefore cannot catch shared-inventory wiring
+    # bugs like reading the global Turnstile key for every tenant.)
+    env = Environment()
+    env.filters["bool"] = to_bool
+    vault = dict(vault_vars)
+
+    def fake_lookup(terminology, name, **kwargs):
+        if terminology == "vars":
+            return vault.get(name, kwargs.get("default"))
+        # e.g. the header's lookup('pipe', 'date ...') fallback.
+        return "1970-01-01T00:00:00Z"
+
+    env.globals["lookup"] = fake_lookup
+    template = env.from_string((GKE_ROLE / "templates/k8s-secrets.yml.j2").read_text())
+    return template.render(
+        ansible_date_time={"iso8601": "2026-01-01T00:00:00Z"},
+        gke_multi_tenant=True,
+        gke_tenants=[
+            {"prefix": "ssc", "name": "SSC"},
+            {"prefix": "masa", "name": "MASA"},
+        ],
+        gke_club_prefix=club_prefix,
+        mail_domain="club.example.org",
+    )
+
+
+def test_k8s_secrets_multi_tenant_turnstile_keys_are_per_tenant():
+    # Regression (review of c632cd03): the tenant loop in gcp-app-deploy.yml
+    # sets the namespace/prefix but the same global Turnstile variables were
+    # read on every iteration, so all clubs received the same encryption
+    # key. With one shared inventory and distinct suffixed keys, each tenant
+    # must receive only its own values -- and never the unsuffixed globals.
+    vault = {
+        "vault_turnstile_encryption_key_ssc": "dummy-key-for-ssc",
+        "vault_turnstile_encryption_key_masa": "dummy-key-for-masa",
+        "vault_cloudflare_turnstile_secret_key_ssc": "dummy-secret-for-ssc",
+        "vault_cloudflare_turnstile_secret_key_masa": "dummy-secret-for-masa",
+        "vault_django_secret_key": "dummy-global-django-key",
+        # Shared globals a fallback bug would pick up:
+        "vault_turnstile_encryption_key": "dummy-global-turnstile-key",
+        "vault_cloudflare_turnstile_secret_key": "dummy-global-turnstile-secret",
+    }
+    rendered_ssc = _render_k8s_secrets_multi_tenant("ssc", vault)
+    rendered_masa = _render_k8s_secrets_multi_tenant("masa", vault)
+    ssc = yaml.safe_load(rendered_ssc)["stringData"]
+    masa = yaml.safe_load(rendered_masa)["stringData"]
+
+    assert ssc["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-for-ssc"
+    assert ssc["CLOUDFLARE_TURNSTILE_SECRET_KEY"] == "dummy-secret-for-ssc"
+    assert masa["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-for-masa"
+    assert masa["CLOUDFLARE_TURNSTILE_SECRET_KEY"] == "dummy-secret-for-masa"
+    # No cross-tenant leakage and no pickup of the shared globals.
+    assert "dummy-key-for-masa" not in rendered_ssc
+    assert "dummy-secret-for-masa" not in rendered_ssc
+    assert "dummy-key-for-ssc" not in rendered_masa
+    assert "dummy-secret-for-ssc" not in rendered_masa
+    assert "dummy-global-turnstile" not in rendered_ssc
+    assert "dummy-global-turnstile" not in rendered_masa
+
+
+def test_k8s_secrets_multi_tenant_has_no_shared_turnstile_fallback():
+    # Only the unsuffixed global variables are defined: multi-tenant mode
+    # must emit nothing rather than share one key across every club.
+    vault = {
+        "vault_turnstile_encryption_key": "dummy-global-turnstile-key",
+        "vault_cloudflare_turnstile_secret_key": "dummy-global-turnstile-secret",
+        "vault_django_secret_key": "dummy-global-django-key",
+    }
+    rendered = _render_k8s_secrets_multi_tenant("ssc", vault)
+    data = yaml.safe_load(rendered)["stringData"]
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY" not in data
+    assert "CLOUDFLARE_TURNSTILE_SECRET_KEY" not in data
+    assert "dummy-global-turnstile" not in rendered
+
+
+def test_k8s_secrets_multi_tenant_emits_each_turnstile_variable_independently():
+    # The two Turnstile variables are guarded independently: a tenant
+    # provisioned with only one of them (or with an empty value for one)
+    # must still receive the other. Guards against a refactor merging the
+    # two "{% if %}" blocks into a single both-must-be-set guard.
+    vault = {
+        "vault_django_secret_key": "dummy-global-django-key",
+        # ssc has the encryption key but no Cloudflare secret.
+        "vault_turnstile_encryption_key_ssc": "dummy-key-for-ssc",
+        # masa has an EMPTY encryption key and no Cloudflare secret --
+        # empty must be treated like unset (skipped, no empty entry).
+        "vault_turnstile_encryption_key_masa": "",
+        "vault_cloudflare_turnstile_secret_key_masa": "dummy-secret-for-masa",
+    }
+    ssc = yaml.safe_load(_render_k8s_secrets_multi_tenant("ssc", vault))["stringData"]
+    masa = yaml.safe_load(_render_k8s_secrets_multi_tenant("masa", vault))["stringData"]
+
+    assert ssc["TURNSTILE_SECRET_ENCRYPTION_KEY"] == "dummy-key-for-ssc"
+    assert "CLOUDFLARE_TURNSTILE_SECRET_KEY" not in ssc
+    assert "TURNSTILE_SECRET_ENCRYPTION_KEY" not in masa
+    assert masa["CLOUDFLARE_TURNSTILE_SECRET_KEY"] == "dummy-secret-for-masa"
+
+
 def test_encryption_key_is_independent_of_the_cloudflare_secret():
     # The deployment encryption key and the club's Cloudflare secret are
     # separate vault variables: one must never stand in for the other.

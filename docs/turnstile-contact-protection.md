@@ -75,8 +75,17 @@ Each deployment must have its own valid Fernet key in
 a shared fallback key. The key is used only to encrypt/decrypt the stored
 credential and must never appear in logs, HTML, fixtures, or error messages.
 
-**Provisioning (Ansible).** The key lives in the deployment's Ansible Vault as
-`vault_turnstile_encryption_key` and is rendered by the deployment tooling:
+**Provisioning (Ansible).** The key lives in the deployment's Ansible Vault:
+
+- `vault_turnstile_encryption_key` for single-tenant deployments.
+- `vault_turnstile_encryption_key_<prefix>` for multi-tenant GKE
+  deployments: the `gke-deploy` role resolves the deploying tenant's
+  suffixed variable and never falls back to the unsuffixed global, so one
+  club's key can never encrypt (or decrypt) another club's credential. The
+  same per-tenant suffix applies to the legacy import secret
+  (`vault_cloudflare_turnstile_secret_key_<prefix>`).
+
+The deployment tooling renders it:
 
 - **Single host:** the `m2s-app` role renders it into `.env`
   (`TURNSTILE_SECRET_ENCRYPTION_KEY=…`, file mode 0600, never shown in diffs).
@@ -243,11 +252,14 @@ The encryption key is as important to backups as the database itself:
 
 Rotation is **deliberate and rare** — routine deployments must never change the
 key, and no Ansible task generates or rotates it. Changing
-`vault_turnstile_encryption_key` makes all existing stored ciphertext
-undecryptable, so rotate only with a plan to re-enter every tenant's secret:
+`vault_turnstile_encryption_key` (or a tenant's
+`vault_turnstile_encryption_key_<prefix>` in multi-tenant mode) makes all
+existing stored ciphertext undecryptable, so rotate only with a plan to
+re-enter every tenant's secret:
 
 1. Generate a new key (the Fernet one-liner in step 3) and update
-   `vault_turnstile_encryption_key` in the Ansible Vault.
+   `vault_turnstile_encryption_key` in the Ansible Vault (each tenant's
+   suffixed variable in multi-tenant mode).
 2. Re-run the deployment playbooks: they render the new value into `.env` /
    the Kubernetes Secret and preserve it on every later run.
 3. Re-enter the Turnstile secret for each tenant in **Admin → Site

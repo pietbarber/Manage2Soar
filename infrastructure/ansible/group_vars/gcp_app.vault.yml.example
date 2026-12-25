@@ -33,10 +33,22 @@ vault_django_secret_key: "your-very-long-random-secret-key-here"
 # TURNSTILE SECRET ENCRYPTION KEY (issue #1099)
 # ============================================================
 # Fernet key that encrypts each tenant's Turnstile secret stored in the
-# database. Lives in the MASTER vault as vault_turnstile_encryption_key
-# (full documentation: localhost.vault.yml.example). Generate ONCE per
-# deployment; playbooks never regenerate it, and rotating it requires
-# re-encrypting stored credentials (docs/turnstile-contact-protection.md).
+# database. Lives in the MASTER vault (full documentation:
+# localhost.vault.yml.example). Generate ONCE per deployment; playbooks
+# never regenerate it, and rotating it requires re-encrypting stored
+# credentials (docs/turnstile-contact-protection.md).
+#
+# Single-tenant mode: vault_turnstile_encryption_key
+#
+# Multi-tenant mode (gke_multi_tenant=True): one suffixed variable per
+# tenant -- the k8s-secrets template resolves vault_turnstile_encryption_key_<prefix>
+# for the deploying tenant and never falls back to the unsuffixed global,
+# so clubs never share an encryption key:
+#   vault_turnstile_encryption_key_ssc: "..."
+#   vault_turnstile_encryption_key_masa: "..."
+#
+# The same per-tenant suffix applies to the legacy import secret
+# vault_cloudflare_turnstile_secret_key (see gcp_app.vars.yml.example).
 
 # ============================================================
 # DATABASE PASSWORDS

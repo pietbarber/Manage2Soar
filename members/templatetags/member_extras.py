@@ -153,39 +153,44 @@ def member_roles(member):
     return " ".join(roles)
 
 
+# Plain-text role-title fields rendered by duty_badge_legend(), cached as a
+# values() dict under _DUTY_BADGE_CACHE_KEY. Caching the dict instead of the
+# SiteConfiguration model keeps credential material (e.g. the encrypted
+# Turnstile secret, issue #1099) out of the cache backend entirely --
+# serialize=False on a field does not stop model pickling by cache backends.
+_DUTY_BADGE_CACHE_KEY = "site_configuration_role_titles"
+_DUTY_BADGE_TITLE_FIELDS = (
+    "instructor_title",
+    "towpilot_title",
+    "duty_officer_title",
+    "assistant_duty_officer_title",
+    "secretary_title",
+    "treasurer_title",
+)
+
+
 @register.simple_tag
 def duty_badge_legend():
-    # Get the first SiteConfiguration object with caching, or use defaults if not found
+    # Cache only the role titles this tag renders, or use defaults if no
+    # SiteConfiguration row exists
     from django.core.cache import cache
 
-    config = cache.get("site_configuration")
-    if config is None:
-        config = SiteConfiguration.objects.first()
-        # Cache for 1 hour since site configuration rarely changes
-        cache.set("site_configuration", config, 3600)
+    titles = cache.get(_DUTY_BADGE_CACHE_KEY)
+    if titles is None:
+        titles = SiteConfiguration.objects.values(*_DUTY_BADGE_TITLE_FIELDS).first()
+        # Cache for 1 hour since site configuration rarely changes. A missing
+        # row is not cached, so it is re-checked on the next call.
+        if titles is not None:
+            cache.set(_DUTY_BADGE_CACHE_KEY, titles, 3600)
     # Escape dynamic content to prevent XSS
-    instructor = escape(
-        getattr(config, "instructor_title", "Instructor") if config else "Instructor"
-    )
-    towpilot = escape(
-        getattr(config, "towpilot_title", "Tow Pilot") if config else "Tow Pilot"
-    )
-    duty_officer = escape(
-        getattr(config, "duty_officer_title", "Duty Officer")
-        if config
-        else "Duty Officer"
-    )
+    instructor = escape(titles["instructor_title"] if titles else "Instructor")
+    towpilot = escape(titles["towpilot_title"] if titles else "Tow Pilot")
+    duty_officer = escape(titles["duty_officer_title"] if titles else "Duty Officer")
     assistant_duty_officer = escape(
-        getattr(config, "assistant_duty_officer_title", "Assistant Duty Officer")
-        if config
-        else "Assistant Duty Officer"
+        titles["assistant_duty_officer_title"] if titles else "Assistant Duty Officer"
     )
-    secretary = escape(
-        getattr(config, "secretary_title", "Secretary") if config else "Secretary"
-    )
-    treasurer = escape(
-        getattr(config, "treasurer_title", "Treasurer") if config else "Treasurer"
-    )
+    secretary = escape(titles["secretary_title"] if titles else "Secretary")
+    treasurer = escape(titles["treasurer_title"] if titles else "Treasurer")
     # Dynamic content is properly escaped above - safe to use mark_safe
     return mark_safe(
         f"""
