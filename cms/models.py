@@ -655,6 +655,13 @@ def upload_document_to(instance, filename):
 
 
 class Document(models.Model):
+    """A file attached to a CMS ``Page``.
+
+    ``title`` is optional; documents are listed by title and then file name.
+    ``file_size_bytes`` caches the file's size so that rendering a page does
+    not have to ask storage for it, and ``save`` keeps it current.
+    """
+
     page = models.ForeignKey(Page, related_name="documents", on_delete=models.CASCADE)
     file = models.FileField(upload_to=upload_document_to)
     title = models.CharField(max_length=255, blank=True)
@@ -678,6 +685,15 @@ class Document(models.Model):
         return self.title or self.file.name or ""
 
     def clean(self):
+        """Reject a newly uploaded ``.pdf`` whose content is not a PDF.
+
+        Only files being uploaded in this request are inspected; a file
+        already in storage is not re-read.
+
+        Raises:
+            ValidationError: If the upload is named ``.pdf`` but does not
+                start with the PDF header.
+        """
         super().clean()
         filename = self.file.name or ""
         if not filename.lower().endswith(".pdf"):
@@ -696,6 +712,14 @@ class Document(models.Model):
             raise ValidationError({"file": "PDF uploads must contain a PDF file."})
 
     def save(self, *args, **kwargs):
+        """Save the document, keeping ``file_size_bytes`` and ``updated_at`` current.
+
+        The cached size is refreshed for a new document, when the file has
+        changed, or when no size is recorded yet. When ``update_fields`` is
+        given, ``updated_at`` is always added to it, and the size is recomputed
+        only if ``file`` is one of the fields. A storage error while reading
+        the size is logged and does not block the save.
+        """
         update_fields = kwargs.get("update_fields")
         refresh_size = False
         if self.file:
@@ -742,10 +766,12 @@ class Document(models.Model):
 
     @property
     def is_pdf(self):
+        """True if the file name ends in ``.pdf`` (case-insensitive)."""
         return (self.file.name or "").lower().endswith(".pdf")
 
     @property
     def extension(self):
+        """The text after the last dot in the file name, in lower case."""
         return (self.file.name or "").split(".")[-1].lower()
 
 
@@ -779,6 +805,14 @@ class ExternalPdfCache(models.Model):
 
 
 class HomePageContent(models.Model):
+    """Editable HTML content for a site page, for one audience.
+
+    A page is identified by its unique ``slug``, and ``audience`` says whether
+    it is shown to the public or to logged-in members. Its gallery images are
+    ``HomePageImage`` rows (``images``). Saving repairs YouTube embeds in the
+    content when it has changed.
+    """
+
     AUDIENCE_CHOICES = [
         ("public", "Public (not logged in)"),
         ("member", "Member (logged in)"),
@@ -834,6 +868,11 @@ class HomePageContent(models.Model):
 
 
 class HomePageImage(models.Model):
+    """An image belonging to a ``HomePageContent`` page.
+
+    Images are shown in ``order``; ``caption`` is optional.
+    """
+
     page = models.ForeignKey(
         HomePageContent, on_delete=models.CASCADE, related_name="images"
     )
@@ -852,6 +891,15 @@ class HomePageImage(models.Model):
 
 # Site Feedback Model for Issue #117
 class SiteFeedback(models.Model):
+    """Feedback about the site submitted by a logged-in user.
+
+    ``feedback_type`` is a bug report, feature request, help request or
+    other, and ``referring_url`` records the page it was sent from.
+    ``status`` moves from open through in progress to resolved or closed.
+    ``admin_response`` and ``responded_by`` hold the reply, and
+    ``resolved_at`` is stamped automatically on save.
+    """
+
     FEEDBACK_TYPE_CHOICES = [
         ("bug", "Bug Report"),
         ("feature", "Feature Request"),
@@ -910,6 +958,7 @@ class SiteFeedback(models.Model):
         return f"{self.get_feedback_type_display()}: {self.subject} - {self.user.full_display_name}"
 
     def save(self, *args, **kwargs):
+        """Save, stamping ``resolved_at`` the first time the status is resolved."""
         # Auto-set resolved_at when status changes to resolved
         if self.status == "resolved" and not self.resolved_at:
             from django.utils import timezone
