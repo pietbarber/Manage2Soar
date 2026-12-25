@@ -1523,9 +1523,11 @@ class SiteConfiguration(models.Model):
         configuration is cleared. If ``club_logo`` is new or has changed, the
         favicon and PWA icon are regenerated from it, and if the logo has been
         removed they are deleted. A missing PWA icon is also generated for an
-        existing logo. Errors while reading the logo or writing or deleting
-        the icon files are logged rather than raised; cache errors and
-        storage existence checks are not caught.
+        existing logo. Errors while reading the logo or generating, writing
+        or deleting the icon files are logged rather than raised. Not every
+        step is guarded, though: an error clearing the configuration cache
+        always propagates, and so do some storage and cache calls made when
+        backfilling or removing the icons.
         """
         self.full_clean()
         is_new_logo = False
