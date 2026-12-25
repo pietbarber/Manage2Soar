@@ -97,9 +97,9 @@ class LedgerEntry(models.Model):
 
     ``kind`` says what the entry is and ``effect`` whether it is a debit or a
     credit. ``amount`` is always positive; ``signed_amount`` gives it with a
-    sign. Charges are debits, and payments and credits are credits. An
-    opening balance may be either, and a reversal takes the opposite effect
-    of the entry it reverses.
+    sign. Charges and pending guest payments are debits; payments, credits
+    and guest remittances are credits. An opening balance may be either, and
+    a reversal takes the opposite effect of the entry it reverses.
 
     Some kinds carry required links: a flight charge must reference its
     ``flight``, and a guest remittance must reference, through ``remits``, the
