@@ -658,8 +658,9 @@ class Document(models.Model):
     """A file attached to a CMS ``Page``.
 
     ``title`` is optional; the default ordering is by title (untitled first)
-    and then by stored file path. ``file_size_bytes`` caches the file's size so that rendering a page does
-    not have to ask storage for it, and ``save`` keeps it current.
+    and then by stored file path. ``file_size_bytes`` caches the file's size
+    so that rendering a page does not have to ask storage for it, and
+    ``save`` keeps it current.
     """
 
     page = models.ForeignKey(Page, related_name="documents", on_delete=models.CASCADE)
