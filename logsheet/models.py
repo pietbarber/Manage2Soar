@@ -701,6 +701,24 @@ class FlightSplitEmailOutbox(models.Model):
 
 
 class CommercialTicket(models.Model):
+    """A ticket for a commercial ride.
+
+    A ticket starts ``AVAILABLE`` and ends either ``REDEEMED`` on a flight or
+    ``REFUNDED``. ``transition_to`` only allows a change out of ``AVAILABLE``
+    unless it is called with ``allow_admin_override=True``. That rule is not
+    enforced by ``save`` or ``clean``: setting ``status`` directly and saving,
+    as the Django admin does, bypasses it.
+
+    Validation requires a redeemed ticket to be linked to a ``flight`` (the
+    link is cleared if that flight is later deleted) and a refunded one not
+    to be. An available ticket may be linked only to a flight that has not
+    launched yet, which reserves it for that flight.
+
+    ``redeemed_at`` and ``refunded_at`` are maintained by ``save``. Create
+    tickets with ``issue_next_available`` to get sequential ticket numbers.
+    Gift certificate details and ``amount_paid`` are optional.
+    """
+
     class Status(models.TextChoices):
         AVAILABLE = "available", "Available"
         REDEEMED = "redeemed", "Redeemed"
@@ -833,6 +851,13 @@ class CommercialTicket(models.Model):
         )
 
     def clean(self):
+        """Validate that the flight link is consistent with the status.
+
+        Raises:
+            ValidationError: If a redeemed ticket has no flight, a refunded
+                ticket has one, or an available ticket is linked to a flight
+                that has already launched.
+        """
         if self.status == self.Status.REDEEMED and not self.flight:
             raise ValidationError(
                 {"flight": "Redeemed tickets must be linked to a flight."}
@@ -856,6 +881,23 @@ class CommercialTicket(models.Model):
                 )
 
     def transition_to(self, new_status, *, flight=None, allow_admin_override=False):
+        """Move the ticket to ``new_status``, set its flight link, and save.
+
+        Normally only ``AVAILABLE`` to ``REDEEMED`` or ``REFUNDED`` is
+        allowed. The ticket's ``flight`` is replaced by the ``flight``
+        argument, so omitting it clears the link.
+
+        Args:
+            new_status: The ``Status`` to move to.
+            flight: The flight to link, or None to clear the link.
+            allow_admin_override: Skip the transition check, allowing any
+                status change. Model validation still runs on save.
+
+        Raises:
+            ValidationError: If the transition is not allowed, or the
+                resulting ticket fails validation. In the second case the
+                instance keeps the new ``status`` and ``flight`` unsaved.
+        """
         current = str(self.status)
         new_status_value = str(new_status)
 
@@ -878,6 +920,15 @@ class CommercialTicket(models.Model):
         self.save()
 
     def save(self, *args, **kwargs):
+        """Save after syncing the status timestamps and running validation.
+
+        The timestamp for the current status (``redeemed_at`` or
+        ``refunded_at``) is set if it is empty and otherwise left alone. The
+        other one is cleared, and both are cleared for an available ticket.
+
+        Raises:
+            ValidationError: If the ticket fails validation.
+        """
         now = timezone.now()
 
         if self.status == self.Status.REDEEMED:
@@ -898,6 +949,11 @@ class CommercialTicket(models.Model):
 
 
 class CommercialPassenger(models.Model):
+    """The passenger for a ``CommercialTicket``; at most one per ticket.
+
+    Holds optional contact details and whether the waiver has been signed.
+    """
+
     ticket = models.OneToOneField(
         CommercialTicket,
         on_delete=models.CASCADE,
@@ -915,6 +971,17 @@ class CommercialPassenger(models.Model):
 
 
 class CommercialRide(models.Model):
+    """Links a ``Flight`` to the ``CommercialTicket`` used for it.
+
+    Also records the ``commercial_pilot`` who flew it and an optional
+    ``revenue_amount``. A flight has at most one ride record, and so does a
+    ticket.
+
+    Saving a ride updates its ticket: an available ticket is redeemed once
+    the flight has launched, or reserved for the flight while it is still
+    pending.
+    """
+
     flight = models.OneToOneField(
         Flight,
         on_delete=models.CASCADE,
@@ -942,6 +1009,17 @@ class CommercialRide(models.Model):
         ordering = ["-created_at"]
 
     def clean(self):
+        """Validate that the ticket can be used for this flight.
+
+        ``save`` updates an available ticket before it validates, so the
+        checks on available tickets only take effect when validation runs
+        without ``save``, for example from a form or the Django admin.
+
+        Raises:
+            ValidationError: If the ticket is refunded, is already linked to
+                a different flight, or is still available although the
+                flight has launched.
+        """
         if self.ticket.status == CommercialTicket.Status.REFUNDED:
             raise ValidationError(
                 {"ticket": "Commercial ride ticket cannot be refunded."}
@@ -979,6 +1057,15 @@ class CommercialRide(models.Model):
             )
 
     def save(self, *args, **kwargs):
+        """Update the ticket for this flight, then validate and save.
+
+        If the ticket is still available it is first pointed at this flight,
+        replacing any link to another flight: linked if the flight has not
+        launched, redeemed if it has. The ride is then validated and saved.
+        The ticket is saved before the ride is validated, so a ride that
+        fails validation can leave the ticket changed unless the caller wraps
+        the save in a transaction.
+        """
         if self.ticket.status == CommercialTicket.Status.AVAILABLE:
             if self.flight.launch_time is None:
                 if self.ticket.flight_id != self.flight_id:
@@ -2570,6 +2657,13 @@ class CloseoutOilReceipt(models.Model):
 
 
 class OilAddition(models.Model):
+    """A record of oil added to a towplane.
+
+    Stores the club-local ``date``, the ``quantity`` and its ``unit``, and
+    optionally the tach reading at the time and a note. ``entered_by`` is who
+    recorded the top-up and ``updated_by`` who last corrected it.
+    """
+
     # Set only for additions submitted from the towplane closeout form. The
     # same value is stored as CloseoutOilReceipt.id so a consumed submission
     # cannot be replayed after this row is deleted.
