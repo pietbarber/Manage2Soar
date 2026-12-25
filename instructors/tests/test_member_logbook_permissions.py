@@ -530,8 +530,12 @@ def test_csv_export_shows_lesson_title_not_code(client):
     assert len(rows) == 2
     # Title is present; the bare code "1c" must not be rendered on its own —
     # for both the flight and ground entries.
+    flight_row = next(row for row in rows if not row["Ground Inst"])
+    ground_row = next(row for row in rows if row["Ground Inst"])
+    assert flight_row["Comments"].startswith("Cockpit Familiarization")
+    # Issue #564: ground rows carry an explicit label ahead of the titles.
+    assert ground_row["Comments"] == "Ground instruction: Cockpit Familiarization"
     for row in rows:
-        assert row["Comments"].startswith("Cockpit Familiarization")
         assert "1c" not in row["Comments"]
 
     lesson.title = '=HYPERLINK("https://example.com","Lesson")'
@@ -541,8 +545,63 @@ def test_csv_export_shows_lesson_title_not_code(client):
     assert response.status_code == 200
     rows = list(csv.DictReader(io.StringIO(response.content.decode())))
     assert len(rows) == 2
+    flight_row = next(row for row in rows if not row["Ground Inst"])
+    ground_row = next(row for row in rows if row["Ground Inst"])
+    assert flight_row["Comments"].startswith("'=HYPERLINK(")
+    # The ground label leads the cell, so the title can no longer start a
+    # formula and needs no neutralizing quote.
+    assert ground_row["Comments"].startswith("Ground instruction: =HYPERLINK(")
+
+
+@pytest.mark.django_db
+def test_csv_export_labels_ground_instruction_in_comments(client):
+    """Issue #564: ground rows are identified in Comments, with or without lessons."""
+    _ensure_full_member_status()
+    student = _make_member("csv_ground_label_student")
+    instructor = _make_member(
+        "csv_ground_label_instructor", instructor=True, glider_rating="rated"
+    )
+    weather = TrainingLesson.objects.create(
+        code="g1", title="Weather", description="Test lesson"
+    )
+    airspace = TrainingLesson.objects.create(
+        code="g2", title="Airspace", description="Test lesson"
+    )
+
+    with_lessons = GroundInstruction.objects.create(
+        student=student,
+        instructor=instructor,
+        date=date(2026, 5, 2),
+        duration=timedelta(minutes=45),
+        location="Briefing room",
+    )
+    GroundLessonScore.objects.create(session=with_lessons, lesson=weather, score="2")
+    GroundLessonScore.objects.create(session=with_lessons, lesson=airspace, score="2")
+    GroundInstruction.objects.create(
+        student=student,
+        instructor=instructor,
+        date=date(2026, 5, 3),
+        duration=timedelta(minutes=30),
+        location="Briefing room",
+    )
+
+    client.force_login(student)
+    response = client.get(reverse("instructors:member_logbook_export_csv"))
+
+    assert response.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(response.content.decode())))
+    comments_by_date = {row["Date"]: row["Comments"] for row in rows}
+    assert comments_by_date == {
+        "2026-05-02": "Ground instruction: Weather, Airspace",
+        "2026-05-03": "Ground instruction",
+    }
+    # Ground duration stays in its own column; flight-only fields stay empty.
+    assert [row["Ground Inst"] for row in rows] == ["0:45", "0:30"]
     for row in rows:
-        assert row["Comments"].startswith("'=HYPERLINK(")
+        assert row["Flight #"] == ""
+        assert row["Model"] == ""
+        assert row["N-Number"] == ""
+        assert row["Total"] == ""
 
 
 @pytest.mark.django_db
