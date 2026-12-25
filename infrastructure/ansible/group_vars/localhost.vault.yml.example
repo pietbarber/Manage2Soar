@@ -137,6 +137,37 @@ vault_smtp_auth_password_m2s_app: "REPLACE-WITH-STRONG-PASSWORD"
 vault_m2s_api_key: "REPLACE-WITH-LONG-RANDOM-API-KEY"
 
 # ============================================================
+# CLOUDFLARE TURNSTILE (OPTIONAL)
+# ============================================================
+# Legacy import source for the optional Cloudflare Turnstile secret on the
+# Contact Us form (issue #1099). The secret is normally entered per tenant in
+# the admin and stored encrypted; migration siteconfig.0065 reads this
+# variable once (during the upgrade) to encrypt a pre-existing value. Leave
+# commented out unless you are seeding an existing secret during the upgrade.
+# Get it from the Cloudflare dashboard:
+# https://dash.cloudflare.com/?to=/:account/turnstile
+# vault_cloudflare_turnstile_secret_key: "REPLACE-WITH-TURNSTILE-SECRET-KEY"
+
+# ============================================================
+# TURNSTILE SECRET ENCRYPTION KEY (required when using Turnstile)
+# ============================================================
+# Fernet key that encrypts each tenant's Turnstile secret before it is
+# stored in the database (issue #1099). Generate ONCE per deployment, store
+# it here, and back it up together with this vault: playbooks never
+# generate or rotate it, and routine deployments preserve it unchanged.
+# Never derive it from vault_django_secret_key and never share it between
+# deployments. Rotating it makes stored credentials undecryptable and
+# requires re-encrypting them -- see
+# docs/turnstile-contact-protection.md (Backup and restore / Key rotation).
+# In multi-tenant GKE deployments the gke-deploy role instead resolves the
+# tenant-suffixed vault_turnstile_encryption_key_<prefix> (and
+# vault_cloudflare_turnstile_secret_key_<prefix> for the legacy import) with
+# no global fallback -- see gcp_app.vault.yml.example.
+# Generate with:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# vault_turnstile_encryption_key: "REPLACE-WITH-FERNET-ENCRYPTION-KEY"
+
+# ============================================================
 # GOOGLE OAUTH CREDENTIALS (OPTIONAL)
 # ============================================================
 # Get from: https://console.cloud.google.com/apis/credentials

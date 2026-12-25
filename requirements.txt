@@ -40,6 +40,7 @@ crispy-bootstrap4==2026.2
     # via -r requirements.in
 cryptography==50.0.1
     # via
+    #   -r requirements.in
     #   authlib
     #   google-auth
     #   joserfc
@@ -295,6 +296,7 @@ qrcode==8.2
     # via -r requirements.in
 requests==2.34.2
     # via
+    #   -r requirements.in
     #   cachecontrol
     #   google-api-core
     #   google-cloud-storage
@@ -318,7 +320,7 @@ social-auth-core==6.2.0
     #   social-auth-app-django
 sortedcontainers==2.4.0
     # via cyclonedx-python-lib
-sqlparse==0.6.0
+sqlparse==0.6.1
     # via django
 tablib==3.10.0
     # via django-import-export

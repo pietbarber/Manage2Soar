@@ -535,9 +535,11 @@ M2S_MAIL_API_KEY = os.getenv("M2S_MAIL_API_KEY", "")
 # value; the fallback preserves console output in DEBUG and SMTP in production.
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
-    "django.core.mail.backends.console.EmailBackend"
-    if DEBUG
-    else "django.core.mail.backends.smtp.EmailBackend",
+    (
+        "django.core.mail.backends.console.EmailBackend"
+        if DEBUG
+        else "django.core.mail.backends.smtp.EmailBackend"
+    ),
 )
 if not DEBUG:
     EMAIL_HOST = os.getenv("EMAIL_HOST", "mail.smtp2go.com")
@@ -547,13 +549,70 @@ if not DEBUG:
 # connection contract; the console backend simply ignores these settings.
 EMAIL_HOST = os.getenv("EMAIL_HOST", globals().get("EMAIL_HOST", "localhost"))
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", str(globals().get("EMAIL_PORT", 587))))
-EMAIL_USE_TLS = os.getenv(
-    "EMAIL_USE_TLS", str(globals().get("EMAIL_USE_TLS", True))
-).lower() == "true"
+EMAIL_USE_TLS = (
+    os.getenv("EMAIL_USE_TLS", str(globals().get("EMAIL_USE_TLS", True))).lower()
+    == "true"
+)
 if os.getenv("EMAIL_HOST_USER"):
     EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER")
     EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "30"))
+
+
+#############################################################
+# Cloudflare Turnstile (issue #1099) - public Contact Us form
+#############################################################
+
+# Legacy import source for the tenant's Turnstile secret. This variable is
+# read exactly once, by migration siteconfig.0065, which encrypts its value
+# into SiteConfiguration.turnstile_secret_encrypted. Runtime verification
+# reads only the admin-entered encrypted field, so once that migration has
+# run this variable can be removed from deployment configuration. NEVER put a
+# real value in source control or fixtures.
+CLOUDFLARE_TURNSTILE_SECRET_KEY = os.getenv("CLOUDFLARE_TURNSTILE_SECRET_KEY", "")
+
+# Fernet key that encrypts the tenant's Turnstile secret before it is stored
+# in SiteConfiguration.turnstile_secret_encrypted (issue #1099). Generated
+# ONCE per deployment and provisioned from Ansible Vault
+# (vault_turnstile_encryption_key); deployment tooling never generates,
+# rotates, or logs it. Never derived from SECRET_KEY and never shared between
+# deployments. Changing it makes stored ciphertext undecryptable: rotation
+# requires re-encrypting credentials (docs/turnstile-contact-protection.md).
+# Empty means "not configured": the credential flow fails closed with a safe
+# error and never exposes key material.
+TURNSTILE_SECRET_ENCRYPTION_KEY = os.getenv("TURNSTILE_SECRET_ENCRYPTION_KEY", "")
+
+# Bounded timeout (seconds) for the siteverify HTTP call. Validated at
+# settings load: parse failures, NaN/inf, and non-positive values fall back
+# to the 5s default and log a warning naming the variable; the result is
+# clamped to [0.5, 30].
+TURNSTILE_VERIFY_TIMEOUT_DEFAULT = 5.0
+TURNSTILE_VERIFY_TIMEOUT_MIN = 0.5
+TURNSTILE_VERIFY_TIMEOUT_MAX = 30.0
+
+
+def _parse_turnstile_verify_timeout():
+    raw = os.getenv("TURNSTILE_VERIFY_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        if raw:
+            logging.getLogger(__name__).warning(
+                "Ignoring malformed TURNSTILE_VERIFY_TIMEOUT; using the default."
+            )
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    # NaN fails every comparison, so `not value > 0` also rejects NaN and
+    # non-positive values; +inf passes `> 0` and needs the explicit check.
+    if not value > 0 or value == float("inf"):
+        if raw:
+            logging.getLogger(__name__).warning(
+                "Ignoring out-of-range TURNSTILE_VERIFY_TIMEOUT; using the default."
+            )
+        return TURNSTILE_VERIFY_TIMEOUT_DEFAULT
+    return max(TURNSTILE_VERIFY_TIMEOUT_MIN, min(TURNSTILE_VERIFY_TIMEOUT_MAX, value))
+
+
+TURNSTILE_VERIFY_TIMEOUT = _parse_turnstile_verify_timeout()
 
 # =============================================================================
 # EMAIL DEV MODE - Safety valve for development/testing

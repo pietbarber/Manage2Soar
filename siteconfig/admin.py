@@ -1,7 +1,7 @@
 from zoneinfo import available_timezones
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.utils.html import format_html
 
 from duty_roster.models import DutyRoleDefinition
@@ -23,6 +23,7 @@ from .models import (
     MembershipStatusRoleMappingEvent,
     SiteConfiguration,
 )
+from .turnstile_crypto import TurnstileCredentialError, encrypt_turnstile_secret
 
 
 class MailingListAdminForm(forms.ModelForm):
@@ -163,13 +164,39 @@ class SiteConfigurationAdminForm(forms.ModelForm):
     profile_policy_password = forms.BooleanField(required=False)
     profile_policy_contact_visibility = forms.BooleanField(required=False)
 
+    # Write-only credential inputs.  The encrypted model field is excluded
+    # below, and these fields never receive the stored ciphertext as initial
+    # data.  Blank replacement preserves the existing credential; the clear
+    # checkbox is an explicit destructive action.
+    turnstile_secret = forms.CharField(
+        required=False,
+        label="Turnstile secret key",
+        widget=forms.PasswordInput(
+            render_value=False, attrs={"autocomplete": "new-password"}
+        ),
+        help_text=(
+            "Enter a new or replacement secret. Leave blank to keep the current "
+            "secret. The value is encrypted before storage and is never displayed."
+        ),
+    )
+    turnstile_secret_clear = forms.BooleanField(
+        required=False,
+        label="Clear the stored Turnstile secret",
+        help_text="Remove the stored secret. This blocks enabled Turnstile submissions.",
+    )
+
     class Meta:
         model = SiteConfiguration
         fields = "__all__"
-        exclude = ("member_profile_field_policies",)
+        exclude = ("member_profile_field_policies", "turnstile_secret_encrypted")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Never populate either credential input from the model instance.
+        self.fields["turnstile_secret"].initial = ""
+        self.fields["turnstile_secret_clear"].initial = False
+        self.initial["turnstile_secret"] = ""
+        self.initial["turnstile_secret_clear"] = False
         policies = self.instance.member_profile_field_policies or {}
         for field in MEMBER_PROFILE_POLICY_FIELDS:
             policy_field = self.fields[f"profile_policy_{field}"]
@@ -245,8 +272,48 @@ class SiteConfigurationAdminForm(forms.ModelForm):
                 help_text=status_field.help_text,
             )
 
+    def clean(self):
+        # ``or {}`` narrows the stub-typed Optional result, matching the
+        # pattern used in logsheet/forms.py.
+        cleaned_data = super().clean() or {}
+        replacement = cleaned_data.get("turnstile_secret", "")
+        clear = cleaned_data.get("turnstile_secret_clear", False)
+
+        if replacement and clear:
+            self.add_error(
+                "turnstile_secret",
+                "Choose either a replacement secret or clearing the stored secret, not both.",
+            )
+            cleaned_data.pop("turnstile_secret", None)
+            cleaned_data.pop("turnstile_secret_clear", None)
+            return cleaned_data
+
+        if replacement:
+            try:
+                cleaned_data["turnstile_secret_encrypted"] = encrypt_turnstile_secret(
+                    replacement
+                )
+            except TurnstileCredentialError:
+                self.add_error(
+                    "turnstile_secret",
+                    "The secret could not be encrypted. Check the deployment encryption-key configuration.",
+                )
+            # Keep plaintext out of cleaned_data and any later form/audit use.
+            cleaned_data.pop("turnstile_secret", None)
+        elif clear:
+            cleaned_data["turnstile_secret_encrypted"] = ""
+            cleaned_data.pop("turnstile_secret", None)
+        else:
+            # Blank means preserve the existing ciphertext.
+            cleaned_data.pop("turnstile_secret", None)
+        return cleaned_data
+
     def _post_clean(self):
         if hasattr(self, "cleaned_data"):
+            if "turnstile_secret_encrypted" in self.cleaned_data:
+                self.instance.turnstile_secret_encrypted = self.cleaned_data[
+                    "turnstile_secret_encrypted"
+                ]
             self.instance.member_profile_field_policies = {
                 **self.instance.member_profile_field_policies,
                 **{
@@ -310,12 +377,52 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
             request.user, "siteconfig", "siteconfiguration", "change"
         )
 
+    @admin.display(description="Turnstile site key")
+    def turnstile_site_key_status(self, obj):
+        return "Configured" if obj.turnstile_site_key_configured else "Not configured"
+
+    @admin.display(description="Turnstile secret key")
+    def turnstile_secret_status(self, obj):
+        # Presence only -- the secret's value is never displayed, logged, or
+        # exported anywhere.
+        return "Configured" if obj.turnstile_secret_configured else "Not configured"
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        # Warn about a half-configured Turnstile setup before the form
+        # renders: enabled with a missing key means contact form submissions
+        # are being blocked (fail closed, issue #1099). The check is gated on
+        # this model's permissions: get_object() does not filter by
+        # permission, and MessageMiddleware persists staged messages even on
+        # the 403 response super() returns for unauthorized callers.
+        if object_id and self.has_view_or_change_permission(request):
+            obj = self.get_object(request, object_id)
+            if obj is not None and obj.turnstile_contact_enabled:
+                missing = []
+                if not obj.turnstile_site_key_configured:
+                    missing.append("site key")
+                if not obj.turnstile_secret_configured:
+                    missing.append("secret key")
+                if missing:
+                    self.message_user(
+                        request,
+                        "Contact form Turnstile is enabled but missing: "
+                        + " and ".join(missing)
+                        + ". Contact form submissions are being blocked until "
+                        "the configuration is complete. These indicators show "
+                        "whether credentials are present, not that they are "
+                        "verified working.",
+                        messages.WARNING,
+                    )
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
     readonly_fields = (
         "visiting_pilot_token",
         "visiting_pilot_token_created",
         # Set only by the setup wizard, which keeps it in step with the
         # opening entry. Editing it here would skip those checks.
         "club_accounting_start_date",
+        "turnstile_site_key_status",
+        "turnstile_secret_status",
     )
     actions = ["regenerate_visiting_pilot_token"]
     fieldsets = (
@@ -340,6 +447,14 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "contact_welcome_text",
                     "contact_response_info",
                     "contact_spam_keywords",
+                    # Optional Cloudflare Turnstile protection (issue #1099)
+                    "turnstile_contact_enabled",
+                    "turnstile_site_key",
+                    "turnstile_allowed_hostnames",
+                    "turnstile_site_key_status",
+                    "turnstile_secret_status",
+                    "turnstile_secret",
+                    "turnstile_secret_clear",
                     "club_address_line1",
                     "club_address_line2",
                     "club_city",
@@ -349,7 +464,11 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "club_phone",
                     "operations_info",
                 ),
-                "description": "Contact form and location information for visitors",
+                "description": (
+                    "Contact form and location information for visitors. "
+                    "Turnstile indicators show whether credentials are "
+                    "present, not that they are verified working."
+                ),
                 "classes": ("collapse",),
             },
         ),

@@ -202,7 +202,7 @@ class TestPhonesEquivalent:
 
 @pytest.mark.django_db
 def test_duty_badge_legend_uses_configured_secretary_and_treasurer_titles():
-    cache.delete("site_configuration")
+    cache.delete(member_extras._DUTY_BADGE_CACHE_KEY)
     SiteConfiguration.objects.create(
         club_name="Test Club",
         domain_name="test.example.com",
@@ -215,3 +215,43 @@ def test_duty_badge_legend_uses_configured_secretary_and_treasurer_titles():
 
     assert "Records Officer" in rendered
     assert "Cash" in rendered
+
+
+@pytest.mark.django_db
+def test_duty_badge_legend_cache_excludes_turnstile_credential():
+    # Review finding on c632cd03: caching the whole SiteConfiguration model
+    # copied the encrypted Turnstile credential into the cache backend
+    # (serialize=False does not stop model pickling). The tag must cache
+    # only its role-title values.
+    cache.delete(member_extras._DUTY_BADGE_CACHE_KEY)
+    cache.delete("site_configuration")
+    config = SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="test.example.com",
+        club_abbreviation="TC",
+        secretary_title="Records Officer",
+    )
+    SiteConfiguration.objects.filter(pk=config.pk).update(
+        turnstile_secret_encrypted="DUMMY-CIPHERTEXT-MUST-NOT-BE-CACHED"
+    )
+
+    rendered = str(member_extras.duty_badge_legend())
+
+    cached = cache.get(member_extras._DUTY_BADGE_CACHE_KEY)
+    assert cached is not None
+    # The old whole-model cache key must not be written either.
+    assert cache.get("site_configuration") is None
+    # The cached value carries only the plain-text title fields (literal
+    # set, so adding a credential field to the production constant would
+    # fail this test instead of silently widening the contract).
+    assert set(cached) == {
+        "instructor_title",
+        "towpilot_title",
+        "duty_officer_title",
+        "assistant_duty_officer_title",
+        "secretary_title",
+        "treasurer_title",
+    }
+    assert "DUMMY-CIPHERTEXT-MUST-NOT-BE-CACHED" not in repr(cached)
+    assert "Records Officer" in rendered
+    assert "DUMMY-CIPHERTEXT-MUST-NOT-BE-CACHED" not in rendered

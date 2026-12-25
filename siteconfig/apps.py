@@ -6,6 +6,9 @@ class SiteconfigConfig(AppConfig):
     name = "siteconfig"
 
     def ready(self):
-        # Import signal handlers (e.g. MembershipStatus delete cleanup, which
-        # must also cover queryset-level deletes that bypass delete()).
+        # Register deployment checks (Turnstile encryption key format, issue
+        # #1099) and signal handlers (e.g. MembershipStatus delete cleanup,
+        # which must also cover queryset-level deletes that bypass delete()).
+        # Importing these modules registers the checks/signals via decorators.
+        from . import checks  # noqa: F401
         from . import signals  # noqa: F401

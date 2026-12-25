@@ -2,6 +2,8 @@
 import logging
 import mimetypes
 import posixpath
+from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from django import forms
@@ -10,12 +12,14 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Count, Max
 from django.forms import inlineformset_factory
 from django.http import FileResponse, Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
@@ -33,8 +37,16 @@ from cms.pdf_proxy import (
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.utils import is_active_member
+from siteconfig.turnstile_crypto import TurnstileCredentialError, get_turnstile_secret
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.ip_utils import get_client_ip as _get_client_ip  # Issue #1110: shared helper
+from utils.turnstile import (
+    DETAIL_MISSING_SECRET,
+    DETAIL_MISSING_SITE_KEY,
+    DETAIL_SECRET_DECRYPTION_ERROR,
+    TurnstileResult,
+    verify_for_site_config,
+)
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
 from .models import Document, Page, PageMemberPermission, PageRolePermission
@@ -558,6 +570,236 @@ def _notify_webmasters_of_feedback(feedback):
 
 # Visitor Contact Views for Issue #70
 
+# Optional Cloudflare Turnstile spam protection (issue #1099). The stable
+# marker prefixes let the dedup cooldown below recognize alert notifications.
+# Configuration and service alerts use separate markers so an outage neither
+# mingles with nor mutes configuration alerts (each dedups on its own).
+TURNSTILE_ALERT_MARKER = "[Turnstile configuration]"
+TURNSTILE_SERVICE_ALERT_MARKER = "[Turnstile service]"
+TURNSTILE_ALERT_COOLDOWN = timedelta(hours=1)
+
+# Outcomes that indicate a verification service failure (Cloudflare outage or
+# network problem) rather than a visitor or configuration fault.
+_TURNSTILE_SERVICE_FAILURE_OUTCOMES = frozenset(
+    {"service-error", "timeout", "invalid-response"}
+)
+
+
+def _turnstile_mode(site_config):
+    """Single source of truth for the contact form's Turnstile state.
+
+    - ``"off"`` -- disabled (or no config at all): no widget, no Cloudflare
+      calls, today's exact behavior.
+    - ``"ready"`` -- enabled with both site key and secret present: render
+      the widget and verify submissions server-side.
+    - ``"misconfigured"`` -- enabled but a key is missing: the widget/script
+      is never rendered and submissions are blocked (fail closed).
+
+    The returned strings are a two-sided contract with
+    cms/templates/cms/contact.html, which compares ``turnstile_mode`` against
+    these literals directly; cms/tests/test_contact_turnstile.py pins all
+    three states.
+    """
+    if not site_config or not site_config.turnstile_contact_enabled:
+        return "off"
+    if (
+        site_config.turnstile_site_key_configured
+        and site_config.turnstile_secret_configured
+    ):
+        return "ready"
+    return "misconfigured"
+
+
+_TURNSTILE_RETRY_MESSAGES = {
+    "invalid-token": ("We couldn't complete the spam verification. Please try again."),
+    "expired-or-duplicate": (
+        "Your spam verification expired. Please complete it again and send "
+        "your message."
+    ),
+}
+_TURNSTILE_UNAVAILABLE_MESSAGE = (
+    "The contact form's spam verification is temporarily unavailable. "
+    "Please try again later."
+)
+
+
+def _turnstile_visitor_message(result):
+    """Visitor-facing message for a non-success Turnstile outcome.
+
+    Ordinary verification failures get retry/re-verify wording; anything an
+    administrator must fix (timeouts, service errors, configuration errors,
+    hostname mismatches) gets the generic "temporarily unavailable" message --
+    internal detail never goes to the visitor.
+    """
+    return _TURNSTILE_RETRY_MESSAGES.get(result.outcome, _TURNSTILE_UNAVAILABLE_MESSAGE)
+
+
+def _turnstile_misconfiguration_reason(site_config):
+    """Administrator-facing description of an incomplete Turnstile setup."""
+    missing = []
+    if not site_config.turnstile_site_key_configured:
+        missing.append("site key")
+    if not site_config.turnstile_secret_configured:
+        missing.append("secret key")
+    missing_text = (
+        " and ".join(missing) if missing else "an unknown configuration problem"
+    )
+    return (
+        f"Contact form Turnstile is enabled but not fully configured "
+        f"(missing: {missing_text}). Contact form submissions are being "
+        f"blocked until an administrator fixes the configuration."
+    )
+
+
+def _turnstile_configuration_failure_reason(result, site_config):
+    """Administrator-facing description of a runtime configuration failure."""
+    # Branch on the module's exported detail markers (cross-module protocol).
+    if result.detail == DETAIL_MISSING_SECRET:
+        problem = "the secret key is missing from SiteConfiguration"
+    elif result.detail == DETAIL_SECRET_DECRYPTION_ERROR:
+        problem = (
+            "the stored secret could not be decrypted "
+            "(check the deployment encryption key)"
+        )
+    elif result.detail == DETAIL_MISSING_SITE_KEY:
+        problem = "the site key is missing in SiteConfiguration"
+    else:
+        codes = ", ".join(result.error_codes) or "unknown error"
+        problem = (
+            "Cloudflare rejected the configured credentials " f"(error code: {codes})"
+        )
+    return (
+        f"Contact form Turnstile is enabled but verification failed: "
+        f"{problem}. Contact form submissions are being blocked until an "
+        f"administrator fixes the configuration."
+    )
+
+
+def _turnstile_service_failure_reason(result):
+    """Administrator-facing description of a verification service failure."""
+    codes = ", ".join(result.error_codes) or "no Cloudflare error codes"
+    return (
+        f"Contact form Turnstile verification is failing ({result.outcome}: "
+        f"{codes}). This usually means a Cloudflare outage or a network "
+        f"problem; submissions are being blocked until verification can "
+        f"succeed again."
+    )
+
+
+def _turnstile_hostname_mismatch_reason(result):
+    """Administrator-facing description of a hostname-mismatch rejection.
+
+    The rejected hostname is the normalized value Cloudflare returned for a
+    *verified* token (validated by ``utils.turnstile`` before it reaches here)
+    -- a hostname, not credential material, and safe to include so the
+    administrator knows exactly which host to allow.
+    """
+    hostname = result.hostname or "an unknown hostname"
+    return (
+        f"Contact form Turnstile verified the visitor's token, but the "
+        f"hostname it was issued for ({hostname}) is not among this site's "
+        f"permitted hostnames, so submissions are being blocked. Add it to "
+        f"turnstile_allowed_hostnames in SiteConfiguration and to the "
+        f"Cloudflare widget's hostnames to restore submissions."
+    )
+
+
+def _alert_webmasters_of_turnstile_problem(
+    reason, *, site_config, marker=TURNSTILE_ALERT_MARKER
+):
+    """Alert webmaster-role users that Turnstile is enabled but broken.
+
+    Deduplicated against the Notification table using the stable marker
+    prefix and a 1-hour cooldown, regardless of read/dismissed state, so a
+    read alert does not re-arm the window. Service-failure alerts pass
+    ``TURNSTILE_SERVICE_ALERT_MARKER`` so they dedup independently of
+    configuration alerts. The check-then-create runs inside one short
+    transaction that locks the tenant's config row first, so concurrent
+    failures cannot double-insert. The Cloudflare network call always
+    happens BEFORE this helper -- no network I/O inside the transaction. No
+    per-recipient try/except: a single failure rolls the whole transaction
+    back (no partial alerts).
+
+    Double-checked locking: a cheap cooldown pre-check before the transaction
+    lets the common "already alerted" case return without ever contending
+    for the config-row lock; the authoritative check still re-runs inside
+    the transaction.
+
+    When the tenant has no active webmaster users there is nothing to dedup
+    against and nothing to create, so the helper returns before opening the
+    transaction: repeated failures must not serialize on the config-row lock
+    just to discover the recipient list is empty.
+
+    Never raises: a notification failure is logged and must not turn the
+    visitor's retry page into a 500.
+    """
+    try:
+        from members.models import Member
+        from notifications.models import Notification
+        from siteconfig.models import SiteConfiguration
+
+        cooldown_start = timezone.now() - TURNSTILE_ALERT_COOLDOWN
+        # Cheap pre-check first: when an alert for this marker is already
+        # inside the cooldown window, skip the config-row lock entirely.
+        if Notification.objects.filter(
+            message__startswith=marker, created_at__gte=cooldown_start
+        ).exists():
+            return
+        webmasters = list(Member.objects.filter(webmaster=True, is_active=True))
+        if not webmasters:
+            return
+        with transaction.atomic():
+            # Serialize concurrent alerts for this tenant. (SQLite treats
+            # select_for_update as a no-op, which is harmless there.)
+            SiteConfiguration.objects.select_for_update().only("pk").get(
+                pk=site_config.pk
+            )
+
+            # Authoritative re-check: another alert may have landed between
+            # the pre-check and acquiring the row lock.
+            already_alerted = Notification.objects.filter(
+                message__startswith=marker,
+                created_at__gte=cooldown_start,
+            ).exists()
+            if already_alerted:
+                return
+
+            message = f"{marker} {reason}"
+            admin_url = f"/admin/siteconfig/siteconfiguration/{site_config.pk}/change/"
+            for webmaster in webmasters:
+                Notification.objects.create(
+                    user=webmaster, message=message, url=admin_url
+                )
+    except Exception:
+        logger.exception("Failed to alert webmasters about a Turnstile problem")
+
+
+# Only these public fields may cross into the contact templates.  In
+# particular, never pass the SiteConfiguration model itself to a public
+# template now that it contains encrypted credential material.
+_CONTACT_PUBLIC_FIELDS = (
+    "club_name",
+    "contact_welcome_text",
+    "contact_response_info",
+    "club_address_line1",
+    "club_address_line2",
+    "club_city",
+    "club_state",
+    "club_zip_code",
+    "club_country",
+    "club_phone",
+    "operations_info",
+)
+
+
+def _contact_public_projection(site_config):
+    """Return an attribute-compatible projection containing public fields only."""
+    if site_config is None:
+        return None
+    return SimpleNamespace(
+        **{field: getattr(site_config, field) for field in _CONTACT_PUBLIC_FIELDS}
+    )
+
 
 def contact(request):
     """
@@ -566,11 +808,19 @@ def contact(request):
 
     Includes honeypot spam prevention (Issue #590) - if honeypot field is filled,
     we silently redirect to success page without saving, so bot thinks it worked.
+
+    Optional Cloudflare Turnstile check (issue #1099): when the tenant enables
+    it, submissions are verified server-side before anything is saved. The
+    local spam checks (honeypot, keywords) run first so known spam never
+    triggers a Cloudflare call.
     """
     # Get site configuration for club-specific information and spam filtering
     from siteconfig.models import SiteConfiguration
 
-    site_config = SiteConfiguration.objects.first()
+    site_config = SiteConfiguration.objects.defer(
+        "webcam_snapshot_url", "turnstile_secret_encrypted"
+    ).first()
+    turnstile_mode = _turnstile_mode(site_config)
 
     if request.method == "POST":
         form = VisitorContactForm(request.POST)
@@ -598,27 +848,139 @@ def contact(request):
                 )
                 return redirect("contact_success")
 
-            contact_submission.save()
+            # In "off" mode there is nothing to verify and the submission
+            # proceeds exactly as before. Otherwise fail closed: anything
+            # other than a verified success blocks the submission. In
+            # "misconfigured" mode verification makes no network call (a
+            # missing key short-circuits to configuration-error), so no
+            # silent bypass is possible.
+            turnstile_ok = site_config is None or turnstile_mode == "off"
+            if site_config is not None and turnstile_mode != "off":
+                if not site_config.turnstile_site_key_configured:
+                    # Check the public key before touching credential material.
+                    # Otherwise a missing site key can be masked by a decryption
+                    # failure (or cause unnecessary decryption work).
+                    result = TurnstileResult(
+                        outcome="configuration-error",
+                        detail=DETAIL_MISSING_SITE_KEY,
+                    )
+                else:
+                    try:
+                        # Decrypt only after the enabled-path checks above.  The
+                        # plaintext is a transient argument to the verification
+                        # helper and is never put in context, cache, or logs.
+                        secret = get_turnstile_secret(site_config)
+                    except TurnstileCredentialError:
+                        # Do not chain or log the underlying exception:
+                        # cryptographic errors can contain key or ciphertext material.
+                        result = TurnstileResult(
+                            outcome="configuration-error",
+                            detail=DETAIL_SECRET_DECRYPTION_ERROR,
+                        )
+                    else:
+                        result = verify_for_site_config(
+                            request.POST.get("cf-turnstile-response", ""),
+                            site_config,
+                            secret=secret,
+                            remote_ip=contact_submission.ip_address,
+                            timeout=getattr(settings, "TURNSTILE_VERIFY_TIMEOUT", None),
+                        )
+                turnstile_ok = result.ok
+                if not result.ok:
+                    # Log the diagnostic category only - never the token or
+                    # the visitor's message contents. Credential problems
+                    # are logged at ERROR: they block every submission
+                    # until an administrator fixes the deployment.
+                    if result.outcome == "configuration-error":
+                        logger.error(
+                            "Contact form submission rejected by Turnstile: category=%s",
+                            result.outcome,
+                        )
+                        _alert_webmasters_of_turnstile_problem(
+                            _turnstile_configuration_failure_reason(
+                                result, site_config
+                            ),
+                            site_config=site_config,
+                        )
+                    elif result.outcome == "hostname-mismatch":
+                        # The visitor's token verified, but the hostname it
+                        # was issued for is not among this site's permitted
+                        # hostnames -- an administrative misconfiguration
+                        # (e.g. a www alias added to the widget but not to
+                        # SiteConfiguration), not a Cloudflare outage. Alert
+                        # under the configuration marker, deduplicated
+                        # independently of service alerts.
+                        logger.warning(
+                            "Contact form submission rejected by Turnstile: category=%s",
+                            result.outcome,
+                        )
+                        _alert_webmasters_of_turnstile_problem(
+                            _turnstile_hostname_mismatch_reason(result),
+                            site_config=site_config,
+                        )
+                    elif result.outcome in _TURNSTILE_SERVICE_FAILURE_OUTCOMES:
+                        # A service failure (Cloudflare outage or network
+                        # problem) blocks submissions like any other outcome,
+                        # so webmasters get an alert too -- under the service
+                        # marker, deduplicated independently of
+                        # configuration alerts.
+                        logger.warning(
+                            "Contact form submission rejected by Turnstile: category=%s",
+                            result.outcome,
+                        )
+                        _alert_webmasters_of_turnstile_problem(
+                            _turnstile_service_failure_reason(result),
+                            site_config=site_config,
+                            marker=TURNSTILE_SERVICE_ALERT_MARKER,
+                        )
+                    else:
+                        logger.warning(
+                            "Contact form submission rejected by Turnstile: category=%s",
+                            result.outcome,
+                        )
+                    # No row, no email, no notification: re-render the form
+                    # bound to the POST data so the visitor's input survives.
+                    form.add_error(None, _turnstile_visitor_message(result))
 
-            # Send notification to member managers
-            _notify_member_managers_of_contact(contact_submission)
+            if turnstile_ok:
+                contact_submission.save()
 
-            messages.success(
-                request, "Thank you for contacting us! We'll get back to you soon."
-            )
-            return redirect("contact_success")
+                # Send notification to member managers
+                _notify_member_managers_of_contact(contact_submission)
+
+                messages.success(
+                    request,
+                    "Thank you for contacting us! We'll get back to you soon.",
+                )
+                return redirect("contact_success")
     else:
         form = VisitorContactForm()
+        if turnstile_mode == "misconfigured":
+            # Operational alert (deduplicated); the template shows visitors a
+            # generic "temporarily unavailable" notice without the detail.
+            logger.error(
+                "Contact form Turnstile misconfigured: %s",
+                _turnstile_misconfiguration_reason(site_config),
+            )
+            _alert_webmasters_of_turnstile_problem(
+                _turnstile_misconfiguration_reason(site_config),
+                site_config=site_config,
+            )
 
-    return render(
-        request,
-        "cms/contact.html",
-        {
-            "form": form,
-            "site_config": site_config,
-            "page_title": f'Contact {site_config.club_name if site_config else "Our Club"}',
-        },
-    )
+    context = {
+        "form": form,
+        "site_config": _contact_public_projection(site_config),
+        "page_title": f'Contact {site_config.club_name if site_config else "Our Club"}',
+        "turnstile_mode": turnstile_mode,
+    }
+    # _turnstile_mode() only returns "ready" for an existing site_config; the
+    # extra guard is for the type checker.
+    if turnstile_mode == "ready" and site_config is not None:
+        # The site key is public by design (it renders the widget). The
+        # secret never enters the template context.
+        context["turnstile_site_key"] = site_config.turnstile_site_key
+
+    return render(request, "cms/contact.html", context)
 
 
 def contact_success(request):
@@ -626,14 +988,16 @@ def contact_success(request):
     # Get site configuration for club-specific information
     from siteconfig.models import SiteConfiguration
 
-    site_config = SiteConfiguration.objects.first()
+    site_config = SiteConfiguration.objects.defer(
+        "webcam_snapshot_url", "turnstile_secret_encrypted"
+    ).first()
 
     return render(
         request,
         "cms/contact_success.html",
         {
             "page_title": "Message Sent Successfully",
-            "site_config": site_config,
+            "site_config": _contact_public_projection(site_config),
         },
     )
 
@@ -663,8 +1027,11 @@ def _notify_member_managers_of_contact(contact_submission):
         from siteconfig.models import SiteConfiguration
         from utils.email import send_mail
 
-        # Get site configuration for domain info
-        site_config = SiteConfiguration.objects.first()
+        # Get site configuration for domain info without loading credential
+        # material into this email-rendering path.
+        site_config = SiteConfiguration.objects.defer(
+            "webcam_snapshot_url", "turnstile_secret_encrypted"
+        ).first()
 
         # Get all member managers
         member_managers = Member.objects.filter(member_manager=True, is_active=True)
@@ -691,8 +1058,10 @@ def _notify_member_managers_of_contact(contact_submission):
             .replace("\n", " ")
         )
 
-        # Build URLs using canonical base to avoid redundant DB queries
-        site_url = get_canonical_url()
+        # Build URLs using canonical base to avoid redundant DB queries.
+        # Pass the already-fetched config so the helper does not re-query the
+        # full row (which would also select the credential column).
+        site_url = get_canonical_url(config=site_config)
         admin_url = build_absolute_url(
             f"/admin/cms/visitorcontact/{contact_submission.pk}/change/",
             canonical=site_url,

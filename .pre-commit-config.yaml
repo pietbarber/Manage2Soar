@@ -89,6 +89,14 @@ repos:
       - id: python-safety-dependencies-check
         files: ^requirements\.txt$
         exclude: ^infrastructure/ansible/  # Exclude Ansible requirements files
+        args:
+          # Temporary ignore: social-auth-core CVE-2026-126775 (SAML
+          # RelayState CSRF) affects >=4.7.0,<7.0.0 and no fixed release
+          # exists on PyPI yet (latest 4.9.0 is affected). Re-run the
+          # safety hook and remove this ignore once an upgraded
+          # social-auth-core lands in requirements.txt.
+          - --ignore
+          - SFTY-20261111-60331
 
 # Global pre-commit settings
 fail_fast: false

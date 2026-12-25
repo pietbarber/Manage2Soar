@@ -18,6 +18,7 @@ This directory contains operational runbooks for system administrators managing 
 | [Database Operations](database-operations.md) | PostgreSQL backups, restoration, troubleshooting | Database changes, disaster recovery |
 | [Ansible Secrets Backup](ansible-secrets-backup.md) | Audit/sync/backup the gitignored files required to run the site & playbooks | Before deploys, onboarding a co-webmaster, disaster recovery |
 | [Private Stats Exports](../security/stats-dump-private-storage.md) | Provision private export storage, retire public dumps, verify privacy, and roll back safely | Issue #1159 rollout and export-storage maintenance |
+| [Contact Form Turnstile Protection](../turnstile-contact-protection.md) | Create the tenant's widget, provision the secret via Ansible Vault, enable per tenant, and troubleshoot verification failures | Setting up or debugging the optional Contact Us spam check |
 | Security Operations *(coming soon)* | Secret rotation, vulnerability patching | Security incidents, monthly maintenance |
 | Disaster Recovery *(coming soon)* | System restore, data recovery | Critical outages |
 
@@ -181,6 +182,6 @@ Runbooks should be updated when:
 
 ---
 
-**Last Updated**: January 17, 2026  
+**Last Updated**: December 21, 2026  
 **Maintained By**: Infrastructure Team  
 **Review Cycle**: Quarterly

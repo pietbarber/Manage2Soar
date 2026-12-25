@@ -128,6 +128,27 @@ mail_port: 587
 mail_domain: "manage2soar.com"
 
 # ============================================================
+# CLOUDFLARE TURNSTILE (OPTIONAL)
+# ============================================================
+# The Cloudflare Turnstile secret for the Contact Us form (issue #1099) is
+# entered per tenant in the admin (SiteConfiguration) and stored encrypted.
+# The CLOUDFLARE_TURNSTILE_SECRET_KEY environment variable is a legacy
+# import source only: migration siteconfig.0065 reads it once to encrypt an
+# existing value into the database. If you are seeding a pre-existing secret
+# during the upgrade, store it in the vault file (gcp_app.vault.yml) as:
+# vault_cloudflare_turnstile_secret_key; the k8s-secrets template (single-
+# tenant only) only emits the variable when it is defined, so new
+# deployments can leave it out.
+# In multi-tenant mode both Turnstile variables are resolved per tenant from
+# tenant-suffixed vault variables (vault_cloudflare_turnstile_secret_key_<prefix>
+# and vault_turnstile_encryption_key_<prefix>); there is no global fallback,
+# so every club that seeds a secret needs its own suffixed entry.
+# The encryption key for the stored secret is a SEPARATE vault variable,
+# vault_turnstile_encryption_key (master vault; see localhost.vault.yml.example).
+# Generate it ONCE per deployment; playbooks never regenerate it.
+# Setup and troubleshooting: docs/turnstile-contact-protection.md
+
+# ============================================================
 # DOCKER IMAGE CONFIGURATION
 # ============================================================
 
