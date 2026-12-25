@@ -318,11 +318,18 @@ def open_swap_requests(request):
     today = timezone.now().date()
 
     # Get open requests from other members
-    # Exclude requests where user already made an offer
+    # Exclude requests the user has already answered. An auto-declined offer
+    # on an open request was closed for them (Issue #1258), so it does not
+    # count: they may offer again, as make_offer() allows.
+    answered_request_ids = (
+        DutySwapOffer.objects.filter(offered_by=member)
+        .exclude(status="auto_declined")
+        .values("swap_request_id")
+    )
     open_requests = (
         DutySwapRequest.objects.filter(status="open", original_date__gte=today)
         .exclude(requester=member)
-        .exclude(offers__offered_by=member)
+        .exclude(pk__in=answered_request_ids)
         .prefetch_related("offers")
         .select_related("requester")
     )
@@ -646,6 +653,12 @@ def swap_request_detail(request, request_id):
     # Check if user can view this request
     is_requester = swap_request.requester == member
     is_offerer = swap_request.offers.filter(offered_by=member).exists()
+    # Mirrors make_offer(): an auto-declined offer does not block a new one.
+    has_live_offer = (
+        swap_request.offers.filter(offered_by=member)
+        .exclude(status="auto_declined")
+        .exists()
+    )
     eligible_members = get_eligible_members_for_role(
         swap_request.role,
         exclude_member=swap_request.requester,
@@ -688,7 +701,7 @@ def swap_request_detail(request, request_id):
         "is_offerer": is_offerer,
         "is_eligible": is_eligible,
         "can_make_offer": is_eligible
-        and not is_offerer
+        and not has_live_offer
         and swap_request.status == "open",
         "today": timezone.now().date(),
     }
@@ -775,8 +788,14 @@ def make_offer(request, request_id):
         messages.error(request, "You cannot make an offer on your own request.")
         return redirect("duty_roster:my_swap_requests")
 
-    # Check if user already made an offer
-    existing_offer = swap_request.offers.filter(offered_by=member).first()
+    # Check if user already made an offer. An auto-declined offer on a request
+    # that is still open was closed for them (Issue #1258: the day they
+    # proposed was removed or reassigned), so they may offer again.
+    existing_offer = (
+        swap_request.offers.filter(offered_by=member)
+        .exclude(status="auto_declined")
+        .first()
+    )
     if existing_offer:
         messages.info(request, "You have already made an offer for this request.")
         return redirect("duty_roster:swap_request_detail", request_id=request_id)
@@ -831,6 +850,55 @@ def make_offer(request, request_id):
     return render(request, "duty_roster/swap/make_offer.html", context)
 
 
+STALE_OFFER_DAY_REMOVED = "was removed"
+STALE_OFFER_DAY_REASSIGNED = "is no longer held by the offerer"
+
+LEGACY_SWAP_ROLE_FIELDS = {
+    "DO": "duty_officer",
+    "ADO": "assistant_duty_officer",
+    "INSTRUCTOR": "instructor",
+    "TOW": "tow_pilot",
+}
+
+
+def _stale_swap_offer_reason(swap_request, offer):
+    """Return why a swap offer can no longer be honoured, or "" if it can.
+
+    The offer form only lets a member propose a day on which they hold the
+    requested role. This re-checks that at accept time, locking the day's
+    row so a removal in another transaction is seen before we proceed.
+    Call inside a transaction.
+    """
+    if offer.offer_type != "swap" or not offer.proposed_swap_date:
+        return ""
+
+    proposed_assignment = (
+        DutyAssignment.objects.select_for_update()
+        .filter(date=offer.proposed_swap_date)
+        .first()
+    )
+    if proposed_assignment is None:
+        return STALE_OFFER_DAY_REMOVED
+
+    if swap_request.role == "DYNAMIC":
+        if not swap_request.dynamic_role_key:
+            # update_duty_assignments() reports this case itself.
+            return ""
+        holds_role = DutyAssignmentRole.objects.filter(
+            assignment=proposed_assignment,
+            role_key=swap_request.dynamic_role_key,
+            member_id=offer.offered_by_id,
+        ).exists()
+    else:
+        field_name = LEGACY_SWAP_ROLE_FIELDS.get(swap_request.role)
+        if not field_name:
+            return ""
+        holds_role = (
+            getattr(proposed_assignment, f"{field_name}_id") == offer.offered_by_id
+        )
+    return "" if holds_role else STALE_OFFER_DAY_REASSIGNED
+
+
 def _accept_offer_and_finalize(swap_request, offer):
     """Accept an offer, fulfill the request, and queue notifications post-commit."""
     with transaction.atomic():
@@ -850,6 +918,42 @@ def _accept_offer_and_finalize(swap_request, offer):
                 locked_offer.status = "auto_declined"
                 locked_offer.responded_at = now
                 locked_offer.save(update_fields=["status", "responded_at"])
+            return False
+
+        # Issue #1258: a swap offer names the day it proposes by date only,
+        # so that day can be removed or reassigned while the offer is
+        # pending. Decline the offer rather than let update_duty_assignments()
+        # re-create the day or overwrite whoever now holds the duty.
+        stale_reason = _stale_swap_offer_reason(locked_request, locked_offer)
+        if stale_reason:
+            locked_offer.status = "auto_declined"
+            locked_offer.responded_at = now
+            locked_offer.save(update_fields=["status", "responded_at"])
+            logger.warning(
+                "Declined swap offer %s on accept: proposed day %s %s",
+                locked_offer.pk,
+                locked_offer.proposed_swap_date,
+                stale_reason,
+            )
+            stale_offer_id = locked_offer.pk
+            day_removed = stale_reason == STALE_OFFER_DAY_REMOVED
+
+            def _notify_stale_offer_after_commit():
+                from .signals import notify_stale_swap_offer
+
+                stale_offer = (
+                    DutySwapOffer.objects.select_related(
+                        "offered_by", "swap_request__requester"
+                    )
+                    .filter(pk=stale_offer_id)
+                    .first()
+                )
+                if stale_offer is not None:
+                    notify_stale_swap_offer(stale_offer, day_removed=day_removed)
+
+            transaction.on_commit(_notify_stale_offer_after_commit)
+            offer.status = locked_offer.status
+            offer.responded_at = locked_offer.responded_at
             return False
 
         # Accept this offer

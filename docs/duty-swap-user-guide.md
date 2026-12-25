@@ -181,6 +181,9 @@ The requester can still accept despite the warning (maybe plans changed).
 - Pending offers on that request are automatically declined.
 - The requester and anyone with a pending offer receive an in-app notification. No separate email is sent for the swap request.
 - If the roster is republished and the day is still on it, open requests for that day are left alone.
+- If a **swap offer** proposes a day that is later removed, that offer is automatically declined, because the exchange can no longer happen. The request it was made on stays open, and other offers on it are not affected. The member who made the offer and the requester both receive an in-app notification.
+- The same check is made when a swap offer is accepted. If the proposed day is gone by then, or the member who made the offer is no longer scheduled for that duty on that day (for example, the roster was changed), the offer is declined instead of accepted, nothing on the roster changes, and both members receive an in-app notification.
+- A member whose offer was declined automatically in either of these ways can make a new offer on the same request, for example to cover the duty or to propose a different day.
 
 ### Convert Direct to General
 If your direct request is declined:

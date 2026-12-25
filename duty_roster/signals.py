@@ -597,6 +597,76 @@ def _close_open_swap_requests_if_day_removed(removed_date):
                 _create_notification_if_not_exists(recipient, message, url=url)
 
 
+def stale_swap_offer_message(offer, *, day_removed):
+    """Message telling both parties why a pending swap offer was closed.
+
+    ``day_removed`` selects between the proposed day being gone and the
+    offerer no longer holding the duty on it.
+    """
+    swap_request = offer.swap_request
+    proposed = offer.proposed_swap_date
+    reason = (
+        f"{proposed} is no longer scheduled"
+        if day_removed
+        else f"{offer.offered_by.full_display_name} no longer has that duty "
+        f"on {proposed}"
+    )
+    return (
+        f"{offer.offered_by.full_display_name}'s offer to swap {proposed} for "
+        f"the {swap_request.get_role_title()} duty on "
+        f"{swap_request.original_date} was closed because {reason}."
+    )
+
+
+def notify_stale_swap_offer(offer, *, day_removed):
+    """Notify the requester and the offerer that a stale swap offer was closed."""
+    swap_request = offer.swap_request
+    message = stale_swap_offer_message(offer, day_removed=day_removed)
+    url = reverse(
+        "duty_roster:swap_request_detail",
+        kwargs={"request_id": swap_request.pk},
+    )
+    for recipient in (swap_request.requester, offer.offered_by):
+        _create_notification_if_not_exists(recipient, message, url=url)
+
+
+def _decline_swap_offers_proposing_removed_day(removed_date):
+    """Issue #1258: decline pending swap offers that propose a removed day.
+
+    A swap offer names the day the requester would take in return by date
+    only. Once that day is gone the offer cannot be honoured, and accepting
+    it used to re-create the day. The offer's request stays open: its own
+    day still exists and other offers remain valid.
+
+    Runs after commit, like the request pass above, so a day deleted and
+    recreated in one transaction keeps its offers.
+    """
+    DutyAssignment = apps.get_model("duty_roster", "DutyAssignment")
+    DutySwapOffer = apps.get_model("duty_roster", "DutySwapOffer")
+
+    if DutyAssignment.objects.filter(date=removed_date).exists():
+        return
+
+    with transaction.atomic():
+        stale_offers = list(
+            DutySwapOffer.objects.select_for_update(of=("self",))
+            .filter(
+                status="pending",
+                offer_type="swap",
+                proposed_swap_date=removed_date,
+                swap_request__status="open",
+            )
+            .select_related("offered_by", "swap_request__requester")
+            .order_by("pk")
+        )
+        responded_at = timezone.now()
+        for offer in stale_offers:
+            offer.status = "auto_declined"
+            offer.responded_at = responded_at
+            offer.save(update_fields=["status", "responded_at"])
+            notify_stale_swap_offer(offer, day_removed=True)
+
+
 @receiver(post_delete, sender="duty_roster.DutyAssignment")
 def close_open_swap_requests_for_removed_day(sender, instance, **kwargs):
     """Issue #1054: swap requests must not outlive their duty day.
@@ -604,6 +674,9 @@ def close_open_swap_requests_for_removed_day(sender, instance, **kwargs):
     DutySwapRequest references its duty day by date only, so no database
     cascade applies. This covers every removal path: the ad-hoc cancel view,
     the ad-hoc expiry job, roster publishing and Django admin.
+
+    Issue #1258: pending swap offers that propose the removed day are then
+    declined in a second pass, for the same reason.
     """
     if not is_safe_to_run_signals():
         return
@@ -616,6 +689,15 @@ def close_open_swap_requests_for_removed_day(sender, instance, **kwargs):
         except Exception:
             logger.exception(
                 "Failed closing open swap requests for removed duty day %s",
+                removed_date,
+            )
+        # A separate pass with its own transaction: a failure here must not
+        # roll back the request closing above.
+        try:
+            _decline_swap_offers_proposing_removed_day(removed_date)
+        except Exception:
+            logger.exception(
+                "Failed declining swap offers that propose removed duty day %s",
                 removed_date,
             )
 
