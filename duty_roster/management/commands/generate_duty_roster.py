@@ -10,13 +10,12 @@ import calendar
 
 from django.core.management.base import BaseCommand
 
+from duty_roster.roster_generator import generate_roster
 from members.models import Member
-
-from . import generate_duty_roster
 
 
 class Command(BaseCommand):
-    help = "Prototype scheduler to generate a duty roster for a given month/year"
+    help = "Print a proposed duty roster for a given month/year (does not save it)"
 
     def add_arguments(self, parser):
         parser.add_argument("year", type=int, help="Year for duty roster")
@@ -25,7 +24,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         year = options["year"]
         month = options["month"]
-        schedule = generate_duty_roster(year, month)
+        schedule = generate_roster(year, month)
         if not schedule:
             self.stdout.write(self.style.ERROR("Could not generate a complete roster."))
             return
