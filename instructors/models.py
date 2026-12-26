@@ -507,9 +507,10 @@ class StudentProgressSnapshot(models.Model):
     Rows are written by ``instructors.utils.update_student_progress_snapshot``;
     do not edit them directly. It runs after an ``InstructionReport`` or
     ``GroundInstruction`` is saved, and from the
-    ``backfill_student_progress_snapshot`` command. That save happens before
-    the session's score rows are written, so the flight-report and
-    ground-instruction forms call it again once they are (Issue #1257).
+    ``backfill_student_progress_snapshot`` command. The parent is saved
+    before its score rows are written, so the views that record a flight
+    report or ground session (``fill_instruction_report`` and
+    ``log_ground_instruction``) call it again once they are (Issue #1257).
     Scores saved anywhere else (for example in Django admin) are not picked
     up until the next recompute, and deletions and fixture loads do not
     trigger one.

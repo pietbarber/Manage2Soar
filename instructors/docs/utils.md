@@ -107,7 +107,7 @@ Recomputes or creates a `StudentProgressSnapshot` for a given `Member`, storing 
 **Side Effects**
 
 * Writes to the database, updating or inserting a row in `StudentProgressSnapshot`.
-* Typically triggered by signal handlers on save of instructional models, and called directly by the flight-report and ground-instruction forms after they write their lesson scores (Issue #1257).
+* Typically triggered by signal handlers on save of instructional models, and called directly by the `fill_instruction_report` and `log_ground_instruction` views after they write their lesson scores.
 
 **Usage Example**
 

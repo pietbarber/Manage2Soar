@@ -6,13 +6,15 @@ so a recompute triggered by the parent's ``post_save`` signal runs before the
 new scores exist. These tests submit the real forms and check the snapshot that
 is stored once the request has finished.
 
-Before the fix the stored snapshot was one step behind: all zeros after a
-student's first session, and the pre-edit scores after an edit.
+Without the second refresh the stored snapshot lags one step: zero progress
+after a student's first session (though the session itself is counted), and
+the pre-edit scores after an edit.
 
-The snapshot receivers are switched off for some test invocations
-(``instructors.signals.is_safe_to_run_signals`` looks for ``pytest`` in
-``sys.argv``), so the ``live_snapshot_signals`` fixture turns them on. The
-tests then run the same sequence as production: signal first, scores second.
+``instructors.signals.is_safe_to_run_signals`` skips the snapshot receivers
+when ``sys.argv`` contains the exact element ``test`` or ``pytest`` (for
+example ``manage.py test``). Whether that matches depends on how the run was
+launched, so the ``live_snapshot_signals`` fixture forces them on and the tests
+always run the production sequence: signal first, scores second.
 """
 
 from datetime import date, timedelta
