@@ -1,3 +1,25 @@
+"""Root URLconf, named by ``ROOT_URLCONF`` in both settings modules.
+
+Most apps are mounted under their own prefix with ``include()``.
+``siteconfig.urls`` and ``knowledgetest.urls`` are included at the empty
+prefix, so their patterns share the top level with the routes declared
+here and a new top-level path has to avoid colliding with them; patterns
+are tried in list order. There is no catch-all pattern in this module:
+the CMS page catch-all is in ``cms.urls`` and is confined to ``cms/``.
+
+The service worker, PWA manifest and Apple touch icon redirect views are
+defined here instead of in an app. The service worker view rewrites the
+``const CACHE_NAME = '...';`` line of the service worker script with a
+regular expression, so changing the form of that line in the script stops
+the cache name from being versioned. The manifest and icon views cache the
+club icon URL under ``pwa_club_icon_url``.
+
+The routes appended after the list come from Django's ``static()``, which
+adds patterns only when ``DEBUG`` is on and the prefix is a local path.
+With ``DEBUG`` on, media is served through a wrapper that answers 404 for
+the legacy ``exports/stats_dumps`` path.
+"""
+
 ###################################################################################
 # URL configuration for Manage2Soar project.
 #

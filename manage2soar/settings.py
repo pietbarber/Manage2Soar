@@ -1,3 +1,37 @@
+"""Django settings for local development, the test suite and GKE.
+
+``manage.py``, ``wsgi.py`` and ``asgi.py`` default
+``DJANGO_SETTINGS_MODULE`` to this module, ``pytest.ini``, ``tox.ini`` and
+the ``Dockerfile`` name it, and the GKE deployment sets it from the
+``gke_django_settings_module`` Ansible variable. Values come from
+environment variables, read after ``.env`` in the repository root has been
+loaded when that file exists. The module is evaluated at import and some
+of its checks raise, so certain missing or malformed values stop Django
+from starting.
+
+The single-host deployment does not use this module.
+``manage2soar/settings_single_host.py`` is a standalone module that does
+not import this one, and the m2s-app Ansible role renders
+``infrastructure/ansible/roles/m2s-app/templates/settings_single_host.py.j2``
+over it on the host. A setting added or changed here that the single-host
+deployment also needs must also be changed in ``settings_single_host.py``
+and in its template; see "Deployment drift prevention" in ``AGENTS.md``.
+
+``GS_BUCKET_NAME`` selects the storage configuration: when it is set the
+``STORAGES`` aliases use the Google Cloud Storage classes in
+``manage2soar.storage_backends``, otherwise local filesystem storage.
+
+``TESTING`` comes from ``manage2soar.settings_env.is_testing`` and is
+computed after ``.env`` is loaded; application code can read
+``settings.TESTING``, as ``members.models`` does.
+
+Two things are easy to miss when reading from the top. ``LOGIN_URL``,
+``LOGIN_REDIRECT_URL`` and ``LOGOUT_REDIRECT_URL`` are assigned twice and
+the later assignment is the one in effect. Three context processors are
+appended to ``TEMPLATES`` at the end of the file, so the list in the
+``TEMPLATES`` literal is not the complete list.
+"""
+
 #############################################################
 #
 # Django settings for Manage2Soar project.
