@@ -1,3 +1,11 @@
+"""URL routes for the written-test app (namespace ``knowledgetest``).
+
+``manage2soar.urls`` includes these at the site root, so the paths carry no
+app prefix. The ``quiz-review`` route is served by
+``instructors.views.WrittenTestReviewView``; the others by
+``knowledgetest.views``.
+"""
+
 from django.urls import path
 
 from instructors.views import WrittenTestReviewView
