@@ -39,7 +39,7 @@ This document describes the forms defined in `members/forms.py` and `members/for
 - **Type:** `ModelForm`
 - **Purpose:** Administrative form for reviewing membership applications.
 - **Model:** `MembershipApplication`
-- **Fields:** Review actions (approve, reject, waitlist, withdraw), admin notes, waitlist position.
+- **Fields:** Review actions (approve, approve as existing member, save corrections, waitlist, request additional information, reject, save notes), admin notes, waitlist position.
 - **Features:**
   - Status management with proper workflow transitions
   - Member account creation for approved applications

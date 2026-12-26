@@ -106,7 +106,7 @@ Models (current)
 	- page (FK -> HomePageContent), image (ImageField), caption, order
 
 - SiteFeedback (Issue #117)
-	- user (FK -> Member), feedback_type (choices: bug_report, feature_request, general), subject, message (HTML), status (choices: open, in_progress, resolved, closed), referring_url, admin_response (HTML), responded_by (FK -> Member), created_at, updated_at, resolved_at
+	- user (FK -> Member), feedback_type (choices: bug, feature, help, other), subject, message (HTML), status (choices: open, in_progress, resolved, closed), referring_url, admin_response (HTML), responded_by (FK -> Member), created_at, updated_at, resolved_at
 	- Enables site-wide feedback collection and admin management
 
 URLs and views (current)
@@ -114,9 +114,11 @@ URLs and views (current)
 **Public Views:**
 - `/cms/` — CMS index (list of top-level `Page` entries)
 - `/cms/<slug>/` — Page detail (supports nested pages via additional path segments)
+- site root `/` — the project routes to `cms.views.homepage` which will render `HomePageContent` (audience-specific) when present, otherwise falls back to the CMS index
+
+**Member Views (active members only):**
 - `/cms/feedback/` — Site feedback submission form (Issue #117)
 - `/cms/feedback/success/` — Feedback submission success page
-- site root `/` — the project routes to `cms.views.homepage` which will render `HomePageContent` (audience-specific) when present, otherwise falls back to the CMS index
 
 **Editing Views (Issue #273):**
 - `/cms/edit/page/<id>/` — Edit CMS page with TinyMCE and file uploads (role-based permissions)
@@ -129,16 +131,16 @@ Developer notes
 - After deploying the endpoint, run `python manage.py migrate_legacy_pdf_documents` to audit existing public PDFs, then rerun with `--apply` to rewrite CMS page and homepage references to the controlled endpoint. Invalid legacy files remain sandboxed and must be reviewed manually.
 - **Same-origin pdf.js viewer (Issue #1069)**: Chrome's built-in PDF viewer refuses to render inside *any* sandboxed iframe, regardless of which sandbox tokens are granted, so `.pdf-container` iframes never embed a PDF URL directly. They instead point at `/cms/pdf-viewer/pdfjs-viewer/viewer.html?file=<url>`, where Django serves the vendored viewer and PDF.js assets from the application origin. This origin alignment is required: using the GCS `STATIC_URL` for the viewer makes a relative `/cms/document-pdf/<id>/` target resolve against `storage.googleapis.com` and fail. The viewer is trusted same-origin code and can stay genuinely sandboxed (`sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"`) for every embed. A same-origin URL that is *not* the trusted endpoint is never embedded at all. Legacy GCS viewer embeds are converted by `python manage.py normalize_pdf_iframe_sandbox --apply`. Run `npm run vendor:pdfjs` after `npm install` to (re)populate `static/vendor/pdfjs/` locally (the Docker build does this automatically).
 - **External PDF proxy (Issue #1069 Phase 3)**: genuinely external, non-uploaded PDF URLs are routed through `/cms/external-pdf-proxy/?url=<url>` (`cms/pdf_proxy.py`) instead of being fetched directly by pdf.js, so rendering never depends on the third-party host sending CORS headers. The proxy is off by default — set `CMS_EXTERNAL_PDF_PROXY_ALLOWED_HOSTS` (comma-separated hostnames) to opt a deployment in for specific external hosts only, never a wildcard. Every fetch is SSRF-hardened (https-only, resolved IPs must be public, redirects are re-validated against the same allowlist, response size/signature are checked) and the validated bytes are cached in `ExternalPdfCache` (`CMS_EXTERNAL_PDF_PROXY_CACHE_TTL_SECONDS`, default 24h) so a page view never triggers a fresh outbound fetch per visitor. Client and server both unwrap viewer → proxy → original URL before reclassifying, so re-saving/re-normalizing already-wrapped content stays idempotent.
-- The `Page.get_absolute_url()` implements a simple two-level slug URL scheme; nested pages route via `cms.urls`.
+- `Page.get_absolute_url()` builds `/cms/<slug>/…/<slug>/` from the full parent chain (up to 10 levels); nested pages route via `cms.urls`.
 - **Site Feedback System (Issue #117)**: Provides comprehensive feedback collection accessible via site footer. Features include form validation, referring URL capture, webmaster notifications, and full admin management with bulk actions.
 - **Footer Integration**: Site footer content is managed via HomePageContent with slug 'footer', includes feedback link with referring URL parameter.
 - Database relationships are documented above using Mermaid diagrams.
 
 Templates
 
-- `templates/cms/` holds the templates for index, page rendering, and admin-ish edit forms used by staff.
-- `templates/cms/feedback_form.html` — Site feedback submission form with Bootstrap styling
-- `templates/cms/feedback_success.html` — Feedback submission confirmation page
+- `cms/templates/cms/` holds the index, page, homepage, contact and feedback templates; `templates/cms/` holds the edit and create forms.
+- `cms/templates/cms/feedback_form.html` — Site feedback submission form with Bootstrap styling
+- `cms/templates/cms/feedback_success.html` — Feedback submission confirmation page
 - `templates/footer.html` — Site-wide footer template with CMS content integration
 
 Admin & permissions

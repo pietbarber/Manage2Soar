@@ -10,9 +10,9 @@ reconciler are implemented; no initial status-to-role mappings are seeded.
 adds or removes only the `status` provenance owned by this policy; it must not
 replace the member’s effective group set wholesale.
 
-This proposal addresses the currently unused `MemberRoleAssignment.source`
-choice of `status`. It does not infer which membership status grants which
-role. No such mapping is present in the repository.
+This policy governs the `MemberRoleAssignment.source` choice of `status`. It
+does not infer which membership status grants which role. No such mapping is
+present in the repository.
 
 ## 2. Current behavior (evidenced)
 
@@ -39,11 +39,12 @@ role. No such mapping is present in the repository.
 
 ### Existing group synchronization
 
-* `Member._sync_groups()` owns only six boolean legacy fields and six exact
+* `Member._sync_groups()` owns only nine boolean legacy fields and nine exact
   group names: `Rostermeisters/rostermeister`, `Instructor Admins/instructor`,
-  `Member Managers/member_manager`, `Webmasters/webmaster`, `Secretary`, and
-  `Treasurer`. It creates missing groups, creates `legacy` assignments, and
-  removes stale `legacy` assignments.
+  `Member Managers/member_manager`, `Webmasters/webmaster`, `Secretary`,
+  `Treasurer`, `Directors/director`, `Safety Officers/safety_officer`, and
+  `Stats Mongers/stats_monger`. It creates missing groups, creates `legacy`
+  assignments, and removes stale `legacy` assignments.
 * It deliberately does not replace groups. It re-adds groups represented by
   any `MemberRoleAssignment` and removes a group only when no assignment
   provenance remains. Thus manual, status, legacy, and any future sources can
@@ -70,7 +71,7 @@ role. No such mapping is present in the repository.
 
 ### Current groups and historical data
 
-* Migration `members.0021` creates the six canonical groups above and seeds
+* Migration `members.0021` creates six of the groups above and seeds
   their canonical permissions. Secretary and Treasurer intentionally have no
   model permissions; some access is enforced by member flags.
 * `members.0034` adds immutable, unique `RoleMetadata.key` values for those

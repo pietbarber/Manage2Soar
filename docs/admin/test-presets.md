@@ -16,7 +16,7 @@ Test presets define the number of questions from each category that should be in
 
 The system includes five migrated presets from the previous hardcoded implementation:
 
-- **ASK21**: ASK-21 aircraft-specific test (73 questions)
+- **ASK21**: ASK-21 aircraft-specific test (68 questions)
 - **PW5**: PW-5 aircraft-specific test (78 questions)  
 - **DISCUS**: Discus aircraft-specific test (47 questions)
 - **ACRO**: Aerobatics-focused test (30 questions)
@@ -89,7 +89,7 @@ Available category codes can be found in the QuestionCategory table.
 
 Instructors can use presets when creating tests in two ways:
 
-1. **Direct URL**: `/knowledgetest/create/?preset=ASK21`
+1. **Direct URL**: `/create/?preset=ASK21`
 2. **Form selection**: Presets appear as options in the test creation interface
 
 When a preset is selected, the form fields are automatically populated with the preset's category weights.

@@ -14,11 +14,8 @@ Browser-based tests using Playwright to validate JavaScript functionality, user 
 # Correct - sequential execution
 pytest e2e_tests/e2e/ -v
 
-# Correct - explicitly disable parallel execution
-pytest e2e_tests/e2e/ -n 0 -v
-
-# INCORRECT - will cause race conditions
-pytest e2e_tests/e2e/ -n auto  # ❌ DO NOT USE
+# pytest-xdist is not installed; if you add it, never run these with -n auto,
+# which would cause race conditions
 ```
 
 ### Why No Parallel Execution?
@@ -39,7 +36,6 @@ The `DjangoPlaywrightTestCase` base class sets the `DJANGO_ALLOW_ASYNC_UNSAFE` e
 - `test_duty_percentage_validation.py`: Duty roster percentage validation tests
 - `test_duty_swap_auto_accept.py`: Duty swap offer flow tests (cover auto-accept and swap pending workflow)
 - `test_logbook_time_breakouts.py`: Logbook dual/PIC and all-time summary breakout tests
-- `test_kiosk_authentication.py`: Kiosk authentication mode tests
 - `test_logsheet_altitude_buttons.py`: Logsheet altitude button interaction tests
 - `test_maintenance_deadline_update.py`: Maintenance deadline update tests
 
@@ -80,7 +76,7 @@ pytest e2e_tests/e2e/ --cov=. --cov-report=term-missing -v
 ## Issue References
 
 - Issue #389: Playwright-pytest integration
-- Issue #422: TinyMCE YouTube embedding bug (confirmed via xfail test)
+- Issue #422: TinyMCE YouTube embedding bug (regression test verifies the fix)
 - Issue #547: Site Style Enhancements (navbar, banners)
 - Issue #558: E2E tests for navbar active highlighting and banner brightness detection
 - Issue #810: Duty swap cover auto-accept and pending swap workflow

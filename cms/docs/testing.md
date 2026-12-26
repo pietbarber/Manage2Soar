@@ -4,7 +4,7 @@ This document covers testing patterns and pytest usage for the CMS app, with foc
 
 ## Test Structure
 
-The CMS app includes comprehensive test coverage with 42 test cases covering:
+The CMS app includes comprehensive test coverage in the `cms/tests/` package, covering:
 
 ### Core Test Categories
 
@@ -16,6 +16,8 @@ The CMS app includes comprehensive test coverage with 42 test cases covering:
 6. **Integration Tests**: End-to-end workflows
 
 ## Role-Based Access Control Tests (Issue #239)
+
+The code samples below are illustrative patterns. The tests themselves are in the `cms/tests/` package, for example `test_access.py` and `test_editing_permissions.py`.
 
 ### Model Tests (`PageRolePermissionModelTests`)
 
@@ -158,60 +160,43 @@ def setUpTestData(cls):
 ### All CMS Tests
 ```bash
 # Run all CMS tests with coverage
-pytest cms/tests.py --cov=cms --cov-report=html
+pytest cms/tests/ --cov=cms --cov-report=html
 
 # Run with verbose output
-pytest cms/tests.py -v
+pytest cms/tests/ -v
 
-# Run specific test classes
-pytest cms/tests.py::PageRolePermissionModelTests -v
-pytest cms/tests.py::PageAccessControlTests -v
-pytest cms/tests.py::CMSRoleBasedViewTests -v
+# Run specific test modules
+pytest cms/tests/test_access.py -v
+pytest cms/tests/test_editing_permissions.py -v
 ```
 
 ### Role-Based Access Control Tests Only
 ```bash
 # Run only the role-based access control tests
-pytest cms/tests.py -k "RolePermission or AccessControl or RoleBased" -v
+pytest cms/tests/test_access.py cms/tests/test_editing_permissions.py -v
 
-# Run specific test methods
-pytest cms/tests.py::PageAccessControlTests::test_role_restricted_page_access -v
+# Run tests matching a name
+pytest cms/tests/test_access.py -k "anonymous" -v
 ```
 
 ### Test Coverage Analysis
 ```bash
 # Generate detailed coverage report
-pytest cms/tests.py --cov=cms --cov-report=html --cov-report=term-missing
+pytest cms/tests/ --cov=cms --cov-report=html --cov-report=term-missing
 
 # Check coverage for specific modules
-pytest cms/tests.py --cov=cms.models --cov=cms.views --cov-report=term
+pytest cms/tests/ --cov=cms.models --cov=cms.views --cov-report=term
 ```
 
 ## Test Configuration
 
 ### pytest.ini Settings
 ```ini
-[tool:pytest]
+[pytest]
 DJANGO_SETTINGS_MODULE = manage2soar.settings
 python_files = tests.py test_*.py *_tests.py
-addopts = --tb=short --strict-markers
 markers =
-    slow: marks tests as slow (deselect with '-m "not slow"')
-    integration: marks tests as integration tests
-    access_control: marks tests related to role-based access control
-```
-
-### Custom Test Markers
-```python
-import pytest
-
-@pytest.mark.access_control
-class PageAccessControlTests(TestCase):
-    """Tests for role-based access control functionality."""
-
-@pytest.mark.integration  
-def test_complete_role_workflow(self):
-    """End-to-end test of role assignment and access."""
+    e2e: End-to-end browser tests (Playwright/Chromium)
 ```
 
 ## Testing Anti-Patterns to Avoid
@@ -315,12 +300,12 @@ def setUp(self):
 - name: Run CMS Tests
   run: |
     source .venv/bin/activate
-    pytest cms/tests.py --cov=cms --cov-fail-under=90
+    pytest cms/tests/ --cov=cms --cov-fail-under=90
 
 - name: Test Role-Based Access Control
   run: |
     source .venv/bin/activate  
-    pytest cms/tests.py -k "RolePermission or AccessControl" -v
+    pytest cms/tests/test_access.py cms/tests/test_editing_permissions.py -v
 ```
 
 This testing approach ensures robust coverage of the role-based access control system while maintaining fast, reliable test execution.
