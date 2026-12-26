@@ -1,7 +1,7 @@
 """Template context processor that supplies the member's notifications.
 
-``notifications`` is appended to the template context processors in
-``manage2soar/settings.py``. For an authenticated user it adds
+``notifications`` is registered as a template context processor in both
+settings modules. For an authenticated user it adds
 ``services.get_display_notifications(user)`` to the context as
 ``notifications``; for anyone else it adds an empty list.
 """

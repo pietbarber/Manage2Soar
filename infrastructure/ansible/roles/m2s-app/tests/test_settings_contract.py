@@ -95,6 +95,43 @@ def _module_literal(tree, name):
     raise AssertionError(f"{name} is not a module-level literal assignment")
 
 
+def _context_processors(tree):
+    """Template context processors a settings module registers.
+
+    Reads the ``context_processors`` list inside ``TEMPLATES`` and any later
+    ``TEMPLATES[0]["OPTIONS"]["context_processors"].append(...)`` calls.
+    """
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == "context_processors"
+                    and isinstance(value, ast.List)
+                ):
+                    found.extend(ast.literal_eval(value))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "append"
+            and isinstance(node.func.value, ast.Subscript)
+            and isinstance(node.func.value.slice, ast.Constant)
+            and node.func.value.slice.value == "context_processors"
+        ):
+            found.extend(ast.literal_eval(arg) for arg in node.args)
+    return found
+
+
+def test_base_and_single_host_register_the_same_context_processors():
+    """Templates rely on these variables in both deployments (issue #1279)."""
+    base = _context_processors(_tree(BASE_SETTINGS))
+    single = _context_processors(_tree(SINGLE_HOST_SETTINGS))
+
+    assert "notifications.context_processors.notifications" in base
+    assert sorted(single) == sorted(base)
+
+
 def test_ansible_role_deploys_the_single_host_settings_template():
     assert (ROLE_DIR / "templates" / "settings_single_host.py.j2").exists()
     tasks = ROLE_TASKS.read_text(encoding="utf-8")
