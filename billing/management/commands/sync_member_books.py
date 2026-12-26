@@ -1,3 +1,12 @@
+"""List member ledger entries missing from the club books, and optionally post.
+
+Without ``--post`` the command only prints the missing entries. With
+``--post`` it posts them through
+``billing.ledger_services.post_missing_member_entries`` and needs ``--actor``,
+the username recorded as creator of the postings. It refuses to run until the
+club books are live.
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 
 from billing.ledger_services import (

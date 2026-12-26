@@ -1,3 +1,40 @@
+"""Member ledger services: posting, reversing and reading ``LedgerEntry`` rows.
+
+``post_entry`` is the common path for new entries, and the other ``post_*``
+functions validate their arguments and call it; ``reverse_entry`` builds the
+reversal row itself. In ``post_entry`` a repeat of a ``source_key`` returns
+the existing entry when the ledger, kind, effect, amount, effective date,
+flight, correction group, guest name, payment method and remitted entry all
+match, and raises ``ValidationError`` when any differs; description, notes
+and actor are not compared, and the repeat does not post to the books again.
+Writes are refused with ``BillingDisabledError`` when billing is off for the
+site.
+
+Once the club books are live, the journal entry for each new member entry is
+posted in the same transaction by
+``billing.ledger_services.post_member_entry``; while the books are not live
+(before Finances Setup, or with club accounting switched off) that call does
+nothing. ``post_entry`` and ``reverse_entry`` take the books lock, which does
+nothing while club accounting is off, before any row lock of their own; a
+caller may already hold row locks, as logsheet finalization does.
+``billing.ledger_services`` imports this module, so this module imports it
+only inside functions.
+
+``logsheet.services`` posts flight charges and pending guest payments from
+here, and ``logsheet.views`` calls ``correct_flight_charges``. The manual
+posting functions, the opening balance functions, ``remit_guest_payment`` and
+``reverse_manual_entry`` require billing access for the actor. ``post_entry``,
+``post_charge``, ``post_credit``, ``post_flight_charges``,
+``post_guest_payment_pending``, ``correct_flight_charges`` and
+``reverse_entry`` do not check it; their callers are responsible for access.
+
+Within this module only ``correct_flight_charges`` checks the billing period,
+and only for an explicitly closed period on the correction's effective date.
+A posting that reaches the club books is also checked there, in
+``billing.ledger_services``. While the books are not live, nothing in this
+module rejects another kind of posting dated in a closed period.
+"""
+
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
 

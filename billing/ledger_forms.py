@@ -1,3 +1,16 @@
+"""Forms for the club books pages in ``billing.ledger_views``.
+
+They cover expenses, income, cash transfers, general journal entries, the
+chart of accounts, Finances Setup, journal reversals and the ledger filter.
+Apart from ``AccountForm``, which is a model form, they only validate input;
+the views pass the cleaned data to ``billing.ledger_services`` for posting,
+or, for the ledger filter, use it to narrow the list.
+
+Two helpers are shared with other form modules: ``grouped_account_choices``
+is used by ``billing.forms`` and ``AMOUNT_ERRORS`` by
+``billing.obligation_forms``.
+"""
+
 from decimal import Decimal
 
 from django import forms

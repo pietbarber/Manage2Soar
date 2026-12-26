@@ -1,3 +1,24 @@
+"""Models for member billing, the club books and club obligations.
+
+Three groups live here. The member ledger is ``Ledger``, ``LedgerEntry`` and
+``FlightChargeSnapshot``, with ``BillingPeriod`` and its ``BillingPeriodEvent``
+audit records. The double-entry club books are ``Account``, ``JournalEntry``
+and ``JournalLine``. The obligations checklist is ``ClubObligation`` and
+``ObligationCompletion``.
+
+Posted rows (ledger entries, flight charge snapshots, journal entries and
+journal lines) refuse edits and deletes in ``save`` and ``delete``, and
+database triggers installed by the migrations reject updates and deletes on
+their tables. Snapshots and journal records also refuse ``bulk_create``.
+Mistakes are corrected by posting reversals. ``save`` rejects a journal entry
+or line unless ``_service_created`` is set on the instance, which
+``billing.ledger_services`` does when it posts.
+
+Ledger entries are meant to be created through ``billing.services``, which
+also posts the club-books side once the books are live; saving a
+``LedgerEntry`` directly writes only the member-ledger row.
+"""
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models

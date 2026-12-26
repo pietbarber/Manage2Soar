@@ -1,3 +1,9 @@
+"""Exceptions raised when a billing feature is switched off for the site.
+
+Both subclass ``ValidationError``, so code that catches ``ValidationError``
+around a billing call handles them too.
+"""
+
 from django.core.exceptions import ValidationError
 
 

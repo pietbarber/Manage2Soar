@@ -1,3 +1,13 @@
+"""Who may use billing, plus the shared check for required audit text.
+
+``has_billing_access`` passes for an authenticated user who satisfies
+``members.utils.membership.is_active_member`` and is a superuser, holds
+``billing.can_manage_billing`` or has the ``treasurer`` flag. The view
+decorators, the service layers (through
+``require_manual_transaction_access``), ``billing.obligations`` and the
+navigation flags in ``members.context_processors`` all rely on it.
+"""
+
 from django.core.exceptions import ValidationError
 
 from members.utils.membership import is_active_member

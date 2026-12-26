@@ -1,3 +1,15 @@
+"""Forms for the Club Obligations pages in ``billing.obligation_views``.
+
+``ClubObligationForm`` creates and edits an obligation.
+``ObligationCompletionForm`` collects the details of a completed cycle; it is
+a plain form, and the view hands its data to
+``billing.obligations.record_completion``.
+
+Member choices are limited to members with an active membership status, plus
+the obligation's current responsible member or the ``user`` passed to the
+completion form.
+"""
+
 from decimal import Decimal
 from typing import TypedDict
 

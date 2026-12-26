@@ -1,3 +1,11 @@
+"""Cron entry point that sends club obligation reminders.
+
+Calls ``billing.obligations.send_obligation_reminders`` for the club's
+current date. That function creates in-app notifications, sends e-mails and
+records the reminder stage on each obligation; with ``--dry-run`` it only
+counts what would be sent.
+"""
+
 from datetime import timedelta
 
 from billing.obligations import send_obligation_reminders

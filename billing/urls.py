@@ -1,3 +1,10 @@
+"""URL routes for the billing app, included under the ``billing`` namespace.
+
+Member ledgers and billing periods are served by ``billing.views``, the club
+books under ``books/`` by ``billing.ledger_views``, and club obligations by
+``billing.obligation_views``.
+"""
+
 from django.urls import path
 
 from billing import ledger_views, obligation_views, views

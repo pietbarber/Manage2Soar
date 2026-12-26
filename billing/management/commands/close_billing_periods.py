@@ -1,3 +1,11 @@
+"""Cron entry point that closes billing periods due under the automatic policy.
+
+Calls ``billing.periods.close_due_periods``, which closes nothing when the
+site's close policy is manual. With ``--dry-run`` it only counts the periods
+that would be closed. The repository-root ``k8s-cronjobs.yaml`` schedules the
+job; the Ansible job lists under ``infrastructure/`` do not include it.
+"""
+
 from datetime import timedelta
 
 from billing.periods import close_due_periods

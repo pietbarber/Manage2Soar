@@ -1,3 +1,14 @@
+"""Django admin registrations for the billing app.
+
+Posted records (``LedgerEntry``, ``FlightChargeSnapshot`` and ``JournalEntry``
+with its lines) are registered view-only: the admin offers no add, change or
+delete for them. ``Ledger``, ``BillingPeriod`` and ``BillingPeriodEvent`` show
+their fields read-only but do not use the view-only mixin. Chart accounts stay
+editable, except that an account's system role is read-only and a system
+account cannot be deleted here. ``ClubObligation`` is editable, with its
+completions shown as a read-only inline.
+"""
+
 from django.contrib import admin
 
 from billing.models import (

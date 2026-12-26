@@ -1,3 +1,22 @@
+"""Billing period state: closing, reopening and the automatic cutoff.
+
+A month is treated as closed when its ``BillingPeriod`` row has ``is_closed``
+set, or, under an automatic close policy in ``SiteConfiguration``, once the
+configured cutoff time has passed. ``is_period_closed`` answers both. A period
+that has a reopen event is no longer treated as closed by the automatic
+cutoff, and ``close_due_periods`` does not close it again.
+
+``close_period`` and ``reopen_period`` record a ``BillingPeriodEvent`` when
+they change the state. ``close_period`` refuses while the month still has
+pending or locked flight split requests that have not expired.
+``close_due_periods`` is what the ``close_billing_periods`` cron command runs.
+
+``lock_period_for_date`` and ``lock_period_for_correction`` take a row lock on
+the period with ``select_for_update``, so they must run inside a transaction.
+``billing.ledger_services`` and ``logsheet.views`` use the first and
+``billing.services`` the second.
+"""
+
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 
