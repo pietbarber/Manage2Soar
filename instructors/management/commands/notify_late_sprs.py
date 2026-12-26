@@ -1,3 +1,27 @@
+"""Scheduled job: remind instructors of overdue Student Progress Reports.
+
+Uses ``instructors.utils.get_overdue_sprs`` to find instruction flights on
+finalized logsheets, from 7 to ``--max-days`` (default 30) days old, that
+have no matching ``InstructionReport``. Each instructor found gets one
+in-app ``Notification`` and, if they have an e-mail address, one e-mail
+with the flights grouped by escalation level. The subject is prefixed for
+the ``URGENT`` and ``FINAL`` levels.
+
+Things to know before changing it:
+
+- The command keeps no record of earlier reminders: a run notifies each
+  instructor who still has an overdue report, whatever earlier runs sent.
+- The notification text is a literal here and has to keep containing
+  ``OVERDUE_SPR_NOTIFICATION_FRAGMENT``, which is how
+  ``instructors.signals`` and ``notifications.context_processors`` recognise
+  these reminders.
+- The notification is created after ``send_mail`` returns. If the send
+  raises, the error is logged, no notification is created for that
+  instructor, and the loop goes on to the next one.
+- With ``--dry-run`` the command logs who would be notified and neither
+  sends mail nor creates notifications.
+"""
+
 from datetime import timedelta
 
 from django.conf import settings

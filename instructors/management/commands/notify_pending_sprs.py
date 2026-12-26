@@ -1,3 +1,31 @@
+"""Scheduled job: remind instructors of reports pending from a flying day.
+
+Picks one target date and, through
+``instructors.utils.get_pending_sprs_for_date``, finds the instructors who
+flew with a student on a finalized logsheet for that date and have no
+``InstructionReport`` for that student and date. Each gets one e-mail and
+one in-app ``Notification``.
+
+Things to know before changing it:
+
+- Target date: ``--flight-date`` wins, then ``--days-ago`` counted back from
+  the club-local date. With neither, the command walks the dates of
+  finalized logsheets before today, newest first and no further back than
+  ``--max-days``, and takes the first with a pending report for an
+  instructor who has an e-mail address and no earlier reminder for it.
+- Duplicates are detected from notification text: an instructor is skipped
+  when one of their notifications, dismissed or not, contains both
+  ``PENDING_SPR_NOTIFICATION_FRAGMENT`` and the ISO date. The message format
+  is therefore part of the logic.
+- An instructor with no e-mail address is skipped and gets no notification.
+- The notification is created after ``send_mail`` returns. If the send
+  raises, the error is logged and no notification is created, so a later
+  run does not treat that instructor as already reminded.
+- With ``--dry-run`` the command still chooses the date but neither sends
+  mail nor creates notifications. Its log lines name each instructor with a
+  pending report, without applying the duplicate or e-mail checks.
+"""
+
 from datetime import date, timedelta
 
 from django.conf import settings

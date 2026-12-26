@@ -1,3 +1,17 @@
+"""Import member qualifications from the legacy ``quals`` table.
+
+Connects with ``psycopg2`` using ``settings.DATABASES["legacy"]`` and calls
+``MemberQualification.objects.update_or_create`` for each legacy row, keyed
+on member and qualification and setting ``imported`` to True, so a record
+that already exists is overwritten. ``date_awarded`` is not among the fields
+it sets. A row whose member handle or qualification code has no match is
+logged and skipped; an unmatched instructor handle is logged and the row is
+imported without an instructor.
+
+There is no dry-run mode and no enclosing transaction. Each row saved fires
+``notify_member_on_qualification`` in ``instructors.signals``.
+"""
+
 import logging
 
 import psycopg2

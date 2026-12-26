@@ -1,3 +1,28 @@
+"""Import instruction records from the legacy club database.
+
+Reads ``student_syllabus3``, ``instructor_reports2`` and ``ground_inst`` over
+a ``psycopg2`` connection built from ``settings.DATABASES["legacy"]`` and
+writes ``InstructionReport``, ``LessonScore`` and ``GroundInstruction`` rows.
+Reports and sessions are matched with ``get_or_create`` on student,
+instructor and date, and scores with ``update_or_create`` on report and
+lesson.
+
+Things to know before running it:
+
+- There is no dry-run mode and no enclosing transaction. ``--date`` limits
+  the legacy rows read to that date and later.
+- A legacy handle with no matching ``Member.legacy_username`` ends the
+  command with exit status 1; rows imported before that point stay.
+- Rows are saved through the ORM, so the ``post_save`` receivers in
+  ``instructors.signals`` run for them, student notifications among them.
+- A narrative last updated before ``HTML_CUTOFF_EPOCH`` is wrapped in
+  ``<pre>``. When a legacy timestamp exists, ``created_at`` and
+  ``updated_at`` are overwritten with it through a queryset ``update``.
+- A ground session takes its notes from ``instructor_reports2`` unless an
+  ``InstructionReport`` for the same student, instructor and date has
+  exactly that text, ignoring case.
+"""
+
 # instructors/management/commands/import_legacy_instruction.py
 
 import logging

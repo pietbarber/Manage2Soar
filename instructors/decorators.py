@@ -1,3 +1,12 @@
+"""View decorators for the instructors app.
+
+The capability checks are helpers in ``members.authorization``
+(``has_training_record_access``, ``has_training_record_action``,
+``has_syllabus_edit_access``, ``can_manage_ground_instruction`` and
+``has_bulk_qualification_access``), used alongside
+``members.utils.is_active_member``.
+"""
+
 # instructors/decorators.py
 from functools import wraps
 

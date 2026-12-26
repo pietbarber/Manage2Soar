@@ -1,3 +1,21 @@
+"""Django admin registrations for the instructors app.
+
+``TrainingLesson``, ``TrainingPhase`` and ``SyllabusDocument`` use
+``reversion``'s ``VersionAdmin``; the other models registered here use
+``ModelAdmin``. Records saved here go through the ORM, so the receivers in
+``instructors.signals`` run for them.
+
+Qualification permission bundles are handled separately from the rest.
+``QualificationPermissionGrantAdmin`` answers its permission hooks from
+``is_active`` and ``is_superuser``, and its form offers the permissions named
+in ``QUALIFICATION_ALLOWED_PERMISSIONS`` and the groups returned by
+``eligible_qualification_groups``. For users who are not active superusers,
+``ClubQualificationTypeAdmin`` drops ``permission_group`` from the changelist
+and excludes it from the form. Where the field is shown, its choices are
+groups that meet the same role-metadata conditions, have a grant row, hold at
+least one allowed permission and hold none outside the allowed set.
+"""
+
 from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import Group, Permission
