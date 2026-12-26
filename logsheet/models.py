@@ -1741,17 +1741,14 @@ class Logsheet(models.Model):
                 flights = g.flight_set.all().filter(
                     logsheet__log_date__lte=self.log_date
                 )
-                total_seconds = (
-                    flights.aggregate(
-                        s=Sum(
-                            ExpressionWrapper(
-                                F("duration"), output_field=DurationField()
-                            )
-                        )
-                    )["s"].total_seconds()
-                    if flights.exists()
-                    else 0
-                )
+                # Sum() is None when there are no flights or none of them has
+                # a stored duration; either way no flight time is counted.
+                total_duration = flights.aggregate(
+                    s=Sum(
+                        ExpressionWrapper(F("duration"), output_field=DurationField())
+                    )
+                )["s"]
+                total_seconds = total_duration.total_seconds() if total_duration else 0
                 cum_hours = (g.initial_hours or Decimal("0.0")) + Decimal(
                     total_seconds or 0
                 ) / Decimal(3600)
