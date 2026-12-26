@@ -7,7 +7,12 @@ flights and its guest-payment rows, fills in each flight's empty
 complete guest-payment row, sets ``finalized`` and writes a ``RevisionLog``
 entry. It returns ``False`` without changes when the logsheet is already
 finalized, and raises ``ValidationError``, which rolls back its writes, when
-a guest payment is missing or incomplete.
+a guest payment is missing or incomplete, or when a flight on the logsheet
+has both a launch and a landing time but no stored duration, which is how
+``Flight.save()`` leaves a flight whose times it rejects. Finalizing runs the
+glider 100-hour check, which could only count such a flight as zero hours.
+Only the logsheet being finalized is checked: a flight like that on an
+earlier logsheet still counts as zero hours in the glider's total.
 
 When ``billing_app_enabled`` is set in ``SiteConfiguration`` it also calls
 ``billing.services.post_flight_charges`` for each flight and
@@ -47,6 +52,31 @@ def finalize_logsheet_financials(
     locked_flights = list(
         Flight.objects.select_for_update().filter(logsheet=locked_logsheet)
     )
+    # A flight with both times but no duration is one whose times
+    # Flight.save() rejected as bad data. Finalizing runs the glider 100-hour
+    # check (Logsheet.save), which would count it as zero hours and could
+    # clear a glider that is in fact due. Checked before anything is written.
+    # Earlier logsheets are deliberately not checked: the person finalizing
+    # this one cannot be expected to repair them here.
+    rejected_duration_flights = sorted(
+        (
+            flight
+            for flight in locked_flights
+            if flight.launch_time and flight.landing_time and flight.duration is None
+        ),
+        key=lambda flight: flight.pk,
+    )
+    if rejected_duration_flights:
+        raise ValidationError(
+            "Correct the launch and landing times of flights whose times do "
+            "not give a valid duration: "
+            + ", ".join(
+                f"#{flight.pk} ({flight.launch_time:%H:%M} to "
+                f"{flight.landing_time:%H:%M})"
+                for flight in rejected_duration_flights
+            )
+        )
+
     for flight in locked_flights:
         # Track which cost fields actually changed to avoid no-op saves
         costs_to_save = []
