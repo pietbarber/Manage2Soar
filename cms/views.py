@@ -38,6 +38,7 @@ from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.utils import is_active_member
 from newsletters.authorization import can_manage_newsletters
+from newsletters.cutover import resolve_cutover_redirect
 from siteconfig.turnstile_crypto import TurnstileCredentialError, get_turnstile_secret
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.ip_utils import get_client_ip as _get_client_ip  # Issue #1110: shared helper
@@ -144,6 +145,14 @@ def cms_page(request, **kwargs):
     # Supports up to MAX_CMS_DEPTH levels of nesting (Issue #596)
     debug_logger = logging.getLogger("cms.debug")
     path_str = kwargs.get("path", "")
+    # Newsletter cutover (issue #1235, PR 5): slugs listed in
+    # NEWSLETTER_CUTOVER_REDIRECTS 302 to the newsletter app once the import
+    # is validated. Unmapped slugs, malformed entries, and missing/disabled
+    # publications fall through to the legacy page below -- the rollback
+    # path -- so this hook can never take a legacy page offline by accident.
+    cutover_redirect = resolve_cutover_redirect(path_str)
+    if cutover_redirect is not None:
+        return cutover_redirect
     slugs = [s for s in path_str.split("/") if s]
     debug_logger.debug(f"cms_page: slugs={slugs}")
     if not slugs:

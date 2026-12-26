@@ -111,6 +111,7 @@ use local filesystem storage regardless of these GCS variables.
 | `MEDIA_ROOT` | not emitted by GKE | `m2s_django_media_root` | `/var/www/m2s/media` | Local media filesystem root. |
 | `IMPORT_EXPORT_TMP_DIR` | optional extra env | `m2s_import_export_tmp_dir` | `/tmp/m2s-import-export-tmp` in dev; role path in production | Private temporary storage for member import/export files. Keep it outside public media. |
 | `NEWSLETTER_STORAGE_ROOT` | not used | `m2s_newsletter_storage_root` | OS temp dir in dev; `/opt/m2s/newsletters` in production | Private local storage for newsletter PDFs (issue #1235). The m2s-app role provisions it 0700 and validates it never overlaps a served path; the storage backend revalidates at startup and fails closed. |
+| `NEWSLETTER_CUTOVER_REDIRECTS` | operator-set extra env | operator-set extra env | unset (empty mapping) | JSON object mapping legacy CMS page slugs to newsletter app routes for the archive cutover (issue #1235). Unset means legacy pages keep serving; malformed entries are flagged by check `newsletters.E004` and fall back to the legacy page. Set only after the import is validated — see `docs/newsletter-editor-guide.md` for the runbook and rollback. |
 | `TINYMCE_JS_URL` | optional extra env | optional extra env | derived from `STATIC_URL` | TinyMCE JavaScript URL override. |
 
 ### Email and external services
@@ -296,6 +297,9 @@ changing deployment variables:
    `NEWSLETTER_STORAGE_ROOT` must be the role-provisioned 0700 directory.
    Either way the application fails closed on misconfiguration; disabling or
    misconfiguring newsletter storage is not a way to weaken access controls.
+   The cutover redirects (`NEWSLETTER_CUTOVER_REDIRECTS`) never widen access:
+   every redirect target re-checks page access and the enabled flag, and the
+   legacy pages remain the rollback path.
 7. **Do not expose user media.** Keep `GS_DEFAULT_ACL=private`; public static
    assets should be separated from private uploads rather than making the
    shared bucket public.

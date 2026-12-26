@@ -8,6 +8,7 @@ Usage:
     DJANGO_SETTINGS_MODULE=manage2soar.settings_single_host
 """
 
+import json
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.messages import constants as messages
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from manage2soar.settings_env import is_testing
@@ -231,6 +233,18 @@ NEWSLETTER_STORAGE_ROOT = os.getenv(
         else "/opt/m2s/newsletters"
     ),
 )
+# Newsletter cutover redirects (issue #1235, PR 5): operator-set JSON object
+# mapping legacy CMS page slugs to newsletter app routes. Same semantics as
+# in manage2soar/settings.py; empty by default so legacy pages keep serving
+# until an operator opts in after the archive import is validated.
+try:
+    NEWSLETTER_CUTOVER_REDIRECTS = json.loads(
+        os.getenv("NEWSLETTER_CUTOVER_REDIRECTS") or "{}"
+    )
+except json.JSONDecodeError as exc:
+    raise ImproperlyConfigured(
+        f"NEWSLETTER_CUTOVER_REDIRECTS must be a JSON object: {exc}"
+    ) from exc
 STORAGES = {
     "stats_dumps": {
         "BACKEND": "manage2soar.storage_backends.PrivateStatsDumpFileSystemStorage",

@@ -1,0 +1,253 @@
+"""End-to-end newsletter workflow tests (issue #1235, PR 5/5).
+
+One narrative pass through the whole feature with Django's test client:
+a webmaster creates a publication, a designated editor uploads a draft
+issue, previews it (members see 403 while it is a draft), publishes it,
+members read the landing page, the issue page and the private PDF, an
+editor fixes the summary with markup that must be sanitized, a director
+-- who has no newsletter rights -- is refused, the issue is unpublished
+again, and the cutover redirect toggles with the publication's enabled
+flag. Individual behaviours are covered in detail by
+``test_authorization``/``test_views``/``test_manage_views``; this module
+pins the journey itself, plus the navbar entry's appearance and absence.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from django.urls import reverse
+
+from cms.models import Page, PageMemberPermission
+from newsletters.models import NewsletterIssue, NewsletterPublication
+
+pytestmark = pytest.mark.django_db
+
+NO_STORE = "private, no-store"
+PDF_BYTES = b"%PDF-1.7 e2e newsletter"
+LEGACY_SLUG = "legacy-newsletter-page"
+
+
+def pdf_upload(name="newsletter.pdf"):
+    return SimpleUploadedFile(name, PDF_BYTES, content_type="application/pdf")
+
+
+@pytest.fixture
+def crew(make_member, db):
+    """The three actors the journey needs, with their rights."""
+    webmaster = make_member("e2e-webmaster")
+    webmaster.webmaster = True
+    webmaster.save()
+    editor = make_member("e2e-editor")
+    director = make_member("e2e-director")
+    director.director = True
+    director.save()
+    member = make_member("e2e-member")
+    return SimpleNamespace(
+        webmaster=webmaster, editor=editor, director=director, member=member
+    )
+
+
+@pytest.fixture
+def anchor_page(db):
+    """Anchor page for the publication created inside the journey test."""
+    return Page.objects.create(title="Newsletter HQ", slug="newsletter-hq")
+
+
+@pytest.fixture
+def legacy_page(db):
+    # Title deliberately avoids "Newsletter" so nav assertions can key on
+    # the nav entry's own markup rather than incidental page text.
+    return Page.objects.create(title="Club Gazette", slug=LEGACY_SLUG)
+
+
+def add_issue(client, crew, publication_pk, **overrides):
+    """Editor adds a draft issue through the management UI."""
+    data = {
+        "year": "2025",
+        "month": "11",
+        "edition_label": "",
+        "headline": "November issue",
+        "publication_day": "",
+        "summary": "",
+    }
+    data.update(overrides)
+    data["pdf"] = pdf_upload()
+    client.force_login(crew.editor)
+    return client.post(reverse("newsletters:issue_add", args=[publication_pk]), data)
+
+
+def test_full_editorial_journey(client, crew, anchor_page):
+    """Configure -> draft -> preview -> publish -> read -> fix -> unpublish."""
+    # --- Webmaster configures the publication through the config UI. ---
+    client.force_login(crew.webmaster)
+    response = client.post(
+        reverse("newsletters:configure_create"),
+        {
+            "page": anchor_page.pk,
+            "display_name": "Skylines",
+            "intro_content": "<p>Monthly club news.</p>",
+            "enabled": "on",
+        },
+    )
+    assert response.status_code == 302
+    pub = NewsletterPublication.objects.get(display_name="Skylines")
+    assert pub.enabled
+
+    # An editor is a PageMemberPermission grant, nothing more.
+    PageMemberPermission.objects.create(page=pub.page, member=crew.editor)
+
+    # --- Editor uploads a draft; members must not see it. ---
+    response = add_issue(client, crew, pub.pk)
+    assert response.status_code == 302
+    issue = NewsletterIssue.objects.get(publication=pub)
+    assert issue.status == NewsletterIssue.STATUS_DRAFT
+    assert issue.edition_order == 1
+
+    client.force_login(crew.member)
+    landing = reverse("newsletters:publication_landing", args=[pub.pk])
+    issue_url = reverse("newsletters:issue_detail", args=[issue.pk])
+    pdf_url = reverse("newsletters:issue_pdf", args=[issue.pk])
+
+    response = client.get(landing)
+    assert response.status_code == 200
+    assert b"November issue" not in response.content  # draft hidden
+
+    assert client.get(issue_url).status_code == 403  # draft preview denied
+    assert client.get(pdf_url).status_code == 403
+    # The hub renders an empty list (no leak); the per-publication
+    # management screen is gated.
+    assert client.get(reverse("newsletters:manage_hub")).status_code == 200
+    assert (
+        client.get(reverse("newsletters:manage_issue_list", args=[pub.pk])).status_code
+        == 403
+    )
+
+    # The editor can preview the draft while it is unpublished.
+    client.force_login(crew.editor)
+    assert client.get(issue_url).status_code == 200
+    assert client.get(pdf_url).status_code == 200
+
+    # --- Editor publishes; members can now read everything. ---
+    response = client.post(reverse("newsletters:issue_publish", args=[issue.pk]))
+    assert response.status_code == 302
+    issue.refresh_from_db()
+    assert issue.status == NewsletterIssue.STATUS_PUBLISHED
+    assert issue.published_by == crew.editor
+    assert issue.published_at is not None
+
+    client.force_login(crew.member)
+    response = client.get(landing)
+    assert response.status_code == 200
+    assert response["Cache-Control"] == NO_STORE
+    assert b"November issue" in response.content
+
+    assert client.get(issue_url).status_code == 200
+    response = client.get(pdf_url)
+    assert response.status_code == 200
+    assert response["Cache-Control"] == NO_STORE
+    assert b"".join(response.streaming_content).startswith(b"%PDF-")
+
+    # --- A director has no newsletter rights: publish is refused. ---
+    client.force_login(crew.director)
+    assert (
+        client.post(reverse("newsletters:issue_publish", args=[issue.pk])).status_code
+        == 403
+    )
+    assert client.get(reverse("newsletters:configure_list")).status_code == 403
+
+    # --- Editor fixes the summary; hostile markup must be stripped. ---
+    client.force_login(crew.editor)
+    response = client.post(
+        reverse("newsletters:issue_edit", args=[issue.pk]),
+        {
+            "year": "2025",
+            "month": "11",
+            "edition_order": "1",
+            "edition_label": "",
+            "headline": "November issue",
+            "publication_day": "",
+            "summary": "<script>alert(1)</script><p>Safe text</p><b>bold</b>",
+        },
+    )
+    assert response.status_code == 302
+    issue.refresh_from_db()
+    assert "script" not in issue.summary
+    assert "<p>Safe text</p>" in issue.summary
+    assert "<b>bold</b>" in issue.summary
+    # The PDF survives a metadata-only edit untouched.
+    assert issue.pdf.name
+
+    # --- Unpublish: members are locked out again; editor still previews. ---
+    response = client.post(reverse("newsletters:issue_unpublish", args=[issue.pk]))
+    assert response.status_code == 302
+    issue.refresh_from_db()
+    assert issue.status == NewsletterIssue.STATUS_DRAFT
+
+    client.force_login(crew.member)
+    assert client.get(issue_url).status_code == 403
+    assert client.get(pdf_url).status_code == 403
+    assert b"November issue" not in client.get(landing).content
+
+    client.force_login(crew.editor)
+    assert client.get(issue_url).status_code == 200
+
+
+def test_cutover_toggle_follows_publication_enabled(
+    client, crew, anchor_page, legacy_page
+):
+    """The redirect layer is on only while the publication is enabled."""
+    pub = NewsletterPublication.objects.create(
+        page=anchor_page, enabled=True, display_name="Skylines"
+    )
+    config = {LEGACY_SLUG: {"publication": pub.pk, "target": "landing"}}
+    client.force_login(crew.member)
+    landing = reverse("newsletters:publication_landing", args=[pub.pk])
+
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = client.get(f"/cms/{LEGACY_SLUG}/")
+        assert response.status_code == 302
+        assert response["Location"] == landing
+
+        # Disabling the publication turns the cutover off and legacy
+        # serving resumes -- the documented rollback lever.
+        pub.enabled = False
+        pub.save()
+        assert client.get(f"/cms/{LEGACY_SLUG}/").status_code == 200
+
+        # Re-enabling restores the redirect with no other change.
+        pub.enabled = True
+        pub.save()
+        response = client.get(f"/cms/{LEGACY_SLUG}/")
+        assert response.status_code == 302
+        assert response["Location"] == landing
+
+    # Removing the env-var mapping (empty default) also restores legacy.
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS={}):
+        assert client.get(f"/cms/{LEGACY_SLUG}/").status_code == 200
+
+
+def test_navbar_entry_tracks_enabled_publication(
+    client, crew, anchor_page, legacy_page
+):
+    """The nav shortcut appears only when a publication is enabled."""
+    client.force_login(crew.member)
+    url = f"/cms/{LEGACY_SLUG}/"  # a base.html-rendered page
+
+    response = client.get(url)
+    assert response.status_code == 200
+    # No publication yet: no nav entry (keyed on the entry's own markup).
+    assert b">Newsletter</a>" not in response.content
+
+    pub = NewsletterPublication.objects.create(
+        page=anchor_page, enabled=True, display_name="Skylines"
+    )
+    landing = reverse("newsletters:publication_landing", args=[pub.pk])
+
+    response = client.get(url)
+    assert landing.encode() in response.content
+
+    pub.enabled = False
+    pub.save()
+    assert landing.encode() not in client.get(url).content

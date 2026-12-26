@@ -2,6 +2,7 @@
 
 {% load siteconfig_tags %}
 {% load member_extras %}
+{% load newsletters_extras %}
 
 <!DOCTYPE html>
 <html lang="en">
@@ -101,6 +102,8 @@
         </div>
         <div class="offcanvas-body">
         <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+          {# Empty string when no publication is enabled: hide the entry. #}
+          {% newsletter_landing_url as newsletter_nav_url %}
           {% if user.is_authenticated %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" id="membersDropdown" role="button" data-bs-toggle="dropdown"
@@ -118,6 +121,11 @@
               <li><a class="dropdown-item" href="{% url 'public_syllabus_overview' %}"><i class="fas fa-book me-1"></i> Syllabus</a></li>
             </ul>
           </li>
+          {% if newsletter_nav_url %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ newsletter_nav_url }}"><i class="bi bi-newspaper me-1"></i>Newsletter</a>
+          </li>
+          {% endif %}
 
           {% else %}
           <li class="nav-item dropdown">
@@ -137,6 +145,11 @@
           <li class="nav-item">
             <a class="nav-link" href="{% url 'public_syllabus_overview' %}">Training Syllabus</a>
           </li>
+          {% if newsletter_nav_url %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ newsletter_nav_url }}"><i class="bi bi-newspaper me-1"></i>Newsletter</a>
+          </li>
+          {% endif %}
           <li class="nav-item">
             <a class="nav-link" href="{% url 'contact' %}">Contact Us</a>
           </li>
