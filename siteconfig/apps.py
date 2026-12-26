@@ -1,3 +1,11 @@
+"""App configuration for ``siteconfig``.
+
+``ready`` imports ``siteconfig.checks`` and ``siteconfig.signals`` so that
+the system checks and signal receivers they define are registered. The
+receivers defined in ``siteconfig.models`` are connected when that module
+is imported instead.
+"""
+
 from django.apps import AppConfig
 
 

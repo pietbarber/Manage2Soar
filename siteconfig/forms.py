@@ -1,3 +1,20 @@
+"""Forms for the visiting-pilot sign-up and returning-visitor check-in.
+
+The forms are defined here but the views that use them are in
+``members.views``. They are plain ``Form`` classes: they validate input
+and report duplicates, and leave creating or updating ``Member`` and
+``logsheet.Glider`` rows to the caller.
+
+``VisitingPilotSignupForm.clean`` reads ``SiteConfiguration`` and fails
+validation when visiting-pilot registration is disabled; it also applies
+the configured SSA-number and rating requirements and looks for an
+existing member by SSA number when one is given, otherwise by name.
+``clean_email`` rejects an address that already belongs to a member.
+``_clean_glider_fields`` is shared by the sign-up and returning-visitor
+forms: the three glider fields must be given together, and the N-number
+is upper-cased and checked against existing gliders.
+"""
+
 from django import forms
 from django.core.exceptions import ValidationError
 

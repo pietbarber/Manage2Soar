@@ -1,3 +1,16 @@
+"""Lookups for the club's name-ordering preference and role titles.
+
+``get_member_name_ordering`` returns the ``order_by`` field tuple for
+member name lists. ``get_role_title`` returns the club's wording for a
+duty or officer role key: the title stored on ``SiteConfiguration`` for
+the built-in keys (a built-in default when no configuration row exists),
+otherwise, when dynamic duty roles are enabled, the title for an active
+``duty_roster.DutyRoleDefinition`` (the configured title of its legacy key
+if it has one, else its display name), otherwise the key converted to
+title case. Both functions query ``SiteConfiguration`` on each call unless
+``get_member_name_ordering`` is handed the instance.
+"""
+
 from siteconfig.models import MemberNameOrdering, SiteConfiguration
 
 

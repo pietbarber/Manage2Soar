@@ -1,3 +1,26 @@
+"""Django admin registrations for the ``siteconfig`` models.
+
+Things to know before changing it:
+
+- ``SiteConfigurationAdmin`` allows adding a row only while none exists
+  and does not allow deleting it.
+- ``SiteConfigurationAdminForm`` excludes ``turnstile_secret_encrypted``.
+  The secret is entered through a write-only field and encrypted with
+  ``siteconfig.turnstile_crypto`` during form cleaning; leaving the field
+  blank keeps the stored value, and a separate checkbox clears it. The
+  form also presents ``member_profile_field_policies`` as one checkbox per
+  field and writes each back as ``"direct"`` or ``"disabled"``.
+- ``MailingListAdminForm`` replaces the ``criteria`` JSON field with a
+  multiple-choice field and copies the selection onto the instance in
+  ``_post_clean``, before model validation runs.
+- ``MembershipStatusRoleMappingAdmin`` wraps saves and deletes in
+  ``siteconfig.audit.actor_scope`` so the audit events written by the
+  model's signal receivers record who made the change. The audit events
+  themselves are registered read-only.
+- ``MembershipStatusAdmin`` checks for members using a status before
+  deleting it, for both single and bulk deletes.
+"""
+
 from zoneinfo import available_timezones
 
 from django import forms

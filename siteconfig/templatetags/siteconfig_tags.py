@@ -1,3 +1,16 @@
+"""Template tags that expose the site configuration to templates.
+
+Both tags cache their result for 60 seconds, and ``SiteConfiguration.save``
+and ``delete`` clear both cache entries. ``get_siteconfig`` caches a model
+instance loaded with ``webcam_snapshot_url`` and
+``turnstile_secret_encrypted`` deferred, under the key defined in
+``siteconfig.cache_contract``; ``members.utils.roles`` shares that cache
+entry. Reading either deferred field on the returned object triggers a
+query for it, so templates should use ``webcam_enabled`` to test whether a
+webcam is configured. A change made with ``QuerySet.update`` does not
+clear the cache entries.
+"""
+
 from django import template
 from django.core.cache import cache
 
