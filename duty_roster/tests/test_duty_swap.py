@@ -778,6 +778,72 @@ class TestSwapRequestCreation:
         resp = client.get(url)
         assert resp.status_code == 200
 
+    def _create_url(self, assignment):
+        return reverse(
+            "duty_roster:create_swap_request",
+            kwargs={
+                "year": assignment.date.year,
+                "month": assignment.date.month,
+                "day": assignment.date.day,
+                "role": "TOW",
+            },
+        )
+
+    def test_short_notice_warning_promises_no_automatic_notification(
+        self, client, alice, alice_duty_assignment, site_config
+    ):
+        """Issue #1320: nothing notifies the Duty Officer automatically, so the
+        short-notice warning tells the requester to make contact directly."""
+        alice_duty_assignment.date = date.today() + timedelta(days=1)
+        alice_duty_assignment.save()
+        client.force_login(alice)
+
+        resp = client.get(self._create_url(alice_duty_assignment))
+
+        assert resp.status_code == 200
+        content = resp.content.decode()
+        assert "Short Notice" in content
+        assert "Duty Officer will be notified" not in content
+        assert "does not notify the Duty Officer" in content
+        assert "contact the Duty Officer" in content
+        assert "remains yours until" in content
+
+    def test_short_notice_warning_does_not_send_a_duty_officer_to_themselves(
+        self, client, alice, site_config
+    ):
+        assignment = DutyAssignment.objects.create(
+            date=date.today() + timedelta(days=1), duty_officer=alice
+        )
+        client.force_login(alice)
+        url = reverse(
+            "duty_roster:create_swap_request",
+            kwargs={
+                "year": assignment.date.year,
+                "month": assignment.date.month,
+                "day": assignment.date.day,
+                "role": "DO",
+            },
+        )
+
+        resp = client.get(url)
+
+        assert resp.status_code == 200
+        content = resp.content.decode()
+        assert "Short Notice" in content
+        assert "contact the Duty Officer" not in content
+        assert "contact a rostermeister" in content
+        assert "remains yours until" in content
+
+    def test_no_short_notice_warning_with_ample_notice(
+        self, client, alice, alice_duty_assignment, site_config
+    ):
+        client.force_login(alice)
+
+        resp = client.get(self._create_url(alice_duty_assignment))
+
+        assert resp.status_code == 200
+        assert "Short Notice" not in resp.content.decode()
+
     def test_create_request_post_success(
         self, client, alice, alice_duty_assignment, site_config
     ):

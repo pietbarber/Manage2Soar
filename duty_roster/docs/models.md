@@ -396,7 +396,7 @@ Students request instruction through the duty roster UI. Instructors see pending
 5. If no offers by duty date → status=expired
 
 **Usage:**
-Provides self-service duty coverage mechanism. Members handle their own swaps/coverage requests. Emergency requests get higher visibility. Critical roles (Tow Pilot, DO) escalate to Duty Officer if unfulfilled.
+Provides self-service duty coverage mechanism. Members handle their own swaps/coverage requests. Emergency requests get higher visibility. Nothing escalates an unfulfilled request automatically; the requester has to contact the Duty Officer (or a rostermeister, if the requester is the Duty Officer).
 
 ---
 
