@@ -1,3 +1,12 @@
+"""Forms for site feedback and the public visitor contact form.
+
+``VisitorContactForm`` carries a honeypot field, ``website``;
+``clean_website`` records a hit as a flag that ``cms.views.contact`` reads
+through ``is_honeypot_triggered``. The form also validates the e-mail
+domain and the message length. Keyword spam filtering and the Turnstile
+check are done in ``cms.views.contact``.
+"""
+
 import logging
 
 from django import forms

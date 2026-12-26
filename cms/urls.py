@@ -1,3 +1,12 @@
+"""URL routes for the ``cms`` app, mounted under ``/cms/``.
+
+The catch-all ``cms_page`` pattern is last and has to stay last: it matches
+any slash-separated slug path except the prefixes named in its negative
+lookahead. A new fixed route whose first segment is not in that lookahead
+must be placed above it. The home page and the root-level ``/contact/``
+routes are wired to ``cms.views`` in ``manage2soar/urls.py``, not here.
+"""
+
 from django.urls import path, re_path
 
 from . import views

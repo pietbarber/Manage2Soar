@@ -1,3 +1,10 @@
+"""Template filters used by CMS and other templates.
+
+They split text into lines, build address lines and a Google Maps search
+URL from ``SiteConfiguration`` address fields, render a form field with a
+CSS class, and apply ``cms.utils.fix_youtube_embeds`` to HTML.
+"""
+
 from django import template
 
 register = template.Library()

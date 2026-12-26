@@ -1,3 +1,23 @@
+"""Django admin registrations for the ``cms`` models.
+
+Things to know before changing it:
+
+- ``PageAdmin.has_change_permission`` delegates object-level checks to
+  ``Page.can_user_edit``. The navbar promotion fields are read-only unless
+  ``has_webmaster_compatibility_access`` is true for the user.
+- ``PageAdmin.save_model`` catches ``ValidationError`` (which
+  ``Page.save`` can raise through ``full_clean``) and reports it with the
+  messages framework instead of re-raising.
+- ``SiteFeedbackAdmin.save_model`` sets ``responded_by`` when a response
+  is added, and ``VisitorContactAdmin.save_model`` sets ``handled_by``
+  when the status or notes change. The bulk status actions on both use
+  ``QuerySet.update``, which skips ``save``; for feedback that means
+  ``resolved_at`` is not set by the "mark resolved" action.
+- ``VisitorContact`` rows cannot be added here and the submitted fields
+  are read-only on the change form. ``ExternalPdfCache`` rows cannot be
+  added or changed here; they are written by ``cms.pdf_proxy``.
+"""
+
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.db.models import Prefetch

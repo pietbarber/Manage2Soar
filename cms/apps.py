@@ -1,3 +1,5 @@
+"""App configuration for the ``cms`` app."""
+
 from django.apps import AppConfig
 
 
