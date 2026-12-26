@@ -1,3 +1,43 @@
+"""Views for CMS pages, PDF delivery, site feedback and the contact form.
+
+The module covers the home page and the Resources index, the catch-all
+``cms_page`` view, the in-site page and home page editors (whose forms are
+defined here, not in ``cms.forms``), the PDF endpoints, member feedback
+and the public contact form.
+
+Things to know before changing it:
+
+- ``cms_page`` resolves the URL one slug at a time from the root and
+  calls ``Page.can_user_access`` on each page in the chain; a refusal
+  anywhere redirects to the login page. ``document_pdf`` applies the same
+  walk to the document's page and its ancestors.
+- ``document_pdf`` and ``external_pdf_proxy`` set the same framing
+  headers and, when ``settings.PDF_VIEWER_URL`` is an absolute URL, the
+  same CORS header; change them together. ``external_pdf_proxy`` serves
+  only URLs that carry a valid signature from ``cms.pdf_proxy`` and pass
+  ``is_proxyable_external_url``, and fetching is delegated to that module.
+- ``submit_feedback`` saves a ``SiteFeedback`` row and creates a
+  ``notifications.Notification`` for each active webmaster. Notification
+  errors are logged and do not fail the request.
+- ``contact`` runs its checks in a fixed order: form validation, the
+  honeypot, the ``SiteConfiguration`` spam keywords, then Turnstile when
+  enabled. Honeypot and keyword matches redirect to the success page
+  without saving anything. A Turnstile failure saves nothing and
+  re-renders the form, and for configuration, hostname and service
+  failures also creates webmaster notifications, deduplicated for an hour
+  per marker prefix; a GET while Turnstile is enabled but incompletely
+  configured creates the same kind of alert. An accepted submission is
+  saved, then e-mailed to the active member managers (webmasters if
+  there are none) through ``utils.email.send_mail``, and a notification
+  is created for each of them. Errors in that notification step are
+  logged, not raised.
+- The contact templates are given a projection holding only the fields in
+  ``_CONTACT_PUBLIC_FIELDS`` instead of the ``SiteConfiguration``
+  instance, which is loaded with its credential fields deferred.
+- The strings returned by ``_turnstile_mode`` are compared literally in
+  ``cms/templates/cms/contact.html``.
+"""
+
 # Generic CMS Page view for arbitrary pages and directories
 import logging
 import mimetypes

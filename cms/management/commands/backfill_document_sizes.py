@@ -1,3 +1,23 @@
+"""Management command that fills in ``Document.file_size_bytes``.
+
+Walks ``Document`` rows in primary-key order in batches, asks storage for
+each file's size and writes the ones that differ with ``bulk_update``,
+which bypasses ``Document.save`` and so leaves ``updated_at`` unchanged.
+A document with no file, or whose size cannot be read, is skipped; the
+latter prints a warning. ``--only-missing`` limits the run to rows whose
+size is null.
+
+``--dry-run`` still reads each file's size from storage and prints the
+same progress lines, but writes nothing; its final line reports
+``Documents to update`` instead of ``Documents updated``.
+
+The Ansible deploy automation
+(``infrastructure/ansible/playbooks/gcp-app-deploy.yml`` and the
+``gke-deploy`` role's ``tasks/deploy.yml``) can run this command after
+migrations and matches ``Documents updated: N.`` in its output, so keep
+that wording stable.
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 
 from cms.models import Document

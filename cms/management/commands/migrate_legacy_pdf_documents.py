@@ -1,3 +1,27 @@
+"""Management command that points CMS content at the controlled PDF endpoint.
+
+For each ``Document`` whose file name ends in ``.pdf`` it looks for the
+file's storage URL (``document.file.url``) as a literal substring of
+``Page.content`` and ``HomePageContent.content`` and, with ``--apply``,
+replaces it with the ``cms:document_pdf`` URL for that document. Stored
+files are not moved or changed.
+
+Without ``--apply`` nothing is written: the command opens each file,
+counts the references it would rewrite and prints a summary. There is no
+``--dry-run`` flag; reporting is the default.
+
+Things to know before changing it:
+
+- Rewrites use ``QuerySet.update``, so ``Page.save`` and
+  ``HomePageContent.save`` (validation, YouTube embed repair) do not run.
+  ``updated_at`` is set explicitly.
+- Each document's rewrites run in their own transaction. An exception for
+  one document is printed and the loop continues.
+- A file that does not start with the PDF header is counted as invalid
+  and a warning is printed, but processing of that document continues and
+  its references are still counted or rewritten.
+"""
+
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.urls import reverse

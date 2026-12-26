@@ -1,3 +1,33 @@
+"""Models for CMS pages, documents, home page content and site messages.
+
+``Page`` is a tree of pages (``parent``), each with attached ``Document``
+files. ``PageRolePermission`` and ``PageMemberPermission`` hold a page's
+view restrictions and per-member edit grants; the decisions themselves
+are made by ``Page.can_user_access`` and ``Page.can_user_edit`` together
+with ``cms.permissions``. ``HomePageContent`` and ``HomePageImage`` hold
+the home page and footer blocks, ``ExternalPdfCache`` is the store used
+by ``cms.pdf_proxy``, and ``SiteFeedback`` and ``VisitorContact`` record
+feedback from members and messages from the public contact form.
+
+Things to know before changing it:
+
+- ``Page.save`` calls ``full_clean`` and ``PageRolePermission.save`` calls
+  ``clean``, so both can raise ``ValidationError`` from ``save``. The
+  other models here do not validate in ``save``.
+- ``cms.views.cms_page`` and ``document_pdf`` call
+  ``Page.can_user_access`` for each page from the root down.
+- ``Page.get_absolute_url`` builds the path by hand with a ``/cms/``
+  prefix instead of reversing a URL name, and follows ``parent`` links to
+  do it.
+- ``upload_document_to`` picks the storage path from the page's
+  ``is_public`` value: a name from ``utils.upload_document_obfuscated``
+  for a private page, otherwise a path under ``cms-pdfs/`` or ``cms/``
+  using the page slug.
+- ``Page.save`` and ``HomePageContent.save`` rewrite YouTube iframes in
+  ``content`` through ``cms.utils.fix_youtube_embeds`` for a new row or
+  when the content has changed.
+"""
+
 import logging
 import threading
 

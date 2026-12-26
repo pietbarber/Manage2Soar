@@ -1,3 +1,23 @@
+"""Context processor supplying the footer and Resources drawer to templates.
+
+``footer_content`` is registered as a template context processor in
+settings, so it runs for each template rendered with a request context
+and its queries are paid on each of those renders. It adds
+``footer_content`` (the ``HomePageContent`` row with slug ``footer`` for
+authenticated users, ``public-footer`` otherwise), ``resources_nav_items``
+and ``google_oauth_configured``.
+
+The Resources list is built per request from ``Page`` rows with
+``promote_to_navbar`` set, filtered through ``Page.can_user_access``, plus
+utility links that depend on the user, and, for active members, the links
+found in the member footer's HTML. Footer links are kept only when they
+are relative or ``http``/``https`` URLs.
+
+Errors are caught and logged, and the processor falls back to a list
+holding just the Resources index link, so that a CMS or database problem
+does not break page rendering.
+"""
+
 import logging
 from html.parser import HTMLParser
 from urllib.parse import urlparse
