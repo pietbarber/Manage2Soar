@@ -604,6 +604,88 @@ class InstructionReportTests(AttemptLifecycleTestCase):
         self.assertTrue(InstructionReport.objects.filter(student=self.student).exists())
 
 
+class SameDayInstructionReportTests(AttemptLifecycleTestCase):
+    """There is one InstructionReport per student, instructor and day, so a
+    written-test result joins the report that is already there (issue #1276)."""
+
+    def setUp(self):
+        super().setUp()
+        self.instructor = User.objects.create_user(
+            username="instructor", password="pass", membership_status="Full Member"
+        )
+        self.tmpl.created_by = self.instructor
+        self.tmpl.save(update_fields=["created_by"])
+
+    def test_result_is_appended_to_the_report_the_instructor_filed_that_day(self):
+        existing = InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=timezone.now().date(),
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        attempt = self.begin_attempt()
+
+        resp = self.submit(attempt, {"1": "A", "2": "B"})
+
+        self.assertEqual(resp.status_code, 302)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_COMPLETED)
+        self.assertEqual(attempt.score_percentage, 100)
+        self.assignment.refresh_from_db()
+        self.assertTrue(self.assignment.completed)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertEqual(report.pk, existing.pk)
+        self.assertTrue(
+            report.report_text.startswith("<p>Flew two pattern tows today.</p>")
+        )
+        self.assertIn(
+            '<p>Written test "Pre-solo Test" completed: 100%', report.report_text
+        )
+        # The record page shows "(edited ...)" from updated_at.
+        self.assertGreater(report.updated_at, existing.updated_at)
+        self.assertIn(self.result_url(attempt), report.report_text)
+
+    def test_second_written_test_the_same_day_is_recorded_too(self):
+        first = self.begin_attempt()
+        self.assertEqual(self.submit(first, {"1": "A", "2": "B"}).status_code, 302)
+        other = WrittenTestTemplate.objects.create(
+            name="Second Test", pass_percentage=50, created_by=self.instructor
+        )
+        other.questions.add(self.q1, through_defaults={"order": 1})
+        WrittenTestAssignment.objects.create(
+            template=other, student=self.student, instructor=None, completed=False
+        )
+        self.client.post(reverse("knowledgetest:quiz-start", args=[other.pk]))
+        second = WrittenTestAttempt.objects.get(
+            template=other, status=WrittenTestAttempt.STATUS_IN_PROGRESS
+        )
+
+        resp = self.submit(second, {"1": "B"}, tmpl=other)
+
+        self.assertEqual(resp.status_code, 302)
+        second.refresh_from_db()
+        self.assertEqual(second.status, WrittenTestAttempt.STATUS_COMPLETED)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertIn('"Pre-solo Test" completed: 100% (Passed)', report.report_text)
+        self.assertIn('"Second Test" completed: 0% (Failed)', report.report_text)
+        self.assertIn(self.result_url(first), report.report_text)
+        self.assertIn(self.result_url(second), report.report_text)
+
+    def test_empty_existing_report_gets_the_result_without_a_leading_gap(self):
+        InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=timezone.now().date(),
+            report_text="",
+        )
+        attempt = self.begin_attempt()
+
+        self.assertEqual(self.submit(attempt, {"1": "A", "2": "B"}).status_code, 302)
+
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertTrue(report.report_text.startswith("Written test "))
+
+
 class HistoryFilteringTests(AttemptLifecycleTestCase):
     """In-progress attempts never appear as completed tests."""
 
