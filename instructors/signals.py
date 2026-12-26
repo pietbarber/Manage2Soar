@@ -112,18 +112,21 @@ def dismiss_stale_overdue_spr_notifications(sender, instance, **kwargs):
         ):
             return
 
-        overdue_notification_qs = Notification.objects.filter(
-            user=instructor,
-            dismissed=False,
-            message__contains=OVERDUE_SPR_NOTIFICATION_FRAGMENT,
-        )
-        if not overdue_notification_qs.exists():
-            return
+        # In a savepoint, like the notification write above: a database error
+        # swallowed here must not poison the transaction that saved the report.
+        with transaction.atomic():
+            overdue_notification_qs = Notification.objects.filter(
+                user=instructor,
+                dismissed=False,
+                message__contains=OVERDUE_SPR_NOTIFICATION_FRAGMENT,
+            )
+            if not overdue_notification_qs.exists():
+                return
 
-        if get_instructor_has_overdue_sprs(instructor):
-            return
+            if get_instructor_has_overdue_sprs(instructor):
+                return
 
-        overdue_notification_qs.update(dismissed=True)
+            overdue_notification_qs.update(dismissed=True)
     except Exception:
         logger.exception("dismiss_stale_overdue_spr_notifications failed")
         return
@@ -158,7 +161,11 @@ def notify_student_on_ground_instruction(sender, instance, created, **kwargs):
                 )
             except NoReverseMatch:
                 url = None
-        _create_notification_if_not_exists(student, message, url=url)
+        # In a savepoint: the ground instruction form saves the session inside
+        # a transaction, and a database error swallowed here would otherwise
+        # poison it and roll the session back on the next query.
+        with transaction.atomic():
+            _create_notification_if_not_exists(student, message, url=url)
     except Exception:
         logger.exception("notify_student_on_ground_instruction failed")
         # Avoid re-raising inside signal handlers

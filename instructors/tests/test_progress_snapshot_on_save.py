@@ -17,18 +17,22 @@ launched, so the ``live_snapshot_signals`` fixture forces them on and the tests
 always run the production sequence: signal first, scores second.
 """
 
+import threading
 from datetime import date, timedelta
 
 import pytest
+from django.db import connection, transaction
 from django.urls import reverse
 
 from instructors.models import (
     GroundInstruction,
+    GroundLessonScore,
     InstructionReport,
     LessonScore,
     StudentProgressSnapshot,
     TrainingLesson,
 )
+from instructors.utils import update_student_progress_snapshot
 from members.models import Member
 
 
@@ -182,3 +186,164 @@ def test_invalid_flight_report_leaves_no_snapshot(client, instructor, student, l
     assert response.status_code == 200
     assert not InstructionReport.objects.filter(student=student).exists()
     assert not StudentProgressSnapshot.objects.filter(student=student).exists()
+
+
+class _RefreshFailed(Exception):
+    pass
+
+
+def _fail_the_final_refresh(monkeypatch):
+    """Make the view's own refresh raise; the signal's refresh still works."""
+
+    def fail(student):
+        raise _RefreshFailed
+
+    monkeypatch.setattr("instructors.views.update_student_progress_snapshot", fail)
+
+
+@pytest.mark.django_db
+def test_failed_refresh_rolls_back_a_new_flight_report(
+    client, instructor, student, lessons, monkeypatch
+):
+    client.force_login(instructor)
+    _fail_the_final_refresh(monkeypatch)
+
+    with pytest.raises(_RefreshFailed):
+        _post_flight_report(client, student, lessons, ["3", "4"])
+
+    assert not InstructionReport.objects.filter(student=student).exists()
+    assert not LessonScore.objects.filter(report__student=student).exists()
+    assert not StudentProgressSnapshot.objects.filter(student=student).exists()
+
+
+@pytest.mark.django_db
+def test_failed_refresh_leaves_an_edited_flight_report_as_it_was(
+    client, instructor, student, lessons, monkeypatch
+):
+    client.force_login(instructor)
+    _post_flight_report(client, student, lessons, ["3", "4"])
+    _fail_the_final_refresh(monkeypatch)
+
+    with pytest.raises(_RefreshFailed):
+        _post_flight_report(client, student, lessons, ["1", "1"])
+
+    scores = LessonScore.objects.filter(report__student=student)
+    assert sorted(scores.values_list("score", flat=True)) == ["3", "4"]
+    snapshot = StudentProgressSnapshot.objects.get(student=student)
+    assert snapshot.solo_progress == 1.0
+    assert snapshot.checkride_progress == 1.0
+
+
+@pytest.mark.django_db
+def test_retry_after_a_failed_refresh_records_one_ground_session(
+    client, instructor, student, lessons, monkeypatch
+):
+    client.force_login(instructor)
+
+    with monkeypatch.context() as patched:
+        _fail_the_final_refresh(patched)
+        with pytest.raises(_RefreshFailed):
+            _post_ground_session(client, student, lessons, ["3", "4"])
+
+    assert not GroundInstruction.objects.filter(student=student).exists()
+    assert not GroundLessonScore.objects.filter(session__student=student).exists()
+
+    response = _post_ground_session(client, student, lessons, ["3", "4"])
+
+    assert response.status_code == 302
+    assert GroundInstruction.objects.filter(student=student).count() == 1
+    snapshot = StudentProgressSnapshot.objects.get(student=student)
+    assert snapshot.sessions == 1
+    assert snapshot.solo_progress == 1.0
+
+
+def _record_rows_present_when_the_view_locks(monkeypatch):
+    """Record how many training records exist when a view takes the lock."""
+    from instructors import utils
+
+    seen = []
+
+    def recording_lock(student):
+        seen.append(
+            InstructionReport.objects.filter(student=student).count()
+            + GroundInstruction.objects.filter(student=student).count()
+        )
+        return utils.lock_student_progress_snapshot(student)
+
+    monkeypatch.setattr(
+        "instructors.views.lock_student_progress_snapshot", recording_lock
+    )
+    return seen
+
+
+@pytest.mark.django_db
+def test_flight_report_view_locks_the_student_before_it_writes(
+    client, instructor, student, lessons, monkeypatch
+):
+    client.force_login(instructor)
+    seen = _record_rows_present_when_the_view_locks(monkeypatch)
+
+    _post_flight_report(client, student, lessons, ["3", "4"])
+
+    assert seen == [0]
+    assert InstructionReport.objects.filter(student=student).count() == 1
+
+
+@pytest.mark.django_db
+def test_ground_session_view_locks_the_student_before_it_writes(
+    client, instructor, student, lessons, monkeypatch
+):
+    client.force_login(instructor)
+    seen = _record_rows_present_when_the_view_locks(monkeypatch)
+
+    _post_ground_session(client, student, lessons, ["3", "4"])
+
+    assert seen == [0]
+    assert GroundInstruction.objects.filter(student=student).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_refresh_waits_for_the_session_being_saved(
+    instructor, student, lessons
+):
+    """A recompute for the same student must not overwrite a newer result.
+
+    One connection is part-way through saving a report: its scores are
+    written and its snapshot refreshed, but nothing is committed. A second
+    connection recomputes the same student's snapshot. It cannot see the
+    uncommitted scores, so if it went ahead it would store zero progress,
+    and that write would land after the first one. It has to wait, and
+    then count the scores that were committed while it waited.
+    """
+    StudentProgressSnapshot.objects.create(student=student)
+    finished = threading.Event()
+    errors = []
+
+    def recompute_on_another_connection():
+        try:
+            update_student_progress_snapshot(student)
+        except Exception as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+        finally:
+            connection.close()
+            finished.set()
+
+    with transaction.atomic():
+        report = InstructionReport.objects.create(
+            student=student, instructor=instructor, report_date=date.today()
+        )
+        for lesson, score in zip(lessons, ["3", "4"]):
+            LessonScore.objects.create(report=report, lesson=lesson, score=score)
+        update_student_progress_snapshot(student)
+
+        worker = threading.Thread(target=recompute_on_another_connection)
+        worker.start()
+        assert not finished.wait(1.0), "the second recompute did not wait"
+
+    worker.join(timeout=10)
+    assert finished.is_set()
+    assert errors == []
+    snapshot = StudentProgressSnapshot.objects.get(student=student)
+    assert snapshot.sessions == 1
+    assert snapshot.solo_progress == 1.0
+    assert snapshot.checkride_progress == 1.0
