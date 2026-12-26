@@ -775,4 +775,4 @@ ssh mail.manage2soar.com 'sudo tail -20 /var/log/mail.log | grep "delivered via 
 - [Maillist-Rewriter Documentation](maillist-rewriter.md)
 - [GKE Post-Deployment Guide](gke-post-deployment.md)
 - [GCP Mail Server Setup](../playbooks/gcp-mail-server.yml)
-- [Production Go-Live Checklist](../../docs/pre-golive-checklist.md)
+- [Production Go-Live Checklist](../../../docs/pre-golive-checklist.md)

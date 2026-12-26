@@ -11,7 +11,7 @@ The `maillist-rewriter.py` script is a Postfix content filter that rewrites emai
 ### Architecture
 - **Type**: Postfix pipe content filter
 - **Location**: `/usr/local/bin/maillist-rewriter.py`
-- **User**: `nobody` (unprivileged)
+- **User**: `m2s-mail-filter` (unprivileged; `postfix_filter_user`)
 - **Trigger**: All inbound SMTP (port 25) and authenticated submission (port 587) traffic
 - **Reinjection**: Port 10025 (bypasses content_filter to prevent loops)
 
@@ -45,14 +45,17 @@ Subset matching is important for BCC+To-self scenarios, where envelope recipient
 ```
 # Port 25 and 587 use content filter
 smtp      inet  n  -  y  -  -  smtpd
-  -o content_filter=maillist-rewriter:dummy
+  -o content_filter=maillist-rewriter-inbound:dummy
 
 submission inet n  -  y  -  -  smtpd
-  -o content_filter=maillist-rewriter:dummy
+  -o content_filter=maillist-rewriter-submission:dummy
 
-# Pipe transport definition
-maillist-rewriter unix  -  n  n  -  10  pipe
-  flags=Rq user=nobody argv=/usr/local/bin/maillist-rewriter.py ${nexthop} ${sender} ${recipient}
+# Pipe transport definitions
+maillist-rewriter-inbound unix  -  n  n  -  10  pipe
+  flags=Rq user=m2s-mail-filter null_sender= argv=/usr/local/bin/maillist-rewriter.py ${nexthop} ${sender} ${original_recipient} ${recipient} public
+
+maillist-rewriter-submission unix  -  n  n  -  10  pipe
+  flags=Rq user=m2s-mail-filter null_sender= argv=/usr/local/bin/maillist-rewriter.py ${nexthop} ${sender} ${original_recipient} ${recipient} trusted
 
 # Reinjection port (no content filter to avoid loops)
 127.0.0.1:10025 inet n  -  y  -  -  smtpd
@@ -113,7 +116,7 @@ sudo tail -f /var/log/mail.log | grep maillist-rewriter
 sudo grep "Reinject failed" /var/log/mail.log
 
 # Check if filter is executing
-sudo grep "delivered via maillist-rewriter service" /var/log/mail.log
+sudo grep "delivered via maillist-rewriter" /var/log/mail.log
 ```
 
 ### Verify Header Rewriting
@@ -139,7 +142,7 @@ sudo grep "delivered via maillist-rewriter service" /var/log/mail.log
 
 ## Security Considerations
 
-- **User isolation**: Runs as `nobody` user, cannot modify system files
+- **User isolation**: Runs as the `m2s-mail-filter` user, cannot modify system files
 - **No temp files**: All processing in-memory, no 666 permission debug files
 - **Injection protection**: Uses email.message parser, not string manipulation
 - **Chroot**: Postfix chroot environment limits file access

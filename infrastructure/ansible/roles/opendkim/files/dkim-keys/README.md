@@ -181,4 +181,4 @@ Start with `p=none` in production to monitor DMARC aggregate reports without aff
 
 - [Issue #504](https://github.com/pietbarber/Manage2Soar/issues/504) - DKIM Multi-Domain Support
 - [Issue #500](https://github.com/pietbarber/Manage2Soar/issues/500) - Database Backup Encryption (similar strategy)
-- [Pre-Golive Checklist](../../../../../docs/pre-golive-checklist.md) - Email authentication setup
+- [Pre-Golive Checklist](../../../../../../docs/pre-golive-checklist.md) - Email authentication setup

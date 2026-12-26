@@ -31,7 +31,7 @@ This runbook covers PostgreSQL database operations including backups, restoratio
 
 - **Database**: PostgreSQL 17
 - **Location**: GCP Compute Engine VM (`m2s-database`)
-- **Database Name**: `m2s` (single-tenant) or `m2s_all` (multi-tenant)
+- **Database Name**: `m2s` (single-tenant) or one `m2s_<prefix>` database per tenant (multi-tenant; the combined backup file is labelled `m2s_all`)
 - **Backup Schedule**: Daily at 2:00 AM UTC (cron job)
 - **Backup Retention**:
   - Local: 7 days (encrypted backups)
@@ -184,7 +184,7 @@ ssh pb@m2s-database "sudo tail -50 /var/log/m2s-pg-backup.log"
 # - "Starting backup of m2s"
 # - "Backup completed: ... (XXX MB)"
 # - "Encryption completed: ... (XXX MB)"
-# - "GCS upload completed"
+# - "GCS upload completed successfully"
 # - No ERROR messages
 ```
 
@@ -281,9 +281,9 @@ sudo -u postgres /usr/local/bin/m2s-pg-backup.sh
 # YYYY-MM-DD HH:MM:SS - Encrypting backup with OpenSSL AES-256-CBC
 # YYYY-MM-DD HH:MM:SS - Encryption completed: /var/backups/postgresql/daily/m2s_TIMESTAMP.pgdump.enc (XXX MB)
 # YYYY-MM-DD HH:MM:SS - Securely removing unencrypted backup file
-# YYYY-MM-DD HH:MM:SS - Uploading to GCS: gs://m2s-database-backups/postgresql/
-# YYYY-MM-DD HH:MM:SS - GCS upload completed
-# YYYY-MM-DD HH:MM:SS - Cleaning up backups older than 7 days
+# YYYY-MM-DD HH:MM:SS - Uploading backup to GCS bucket: gs://m2s-database-backups/postgresql/
+# YYYY-MM-DD HH:MM:SS - GCS upload completed successfully
+# YYYY-MM-DD HH:MM:SS - Removing local backups older than 7 days
 ```
 
 ### Verify Manual Backup Success
@@ -744,8 +744,8 @@ ssh ${USER}@NEW_DB_SERVER "
 
 # Verify restoration
 ssh ${USER}@NEW_DB_SERVER "
-  sudo -u postgres psql -d m2s_all -c 'SELECT COUNT(*) FROM members_member;'
-  sudo -u postgres psql -d m2s_all -c 'SELECT COUNT(*) FROM logsheet_flight;'
+  sudo -u postgres psql -d m2s_ssc -c 'SELECT COUNT(*) FROM members_member;'
+  sudo -u postgres psql -d m2s_ssc -c 'SELECT COUNT(*) FROM logsheet_flight;'
 "
 ```
 
@@ -756,7 +756,7 @@ ssh ${USER}@NEW_DB_SERVER "
 scp /tmp/m2s_restore.pgdump ${USER}@NEW_DB_SERVER:/tmp/
 
 # Ensure m2s role exists and create database
-# PREFERRED: Use Ansible postgresql-setup role (IaC approach) to create role/database automatically
+# PREFERRED: Use Ansible `postgresql` role (IaC approach) to create role/database automatically
 # Manual fallback if starting from bare PostgreSQL (retrieve password from Ansible vault):
 ssh ${USER}@NEW_DB_SERVER "
   # Create m2s role if it doesn't exist
@@ -791,11 +791,10 @@ cd infrastructure/ansible
 vim inventory/gcp_database.yml
 # Change ansible_host: NEW_DB_SERVER_IP
 
-# Update application secrets with new database host
-ansible-vault edit --vault-password-file ~/.ansible_vault_pass \
-  group_vars/gcp_app/vault.yml
+# Update the application's database host
+vim group_vars/gcp_app/vars.yml
 
-# Update: vault_database_host: "NEW_DB_SERVER_IP"
+# Update: postgresql_host: "NEW_DB_SERVER_IP"
 
 # Redeploy application
 ansible-playbook -i inventory/gcp_app.yml \
@@ -811,7 +810,7 @@ ansible-playbook -i inventory/gcp_app.yml \
 # Update database host in secret
 kubectl edit secret manage2soar-env-ssc -n tenant-ssc
 
-# Update DATABASE_HOST value (base64 encoded)
+# Update DB_HOST value (base64 encoded)
 echo -n "NEW_DB_SERVER_IP" | base64
 
 # Restart pods to pick up new configuration
@@ -960,7 +959,7 @@ ssh pb@m2s-database "echo 'test' | sudo -u postgres openssl enc -aes-256-cbc -sa
 
 ### GCS Upload Fails
 
-**Symptom**: "ERROR: GCS upload failed" in logs, backups not appearing in GCS
+**Symptom**: "WARNING: GCS upload failed, but local backup is available" in logs, backups not appearing in GCS
 
 ```bash
 # Check gcloud authentication
@@ -1068,7 +1067,7 @@ ssh pb@m2s-database "sudo find /var/backups/postgresql/daily/ -type f -mtime +7 
 ### Expected Backup Schedule
 
 - **Daily automated**: 2:00 AM UTC (cron job)
-- **Log rotation**: Daily, keep 7 days
+- **Log rotation**: Weekly, keep 4 rotations
 - **Local retention**: 7 days
 - **GCS retention**: 365 days (30 Standard + 335 Coldline)
 

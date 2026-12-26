@@ -38,7 +38,7 @@ This role installs its own Python dependencies:
    - Lists email addresses allowed to send to mailing lists
    - Format: `sender@email.com  OK`
 
-3. **Rspamd per-club whitelists** (`/etc/rspamd/local.d/whitelists/{club}_whitelist.map`)
+3. **Rspamd per-club whitelists** (`/etc/rspamd/local.d/whitelists/current/{club}_whitelist.map`)
    - Per-club sender whitelists for spam bypass (requires SPF PASS)
    - Format: One email per line
 
@@ -121,8 +121,8 @@ cat /etc/postfix/virtual
 cat /etc/postfix/sender_whitelist
 
 # Check Rspamd whitelists
-ls -l /etc/rspamd/local.d/whitelists/
-cat /etc/rspamd/local.d/whitelists/ssc_whitelist.map
+ls -l /etc/rspamd/local.d/whitelists/current/
+cat /etc/rspamd/local.d/whitelists/current/ssc_whitelist.map
 ```
 
 ## Security Notes
@@ -138,7 +138,7 @@ After deployment, verify:
 
 1. **Script is executable**: `ls -l /opt/m2s-mail-sync/sync-aliases.py`
 2. **Config has API key**: `sudo cat /opt/m2s-mail-sync/config.yml | grep auth_token`
-3. **Cron job exists**: `sudo crontab -l | grep m2s-sync`
+3. **Cron job exists**: `sudo crontab -l | grep sync-aliases`
 4. **Manual run works**: `sudo /opt/m2s-mail-sync/sync-aliases.py`
 5. **Files updated**: `ls -lh /etc/postfix/virtual /etc/postfix/sender_whitelist`
 

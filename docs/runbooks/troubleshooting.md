@@ -69,7 +69,8 @@ ansible-vault edit group_vars/gcp_database/vault.yml \
 ```bash
 ansible-playbook -i inventory/gcp_database.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-database.yml --tags postgresql
+  playbooks/gcp-database.yml --tags postgresql \
+  -e "postgresql_update_existing_passwords=true"
 ```
 
 3. Update K8s secrets:
@@ -156,7 +157,7 @@ gcloud compute ssh m2s-database --zone=us-east1-b \
 **If firewall issue**:
 ```bash
 # Check current rules
-gcloud compute firewall-rules describe m2s-database-allow-gke
+gcloud compute firewall-rules describe m2s-database-allow-postgresql
 
 # Re-apply with Ansible
 cd infrastructure/ansible
@@ -270,7 +271,7 @@ kubectl get secret manage2soar-env-ssc -n tenant-ssc -o jsonpath='{.data}' | jq 
 kubectl logs -n tenant-ssc <pod-name> | grep -A 10 "Traceback"
 
 # Test startup locally
-docker run --rm -it gcr.io/manage2soar/django-app:latest python manage.py check
+docker run --rm -it gcr.io/manage2soar/manage2soar:latest python manage.py check
 ```
 
 **Fix**:
@@ -417,17 +418,17 @@ kubectl delete job <job-name> -n tenant-ssc
 **Symptom**: CronJob logs show lock acquisition failure
 
 ```
-ERROR: Could not acquire lock for send_daily_digest. Another pod may be running this task.
+⏸️ Job <job_name> is already running on <pod>
 ```
 
 **Diagnosis**:
 ```bash
 # Check active locks in database
-kubectl exec -n tenant-ssc deployment/django-app-ssc -- \
+kubectl exec -i -n tenant-ssc deployment/django-app-ssc -- \
   python manage.py shell << 'EOF'
 from utils.models import CronJobLock
 for lock in CronJobLock.objects.all():
-    print(f"{lock.job_name}: acquired={lock.acquired_at}, by={lock.acquired_by}")
+    print(f"{lock.job_name}: locked_at={lock.locked_at}, by={lock.locked_by}, expires={lock.expires_at}")
 EOF
 ```
 
@@ -435,15 +436,13 @@ EOF
 
 **If stale lock (pod crashed mid-execution)**:
 ```bash
-# Clear stale locks (older than 1 hour)
-kubectl exec -n tenant-ssc deployment/django-app-ssc -- \
+# Clear stale locks (past their expiry time)
+kubectl exec -i -n tenant-ssc deployment/django-app-ssc -- \
   python manage.py shell << 'EOF'
 from utils.models import CronJobLock
 from django.utils import timezone
-import datetime
 
-stale_time = timezone.now() - datetime.timedelta(hours=1)
-stale_locks = CronJobLock.objects.filter(acquired_at__lt=stale_time)
+stale_locks = CronJobLock.objects.filter(expires_at__lt=timezone.now())
 print(f"Clearing {stale_locks.count()} stale locks")
 stale_locks.delete()
 EOF
@@ -480,7 +479,7 @@ gsutil ls gs://skyline-soaring-storage/static/
 kubectl exec -n tenant-ssc deployment/django-app-ssc -- \
   python manage.py collectstatic --noinput
 
-# IaC fix: Rebuild image (collectstatic happens during build)
+# IaC fix: Re-run the deploy (collectstatic runs during the deploy, not the image build)
 cd infrastructure/ansible
 ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
@@ -494,7 +493,7 @@ gsutil iam get gs://skyline-soaring-storage/
 
 # Re-apply storage playbook
 cd infrastructure/ansible
-ansible-playbook -i inventory/gcp_storage.yml \
+ansible-playbook -i inventory/gcp_app.yml \
   playbooks/gcp-storage.yml
 ```
 
@@ -535,8 +534,8 @@ ansible-playbook -i inventory/gcp_app.yml \
 # Check certificate expiry
 curl -vI https://ssc.manage2soar.com/ 2>&1 | grep "expire"
 
-# Check managed certificate status
-kubectl get managedcertificate -n tenant-ssc
+# Check Google-managed certificate status
+gcloud compute ssl-certificates list --global
 ```
 
 **Fix**:
@@ -544,11 +543,14 @@ kubectl get managedcertificate -n tenant-ssc
 **If managed certificate (Google):**
 ```bash
 # Managed certs auto-renew, check status
-kubectl describe managedcertificate m2s-managed-cert -n tenant-ssc
+gcloud compute ssl-certificates describe <cert-name> --global
 
-# If failed, recreate
-kubectl delete managedcertificate m2s-managed-cert -n tenant-ssc
-kubectl apply -f managed-cert.yaml
+# If failed, rotate to a new certificate name with the playbook
+cd infrastructure/ansible
+ansible-playbook -i inventory/gcp_app.yml \
+  --vault-password-file ~/.ansible_vault_pass \
+  -e "ssl_target_cert_name=<new-cert-name>" \
+  playbooks/update-ssl-cert.yml
 ```
 
 **If Let's Encrypt (single-host):**
@@ -671,7 +673,10 @@ gke_memory_limit: 2Gi  # Increase from 1Gi
 gke_memory_request: 1Gi  # Increase from 512Mi
 
 # Apply via Ansible (IaC-first approach)
-ansible-playbook infrastructure/ansible/gke-deploy.yml
+cd infrastructure/ansible
+ansible-playbook -i inventory/gcp_app.yml \
+  --vault-password-file ~/.ansible_vault_pass \
+  playbooks/gcp-app-deploy.yml
 ```
 
 ---
@@ -758,7 +763,7 @@ kubectl get cronjobs -n tenant-masa
 - [Ansible Playbook Guide](ansible-playbook-guide.md)
 - [CronJob Architecture](../cronjob-architecture.md)
 - [GKE Post-Deployment](../../infrastructure/ansible/docs/gke-post-deployment.md)
-- Database Operations Runbook (planned for future)
+- [Database Operations](database-operations.md)
 
 ---
 

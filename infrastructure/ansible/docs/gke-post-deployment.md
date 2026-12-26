@@ -346,7 +346,7 @@ gcloud compute backend-services get-health <backend-service-name> \
 
 **Expected**: After 30-60 seconds, backends should show `healthState: HEALTHY` and 503 errors should resolve.
 
-**IaC Improvement**: Consider adding a post-Gateway deployment task to automatically update health check paths. Currently this must be done manually after Gateway provisioning.
+**IaC**: The `gke-deploy` role applies a `HealthCheckPolicy` that sets the health check path to `/health/`. Use the manual commands above only if that policy is missing (re-run the deploy with `--tags ingress`).
 
 ### Issue: Gateway Using Wrong SSL Certificate
 

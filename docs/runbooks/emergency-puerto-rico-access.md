@@ -236,19 +236,18 @@ telnet smtp.gmail.com 25  # Should connect if outbound SMTP works
 
 ### Issue: "SSL certificate expired"
 
-This shouldn't happen (Let's Encrypt auto-renews), but if it does:
+This shouldn't happen (Google-managed certificates auto-renew), but if it does:
 
-**Via kubectl:**
+**Via gcloud:**
 ```bash
-# Check cert-manager (handles auto-renewal)
-kubectl get certificates --all-namespaces
+# List the Google-managed certificates and their status
+gcloud compute ssl-certificates list --global
 
-# Trigger manual renewal
-kubectl delete certificaterequest --all --all-namespaces
-
-# Check after 2 minutes
-kubectl get certificates --all-namespaces
+# Inspect one certificate (status and per-domain status)
+gcloud compute ssl-certificates describe <cert-name> --global
 ```
+
+If a certificate is in a failed state, rotate to a new certificate name with `playbooks/update-ssl-cert.yml` (see the [Troubleshooting](troubleshooting.md) runbook).
 
 ---
 

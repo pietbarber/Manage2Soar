@@ -17,7 +17,7 @@ This document describes the multi-layer encryption strategy for PostgreSQL datab
 - Encryption happens on the database server **before** any data leaves the VM
 - Uses AES-256-CBC with PBKDF2 key derivation
 - Passphrase stored in Ansible Vault: `vault_postgresql_backup_passphrase`
-- Deployed to database server at `/root/.backup_passphrase` (mode `0400`, owner `root`)
+- Deployed to database server at `/var/lib/postgresql/.backup_passphrase` (mode `0400`, owner `postgres`)
 - Passphrase is 64+ character random string
 - **Result**: Even with GCS bucket access, attackers get AES-256 encrypted blobs
 
@@ -245,10 +245,10 @@ ansible-playbook -i inventory/gcp_database.yml playbooks/gcp-database.yml \
   --tags postgresql,backup
 
 # Verify deployment
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
-  -a "ls -lh /root/.backup_passphrase" --become
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
+  -a "ls -lh /var/lib/postgresql/.backup_passphrase" --become
 
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "ls -lh /usr/local/bin/m2s-pg-backup.sh" --become
 ```
 
@@ -256,15 +256,15 @@ ansible -i inventory/gcp_database.yml gcp_database -m shell \
 
 ```bash
 # Run backup manually
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "/usr/local/bin/m2s-pg-backup.sh" --become --become-user postgres
 
 # Check local backup directory
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "ls -lh /var/backups/postgresql/daily/" --become
 
 # Check GCS bucket (run as postgres user - backup script context)
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "gsutil ls gs://m2s-database-backups/postgresql/" --become --become-user postgres
 ```
 
@@ -285,7 +285,7 @@ BACKUP_TIMESTAMP="2026-01-16_020000"
 ssh pb@DATABASE_SERVER_IP "sudo openssl enc -d -aes-256-cbc -pbkdf2 \
   -in /var/backups/postgresql/daily/m2s_${BACKUP_TIMESTAMP}.pgdump.enc \
   -out /tmp/m2s_restore.pgdump \
-  -pass file:/root/.backup_passphrase"
+  -pass file:/var/lib/postgresql/.backup_passphrase"
 
 # 4. Verify decrypted backup
 ssh pb@DATABASE_SERVER_IP "sudo file /tmp/m2s_restore.pgdump"
@@ -305,7 +305,7 @@ ssh pb@DATABASE_SERVER_IP "sudo shred -u /tmp/m2s_restore.pgdump"
 
 # 9. Restart application
 # For single-host: sudo systemctl restart gunicorn
-# For GKE: kubectl rollout restart deployment/m2s-deployment
+# For GKE: kubectl rollout restart deployment/django-app-<prefix> -n tenant-<prefix>
 ```
 
 ### Scenario 2: Restore from GCS (Disaster Recovery)
@@ -396,8 +396,8 @@ ssh pb@DATABASE_SERVER_IP "sudo du -sh /var/backups/postgresql/daily/*"
 gsutil ls -lh gs://m2s-database-backups/postgresql/ | tail -10
 
 # Verify latest backup is encrypted
-ssh pb@DATABASE_SERVER_IP "sudo file /var/backups/postgresql/daily/m2s_latest.enc"
-# Expected output: "data" (encrypted binary)
+ssh pb@DATABASE_SERVER_IP "sudo file -L /var/backups/postgresql/daily/m2s_latest.pgdump.enc"
+# Expected output: "openssl enc'd data with salted password"
 ```
 
 ### Key Rotation
@@ -419,7 +419,7 @@ ansible-playbook -i inventory/gcp_database.yml playbooks/gcp-database.yml \
   --tags postgresql,backup
 
 # 4. Test backup with new passphrase
-ansible -i inventory/gcp_database.yml gcp_database -m shell \
+ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "/usr/local/bin/m2s-pg-backup.sh" --become --become-user=postgres
 
 # 5. Old backups remain encrypted with old passphrase
@@ -489,13 +489,13 @@ gcloud logging read "resource.type=gcs_bucket \
 
 ```bash
 # Check passphrase file exists and has correct permissions
-ssh pb@DATABASE_SERVER_IP "sudo ls -lh /root/.backup_passphrase"
-# Expected: -r-------- 1 root root 65 /root/.backup_passphrase
+ssh pb@DATABASE_SERVER_IP "sudo ls -lh /var/lib/postgresql/.backup_passphrase"
+# Expected: -r-------- 1 postgres postgres 65 /var/lib/postgresql/.backup_passphrase
 
 # Test OpenSSL encryption manually
 ssh pb@DATABASE_SERVER_IP "echo 'test' | sudo openssl enc -aes-256-cbc -salt -pbkdf2 \
-  -pass file:/root/.backup_passphrase | sudo openssl enc -d -aes-256-cbc -pbkdf2 \
-  -pass file:/root/.backup_passphrase"
+  -pass file:/var/lib/postgresql/.backup_passphrase | sudo openssl enc -d -aes-256-cbc -pbkdf2 \
+  -pass file:/var/lib/postgresql/.backup_passphrase"
 # Expected output: "test"
 ```
 
@@ -526,14 +526,14 @@ file backup.pgdump.enc
 openssl enc -d -aes-256-cbc -pbkdf2 \
   -in backup.pgdump.enc \
   -out /dev/null \
-  -pass file:/root/.backup_passphrase
+  -pass file:/var/lib/postgresql/.backup_passphrase
 # Should complete without errors
 
 # Try decryption with verbose output
 openssl enc -d -aes-256-cbc -pbkdf2 -v \
   -in backup.pgdump.enc \
   -out test_restore.pgdump \
-  -pass file:/root/.backup_passphrase
+  -pass file:/var/lib/postgresql/.backup_passphrase
 ```
 
 ## Security Best Practices

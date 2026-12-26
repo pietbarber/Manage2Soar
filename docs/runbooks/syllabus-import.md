@@ -72,7 +72,7 @@ This is a **separate, named seed set** alongside the existing canonical seed in
 NS=tenant-masa   # <-- change to the target tenant
 kubectl get pods -n "$NS" -o name \
   | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' \
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' \
   | head -1
 ```
 
@@ -93,7 +93,7 @@ DB credentials in its environment) and copy the JSON out:
 ```bash
 SRC_NS=tenant-demo
 SRC_POD=$(kubectl get pods -n "$SRC_NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 for M in TrainingPhase TrainingLesson SyllabusDocument; do
   kubectl exec -n "$SRC_NS" -c django "$SRC_POD" -- \
@@ -150,7 +150,7 @@ The import script is **safe-by-default**. It:
 ```bash
 NS=tenant-masa   # <-- target tenant
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 kubectl exec -n "$NS" -c django "$POD" -- \
   bash /app/loaddata/syllabus-demo/import_syllabus_demo.sh
@@ -189,13 +189,14 @@ ABORT: This tenant already has a training syllabus.
 
 ### If the pod does not have the script mounted
 
-Some images may not ship the repo's `loaddata/` tree at runtime. In that case,
-`kubectl cp` the fixture directory in first, then run the script:
+The image built from this repo's `Dockerfile` does not include the `loaddata/`
+tree (`.dockerignore` excludes it), so `kubectl cp` the fixture
+directory in first, then run the script:
 
 ```bash
 NS=tenant-masa
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 kubectl cp "loaddata/syllabus-demo" "$NS/$POD:/tmp/syllabus-demo" -c django
 kubectl exec -n "$NS" -c django "$POD" -- \
@@ -209,7 +210,7 @@ Only do this if you cannot use the script. The preflight check is on **you**:
 ```bash
 NS=tenant-masa
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 # 1) Verify the target is empty (all three MUST be 0)
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c \
@@ -262,13 +263,13 @@ tenant is the right one first.
 ```bash
 NS=tenant-masa
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from instructors.models import TrainingPhase, TrainingLesson, SyllabusDocument
-TrainingLesson.objects.delete()
-SyllabusDocument.objects.delete()
-TrainingPhase.objects.delete()
+TrainingLesson.objects.all().delete()
+SyllabusDocument.objects.all().delete()
+TrainingPhase.objects.all().delete()
 '
 ```
 
