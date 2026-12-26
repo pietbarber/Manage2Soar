@@ -1,3 +1,18 @@
+"""URL routes for the members app, under the ``members`` namespace.
+
+``manage2soar.urls`` includes this module at ``members/``. The views come from
+``views``, ``views_applications``, ``views_kiosk``, ``views_safety_reports``
+and ``role_preview``. The password-reset request and confirm views and the
+avatar image view are in ``members.views`` as well but are routed in
+``manage2soar.urls``.
+
+Order matters in the visiting-pilot block: the literal paths have to stay above
+the ``visiting-pilot/<str:token>/`` route. ``training-progress/`` redirects to
+``instructors:member_training_grid`` for the current user. The ``handler403``
+assignment has no effect, because Django reads error handlers from the root
+URLconf.
+"""
+
 from django.conf import settings
 from django.conf.urls import handler403
 from django.conf.urls.static import static

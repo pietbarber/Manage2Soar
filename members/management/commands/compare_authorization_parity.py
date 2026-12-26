@@ -1,3 +1,12 @@
+"""Compare two snapshots written by ``capture_authorization_parity``.
+
+The comparison is ``members.parity.compare_authorization_snapshot_details``.
+The command raises ``CommandError`` when it reports legacy differences, with or
+without ``--json``. Branch-only differences are printed as informational and do
+not fail the command. A file that cannot be read or decoded as JSON is reported
+as ``CommandError`` too.
+"""
+
 import json
 from pathlib import Path
 

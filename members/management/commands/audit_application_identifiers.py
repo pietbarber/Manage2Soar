@@ -1,3 +1,11 @@
+"""Report membership applications whose SSA or FAA number is not digits-only.
+
+Read-only. For each application it checks ``ssa_member_number`` and
+``pilot_certificate_number`` after stripping whitespace, skips blank values,
+and prints the primary key, application id, field name and value of each one
+that fails.
+"""
+
 import re
 
 from django.core.management.base import BaseCommand

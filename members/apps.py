@@ -1,3 +1,9 @@
+"""Django application configuration for the members app.
+
+``MembersConfig.ready`` imports ``members.signals``, which connects the app's
+signal receivers. An ``ImportError`` raised by that import is ignored.
+"""
+
 from django.apps import AppConfig
 
 #########################

@@ -1,3 +1,12 @@
+"""Set members' profile photo paths from ``member_photos.csv``.
+
+Reads the file that ``export_member_photos`` writes, from the current working
+directory, and assigns each non-empty ``profile_photo`` path to the member with
+that username. It sets the path only: the images are assumed to be in media
+storage already, and no thumbnails are created. Each change is a full
+``Member.save()``, and there is no ``--dry-run`` option.
+"""
+
 import csv
 
 from django.core.management.base import BaseCommand

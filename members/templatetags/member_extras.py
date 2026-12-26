@@ -1,3 +1,16 @@
+"""Template filters and tags for member names, phone numbers and role badges.
+
+The roles shown by ``render_duties`` come from ``get_member_role_metadata`` in
+``members.utils.roles``. ``member_roles`` and the legend markup in
+``duty_badge_legend`` carry their own hard-coded role lists, which have to be
+edited by hand when a role is added.
+
+``duty_badge_legend`` caches the role titles it reads from
+``SiteConfiguration`` for an hour under its own cache key and lets the entry
+expire, so a changed title can take up to an hour to show in the legend.
+``duty_emoji_legend`` is an alias kept for existing templates.
+"""
+
 # ya know, sometimes, I don't want to construct a person's name from all these fields.
 # This is a small template filter that will display a member's name in a more human-readable format.
 # I wish people would be simple with a first name and a last name. Why do they have to be all difficult

@@ -1,3 +1,19 @@
+"""Import badge awards and, optionally, SSA badge URLs from the legacy data.
+
+Connects with ``psycopg2`` to ``settings.DATABASES["legacy"]`` and matches
+legacy handles to ``Member.legacy_username``. Awards are read from
+``badges_earned``. A row is skipped with a logged warning when its member is
+not found or when no ``Badge`` matches its name (case-insensitively, after
+``BADGE_NAME_MAP``); an award the member already has is left as it is.
+
+With ``--update-ssa-urls`` the command first copies URLs from ``badge_link`` to
+``Member.ssa_url`` and then stops without importing awards. If ``--dry-run`` is
+given as well it does not stop there and goes on to the award dry run.
+
+``--dry-run`` still connects to the legacy database, reads it and looks up
+members and badges. It prints what would be written and saves nothing.
+"""
+
 import logging
 from datetime import date
 

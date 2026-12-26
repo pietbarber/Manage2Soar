@@ -1,3 +1,10 @@
+"""Write each member's username and profile photo path to a CSV file.
+
+The file is ``member_photos.csv`` in the current working directory and is
+overwritten if it exists. It holds the stored path of each photo, not the
+image. ``import_member_photos`` reads the same file.
+"""
+
 import csv
 
 from django.core.management.base import BaseCommand

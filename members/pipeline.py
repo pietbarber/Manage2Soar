@@ -1,3 +1,17 @@
+"""Custom steps for the ``social_django`` login pipeline.
+
+The steps are named by dotted path in ``SOCIAL_AUTH_PIPELINE``, so renaming or
+moving a function here means editing the settings modules too.
+
+When ``redirect_unknown_users_to_application`` redirects, it first stores the
+provider's name and e-mail details in ``request.session["oauth2_prefill"]``,
+which the membership application view reads and then removes.
+``fetch_google_profile_picture`` runs for the ``google-oauth2`` backend when
+the member has no ``profile_photo``: it downloads the picture with a 10 second
+timeout and stores it with a full ``Member.save()``, without creating
+thumbnails. A failure there is printed and does not stop the login.
+"""
+
 import os
 import re
 from urllib.parse import urlparse

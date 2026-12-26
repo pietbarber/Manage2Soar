@@ -1,3 +1,12 @@
+"""Identicon generation for members without a profile photo.
+
+``generate_identicon`` renders a 250x250 PNG from the username with
+``pydenticon`` and saves it to default storage at the given path. It does not
+look for an existing file and does not return the name the storage backend
+used, so ``Member.save`` and ``members.views.pydenticon_view`` check that the
+path is free before calling it.
+"""
+
 import pydenticon
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage

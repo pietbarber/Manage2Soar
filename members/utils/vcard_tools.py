@@ -1,3 +1,17 @@
+"""vCard 3.0 text and QR code generation for member profiles.
+
+``generate_vcard`` leaves out each of e-mail, phone and address whose entry in
+``contact_visibility`` is false; ``members.views`` builds that mapping for the
+viewer with ``can_view_contact_field``. The glider rating is included when at
+least one of the three is visible. The photo is controlled by
+``include_photo``, and the club fields (organisation, role titles, categories,
+membership status note and profile URL) are added when ``site_config`` is
+passed.
+
+``generate_vcard_qr`` omits the photo, and if the payload is too large for a QR
+code it retries without the club fields.
+"""
+
 import base64
 from io import BytesIO
 

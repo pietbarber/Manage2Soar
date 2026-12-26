@@ -1,3 +1,13 @@
+"""Account-setup e-mail for a newly created member account.
+
+``send_account_setup_email`` renders the ``members/emails/account_created``
+templates and sends one message to the member's address, with an absolute
+link to the ``password_reset_confirm`` URL. It raises ``ValueError`` for an
+unsaved member or one with no e-mail address and does not catch send errors.
+``members.admin`` and ``members.views_applications`` each call it from a
+helper that logs a failure instead of raising.
+"""
+
 import math
 
 from django.conf import settings
