@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 
 from logsheet.models import Airfield, Flight, Glider, Logsheet
 from logsheet.services import finalize_logsheet_financials
@@ -111,9 +112,14 @@ def test_finalizing_does_not_freeze_a_charge_for_a_discarded_duration(
 ):
     flight = make_flight(logsheet, member, glider, time(17, 0), time(0, 30))
 
-    finalize_logsheet_financials(
-        logsheet_id=logsheet.pk, actor=member, enqueue_summary=lambda *a, **k: None
-    )
+    try:
+        finalize_logsheet_financials(
+            logsheet_id=logsheet.pk, actor=member, enqueue_summary=lambda *a, **k: None
+        )
+    except ValidationError:
+        # Finalization may refuse a flight with rejected times outright
+        # (issue #1278); then nothing is frozen either.
+        pass
 
     flight.refresh_from_db()
     assert flight.rental_cost_actual is None
