@@ -110,7 +110,7 @@ class MyScheduledCommand(BaseCronJobCommand):
 
 ### Indexes
 
-The unique constraint on `job_name` automatically creates an index for efficient lock lookups.
+The unique constraint on `job_name` automatically creates an index for efficient lock lookups; the model also declares explicit indexes on `job_name` and `expires_at`.
 
 ## Monitoring and Debugging
 
@@ -145,8 +145,6 @@ The following commands use `CronJobLock` for coordination:
 - **`notify_aging_logsheets`**: Daily logsheet reminders
 - **`notify_late_sprs`**: Weekly SPR escalation notifications  
 - **`report_duty_delinquents`**: Monthly duty participation reports
-- **`send_duty_preop_emails`**: Daily pre-operation notifications
-- **`send_maintenance_digest`**: Weekly maintenance summaries
 - **`expire_ad_hoc_days`**: Every-15-minute duty slot cleanup during the club-local 23:00 hour
 
 ### Kubernetes Integration
@@ -184,8 +182,8 @@ Deployed as CronJobs in Kubernetes with:
 ### Scalability
 
 - **Pod Count**: Tested with 2 pods, scales to dozens
-- **Job Count**: Currently 6 jobs, scales to hundreds
-- **Lock Frequency**: Jobs run daily/weekly/monthly (low frequency)
+- **Job Count**: Used by every `BaseCronJobCommand` subclass, scales to hundreds
+- **Lock Frequency**: Jobs run from every 10 minutes to monthly
 
 ## Also See
 

@@ -1,7 +1,7 @@
 
 # Manage2Soar
 
-Manage2Soar is a Django 5.2.12 platform for soaring club operations and member management.
+Manage2Soar is a Django 5.2 platform for soaring club operations and member management.
 It combines members, duty roster scheduling, flight logging, instruction workflows, analytics,
 notifications, and CMS content in one integrated system.
 

@@ -176,7 +176,7 @@ flowchart TB
         Postfix -.->|1. DKIM| OpenDKIM
         OpenDKIM -.->|2. spam| Rspamd
         Postfix --> Virtual
-        Sync -->|every 15 min| Virtual
+        Sync -->|every minute| Virtual
     end
 
     subgraph K8s["M2S Django App (Kubernetes / multiple clubs)"]
@@ -201,7 +201,7 @@ Rspamd provides spam filtering for incoming mailing list traffic:
 
 1. External email arrives at Postfix
 2. Postfix calls Rspamd milter (port 11332)
-3. Rspamd checks sender against per-club whitelist (`/etc/rspamd/local.d/whitelists/{club}_whitelist.map`)
+3. Rspamd checks sender against per-club whitelist (`/etc/rspamd/local.d/whitelists/current/{club}_whitelist.map`)
 4. If whitelisted AND recipient matches club domain → bypass all checks, return OK
 5. If not whitelisted → full spam scan
 6. Score 15+ → REJECT during SMTP
@@ -213,7 +213,7 @@ Rspamd provides spam filtering for incoming mailing list traffic:
 Each club has its own whitelist file that **only applies to mail destined for that club's domain**. This prevents a malicious club admin from whitelisting spammers that could affect other clubs.
 
 ```
-/etc/rspamd/local.d/whitelists/
+/etc/rspamd/local.d/whitelists/current/
 ├── ssc_whitelist.map      # Only applies to *@ssc.manage2soar.com
 ├── masa_whitelist.map     # Only applies to *@masa.manage2soar.com
 └── ...
@@ -236,7 +236,7 @@ journalctl -u rspamd -f
 rspamc < /path/to/test-email.eml
 
 # View per-club whitelist
-cat /etc/rspamd/local.d/whitelists/ssc_whitelist.map
+cat /etc/rspamd/local.d/whitelists/current/ssc_whitelist.map
 ```
 
 ## Multi-Tenant Architecture
@@ -356,11 +356,10 @@ _dmarc.ssc.manage2soar.com.  IN  TXT "v=DMARC1; p=quarantine; rua=mailto:dmarc@m
 
 ## Mailing Lists per Club
 
-Each club automatically gets these lists:
-- `members@{club}.manage2soar.com` - All active members
-- `instructors@{club}.manage2soar.com` - Members with is_instructor=True
-- `towpilots@{club}.manage2soar.com` - Members with is_towpilot=True  
-- `board@{club}.manage2soar.com` - Members with is_board_member=True
+Mailing lists are defined per club in Django (`MailingList` records, each with
+its own subscriber criteria). The sync script publishes every active list that has subscribers as
+`{list}@{club}.manage2soar.com`, for example `members@{club}.manage2soar.com`
+or `instructors@{club}.manage2soar.com`.
 
 Lists are **whitelist-only** - only club members can send to them.
 
@@ -387,10 +386,12 @@ smtp_sasl_password_maps = hash:/etc/postfix/sasl_passwd
 
 ### Required Credentials
 
-Store SMTP2GO credentials in `group_vars/all.yml`:
+The relay is configured in `group_vars/all.yml`; keep the credentials themselves in the vault:
 ```yaml
-smtp2go_username: "your-smtp2go-username"
-smtp2go_password: "your-smtp2go-password"
+smtp_relay_host: "mail.smtp2go.com"
+smtp_relay_port: 587
+smtp_relay_username: "{{ vault_smtp_relay_username }}"
+smtp_relay_password: "{{ vault_smtp_relay_password }}"
 ```
 
 These are written to `/etc/postfix/sasl_passwd` (mode 600) during deployment.

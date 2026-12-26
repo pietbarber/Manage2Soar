@@ -19,7 +19,7 @@ flowchart TB
         subgraph WebStack["Web Stack"]
             NGINX["NGINX<br/>─────────<br/>• TLS termination (Let's Encrypt)<br/>• Static file serving<br/>• Reverse proxy to Gunicorn<br/>• Rate limiting"]
             Gunicorn["Gunicorn<br/>─────────<br/>• WSGI server<br/>• Process management<br/>• Worker processes"]
-            Django["Django 5.2.11<br/>─────────<br/>• Manage2Soar Application<br/>• All apps: members, logsheet,<br/>  duty_roster, analytics, etc."]
+            Django["Django 5.2<br/>─────────<br/>• Manage2Soar Application<br/>• All apps: members, logsheet,<br/>  duty_roster, analytics, etc."]
         end
 
         subgraph DataLayer["Data Layer"]
@@ -35,7 +35,7 @@ flowchart TB
         end
 
         subgraph Services["System Services"]
-            Systemd["Systemd<br/>─────────<br/>• gunicorn.service<br/>• m2s-cron.timer<br/>• nginx.service"]
+            Systemd["Systemd<br/>─────────<br/>• gunicorn.service<br/>• m2s-*.timer<br/>• nginx.service"]
             Cron["M2S Cron Jobs<br/>─────────<br/>• Email reminders<br/>• Data sync<br/>• Maintenance tasks"]
         end
     end
@@ -85,7 +85,7 @@ flowchart TB
 
 **Configuration:**
 - Bind to `127.0.0.1:8000` (not exposed to internet)
-- Worker processes: `(2 * CPU cores) + 1`
+- Worker processes: 3 by default (`m2s_gunicorn_workers`); `(2 * CPU cores) + 1` is the suggested tuning
 - Worker class: `sync` (or `gevent` for async)
 - Timeout: 120 seconds
 - Managed by systemd for auto-restart
@@ -103,15 +103,19 @@ flowchart TB
 **Configuration:**
 - Deployed to `/opt/m2s/app/`
 - Virtual environment at `/opt/m2s/venv/`
-- Environment variables in `/opt/m2s/.env`
+- Environment variables in `/opt/m2s/app/.env`
 - Static files collected to `/var/www/m2s/static/`
 - Media files stored in `/var/www/m2s/media/`
 
 **Key Environment Variables:**
 ```bash
 DJANGO_SETTINGS_MODULE=manage2soar.settings_single_host
-SECRET_KEY=<generated-secret>
-DATABASE_URL=postgres://m2s:password@localhost:5432/m2s
+DJANGO_SECRET_KEY=<generated-secret>
+DB_NAME=m2s
+DB_USER=m2s
+DB_PASSWORD=<password>
+DB_HOST=localhost
+DB_PORT=5432
 ALLOWED_HOSTS=your-domain.com
 STATIC_URL=/static/
 STATIC_ROOT=/var/www/m2s/static/
@@ -162,10 +166,10 @@ Known single-host gaps are tracked below and are not changed by this work.
 These are recorded so they are not mistaken for parity. They are deliberately
 out of scope for the roles/permissions change:
 
-- The single-host role provisions no scheduled maintenance jobs. The GKE
-  `k8s-cronjobs.yaml` currently defines billing close, aging-logsheet and SPR
-  notifications, email outboxes, duty preop mail, instructor summaries,
-  maintenance digest, swap expiry/reminders, and related jobs.
+- Neither Ansible deployment schedules the root `k8s-cronjobs.yaml` jobs for
+  billing close, pending-SPR notifications, swap expiry/reminders, or the
+  maintenance digest. Otherwise the single-host systemd timers match the
+  active GKE Ansible template.
 - `m2s_git_branch` defaults to `main`; single-host is not pinned to a release
   artifact or commit, and the deployed commit is not reported.
 - Single-host uses `python3.12`; the container image uses Python 3.14.
@@ -185,13 +189,13 @@ out of scope for the roles/permissions change:
 - Database: `m2s`
 - User: `m2s` with strong password
 - Listen on `127.0.0.1:5432` (local only)
-- Daily pg_dump backups to `/var/backups/m2s/`
+- Daily pg_dump backups to `/var/backups/postgresql/daily/`
 
 **Key Files:**
 ```
 /etc/postgresql/17/main/postgresql.conf
 /etc/postgresql/17/main/pg_hba.conf
-/var/backups/m2s/
+/var/backups/postgresql/daily/
 ```
 
 ### 5. Mail Server Stack
@@ -210,7 +214,7 @@ out of scope for the roles/permissions change:
 **Services:**
 ```
 gunicorn.service       - Django/Gunicorn application
-m2s-cron.timer         - Scheduled M2S management commands
+m2s-*.timer            - One timer per scheduled M2S management command
 nginx.service          - Web server (pre-existing)
 postgresql.service     - Database (pre-existing)
 postfix.service        - Mail server (pre-existing)
@@ -225,14 +229,16 @@ postfix.service        - Mail server (pre-existing)
 │   ├── manage2soar/
 │   ├── members/
 │   ├── logsheet/
+│   ├── .env                # Environment variables (gitignored)
 │   └── ...
 ├── venv/                   # Python virtual environment
-├── .env                    # Environment variables (gitignored)
-├── gunicorn.conf.py        # Gunicorn configuration
-└── logs/
-    ├── gunicorn.log
-    ├── django.log
-    └── cron.log
+└── gunicorn.conf.py        # Gunicorn configuration
+
+/var/log/m2s/
+├── gunicorn-access.log
+├── gunicorn-error.log
+├── django.log
+└── cron.log
 
 /var/www/m2s/
 ├── static/                 # Django collectstatic output
@@ -252,7 +258,7 @@ postfix.service        - Mail server (pre-existing)
 
 /etc/systemd/system/
 ├── gunicorn.service       # Gunicorn service
-└── m2s-cron.timer         # Cron timer
+└── m2s-*.timer            # One timer per scheduled job
 ```
 
 ## Ansible Role Structure
@@ -270,38 +276,40 @@ infrastructure/ansible/
 │   ├── rspamd/                   # Existing: Spam filtering
 │   ├── m2s-mail-sync/            # Existing: M2S alias sync
 │   │
-│   ├── postgresql/               # NEW: PostgreSQL database
+│   ├── postgresql/               # NEW: PostgreSQL database and backups
 │   │   ├── defaults/main.yml
 │   │   ├── handlers/main.yml
-│   │   ├── tasks/main.yml
+│   │   ├── tasks/
+│   │   │   ├── main.yml
+│   │   │   ├── backup.yml
+│   │   │   └── ...
 │   │   └── templates/
+│   │       ├── backup.sh.j2
+│   │       └── ...
 │   │
 │   ├── nginx/                    # NEW: NGINX reverse proxy
 │   │   ├── defaults/main.yml
 │   │   ├── handlers/main.yml
 │   │   ├── tasks/main.yml
 │   │   └── templates/
-│   │       ├── m2s.conf.j2
-│   │       └── ssl-params.conf.j2
+│   │       ├── m2s-ssl.conf.j2
+│   │       ├── m2s-nossl.conf.j2
+│   │       ├── m2s-http.conf.j2
+│   │       ├── m2s-public-proxy.conf.j2
+│   │       ├── ssl-params.conf.j2
+│   │       └── ...
 │   │
-│   ├── m2s-app/                  # NEW: Django/Gunicorn app
-│   │   ├── defaults/main.yml
-│   │   ├── handlers/main.yml
-│   │   ├── tasks/
-│   │   │   ├── main.yml
-│   │   │   ├── deploy.yml
-│   │   │   ├── venv.yml
-│   │   │   └── systemd.yml
-│   │   └── templates/
-│   │       ├── env.j2
-│   │       ├── gunicorn.conf.py.j2
-│   │       └── gunicorn.service.j2
-│   │
-│   └── m2s-backup/               # NEW: Backup configuration
+│   └── m2s-app/                  # NEW: Django/Gunicorn app
 │       ├── defaults/main.yml
-│       ├── tasks/main.yml
+│       ├── handlers/main.yml
+│       ├── tasks/
+│       │   ├── main.yml
+│       │   └── scheduled_jobs.yml
 │       └── templates/
-│           └── backup.sh.j2
+│           ├── env.j2
+│           ├── gunicorn.conf.py.j2
+│           ├── gunicorn.service.j2
+│           └── ...
 │
 ├── group_vars/
 │   ├── all.yml.example           # UPDATE: Add new variables
@@ -329,8 +337,8 @@ infrastructure/ansible/
 8. Configure Django to use local mail server
 9. Test email sending and receiving
 
-### Phase 4: Operations (Roles: m2s-backup, cron)
-10. Create `m2s-backup` role for automated backups
+### Phase 4: Operations (Roles: postgresql backups, m2s-app timers)
+10. Configure automated backups in the `postgresql` role
 11. Configure M2S cron jobs via systemd timers
 12. Test backup/restore procedures
 
@@ -354,48 +362,17 @@ infrastructure/ansible/
 - Security headers configured in NGINX
 
 ### Backup Security
-- Database backups encrypted with GPG (optional)
+- Database backups optionally encrypted with OpenSSL AES-256 (see `infrastructure/ansible/roles/postgresql/docs/backup-encryption.md`)
 - Backup files readable only by root
-- Retention policy: 7 daily, 4 weekly
+- Retention: 7 days (`postgresql_backup_retention_days`)
 
 ## Configuration Files
 
-### Example Variables (group_vars/single_host.yml.example)
+### Example Variables
 
-```yaml
-# Single-Host Deployment Configuration
-# Copy to single_host.yml and customize
-
-# Domain Configuration
-m2s_domain: "your-club.manage2soar.com"
-m2s_club_name: "Your Soaring Club"
-m2s_club_prefix: "ysc"
-
-# Database
-postgres_db: "m2s"
-postgres_user: "m2s"
-postgres_password: "CHANGE_ME_STRONG_PASSWORD"
-
-# Django
-django_secret_key: "CHANGE_ME_50_RANDOM_CHARS"
-django_debug: false
-django_allowed_hosts: "{{ m2s_domain }}"
-
-# Email (for club outbound email)
-email_from_address: "noreply@{{ m2s_domain }}"
-
-# Let's Encrypt
-letsencrypt_email: "admin@{{ m2s_domain }}"
-
-# Backup
-backup_retention_days: 7
-backup_gpg_recipient: ""  # Set for encrypted backups
-
-# Git deployment (or set deploy_method: 'upload')
-deploy_method: "git"
-git_repo: "https://github.com/pietbarber/Manage2Soar.git"
-git_branch: "main"
-```
+See `infrastructure/ansible/group_vars/single_host.vars.yml.example` for the
+current variables with example values, and the matching
+`single_host.vault.yml.example` for the secrets it expects.
 
 ## Testing Checklist
 
@@ -418,7 +395,7 @@ git_branch: "main"
 ## Rollback Procedure
 
 1. Stop services: `systemctl stop gunicorn nginx`
-2. Restore database: `pg_restore -d m2s /var/backups/m2s/latest.dump`
+2. Restore database: `pg_restore -d m2s /var/backups/postgresql/daily/m2s_<timestamp>.pgdump`
 3. Restore application: `git checkout <previous-tag>` or restore from backup
 4. Start services: `systemctl start nginx gunicorn`
 5. Verify functionality
@@ -437,7 +414,7 @@ git_branch: "main"
 
 **Database connection errors**
 - Check PostgreSQL: `systemctl status postgresql`
-- Verify DATABASE_URL in `.env`
+- Verify the `DB_*` values in `/opt/m2s/app/.env`
 
 **Email not sending**
 - Check Postfix: `systemctl status postfix`

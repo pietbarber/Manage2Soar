@@ -39,7 +39,7 @@ For our `BaseCronJobCommand` subclasses, we need to test:
 
 ### 3. Mocking External Dependencies
 Use `unittest.mock` for:
-- Email sending (`django.core.mail.send_mail`)
+- Email sending (`send_mail` as imported by the command module)
 - Time-sensitive operations (`django.utils.timezone.now`)
 - Database queries (when needed)
 
@@ -51,7 +51,9 @@ from django.test import TestCase, TransactionTestCase
 class CronJobCommandTest(TransactionTestCase):
     """Use TransactionTestCase for database locking tests"""
 
-    @patch('django.core.mail.send_mail')
+    # Patch the name the command module imported (the project's commands use
+    # utils.email.send_mail), not django.core.mail.send_mail
+    @patch('app.management.commands.my_cronjob_command.send_mail')
     def test_sends_email(self, mock_send_mail):
         call_command('my_cronjob_command')
         mock_send_mail.assert_called_once()
@@ -179,7 +181,7 @@ app/
 
 ### Email Mocking
 ```python
-@patch('django.core.mail.send_mail')
+@patch('app.management.commands.notify_command.send_mail')
 def test_email_content(self, mock_send_mail):
     call_command('notify_command')
 
@@ -269,8 +271,8 @@ python manage.py test app.tests.test_my_command
 # Run with coverage
 pytest --cov=utils.management.commands --cov=app.management.commands
 
-# Run integration tests
-python manage.py test --tag=integration
+# Run the cron job base-class and integration tests
+pytest utils/tests/test_base_cronjob.py utils/tests/test_cronjob_integration.py
 ```
 
 ## Best Practices
