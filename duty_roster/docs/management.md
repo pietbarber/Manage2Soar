@@ -16,8 +16,6 @@ python manage.py generate_duty_roster <year> <month>
 - `year`: Year for the roster (positional integer, required)
 - `month`: Month for the roster (positional integer, required)
 
-**Known issue:** the command currently fails at runtime with a `TypeError`, because it imports its own module instead of the roster generator. Use the Propose Roster page (`/duty_roster/propose-roster/`) instead.
-
 ---
 
 ### 2. `import_duty_constraints`

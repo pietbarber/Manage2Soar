@@ -1,9 +1,9 @@
-"""Prototype command meant to print a generated duty roster for one month.
+"""Prototype command that prints a proposed duty roster for one month.
 
-Takes ``year`` and ``month`` and writes no rows. It does not currently run:
-the name ``handle`` calls is this module itself, so it raises ``TypeError``.
-Rosters are generated and published through
-``duty_roster.views.propose_roster``. Built on plain ``BaseCommand``.
+Takes ``year`` and ``month``, calls
+``duty_roster.roster_generator.generate_roster`` and writes no rows.
+Rosters are published through ``duty_roster.views.propose_roster``. Built
+on plain ``BaseCommand``.
 """
 
 import calendar
