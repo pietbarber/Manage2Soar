@@ -1,3 +1,33 @@
+"""Storage backends named by the ``STORAGES`` aliases in the settings modules.
+
+``manage2soar.settings`` uses the Google Cloud Storage classes when
+``GS_BUCKET_NAME`` is set: ``MediaRootGCS`` for the ``default`` alias,
+``StaticRootGCS`` for ``staticfiles``, ``PrivateImportExportGCS`` for
+``import_export`` and ``PrivateStatsDumpGCS`` for ``stats_dumps``. Without
+a bucket, and in ``manage2soar.settings_single_host``, the ``stats_dumps``
+alias is ``PrivateStatsDumpFileSystemStorage`` and the other aliases use
+Django or third-party backends that are not defined here.
+
+The media and static classes read their bucket and prefix from settings
+when this module is imported, and build unsigned URLs. The two private GCS
+classes use ``GS_IMPORT_EXPORT_BUCKET_NAME`` and raise
+``ImproperlyConfigured`` when they are instantiated without it; the stats
+class also requires that bucket to differ from ``GS_BUCKET_NAME``.
+
+Neither stats dump backend hands out URLs: ``url`` raises
+``NotImplementedError``. ``logsheet.stats_storage`` looks the
+``stats_dumps`` alias up when a file is accessed, not at start-up, so a
+configuration error here surfaces at that point.
+
+Instantiating ``PrivateStatsDumpFileSystemStorage`` has side effects on
+disk: it creates the root directory if needed and, on POSIX, removes
+group and other permissions from it. Among other checks, it refuses a
+root that is a symlink, that is owned by another user, or that is inside
+or contains ``MEDIA_ROOT``, ``STATIC_ROOT`` or ``BASE_DIR``. The symlink
+and overlap checks run before the ``mkdir`` call, and the ownership check
+before the ``chmod``; keep that order.
+"""
+
 # manage2soar/storage_backends.py
 
 import os
