@@ -1,3 +1,44 @@
+"""Models for club-wide configuration.
+
+``SiteConfiguration`` is the single-row settings object read throughout
+the project. The other models here are the configurable membership
+statuses (``MembershipStatus``), the mapping from a status to the roles
+it grants (``MembershipStatusRoleMapping``) with its append-only audit
+trail (``MembershipStatusRoleMappingEvent``), per-status billing rules
+(``MembershipBillingRule``, ``MembershipGliderRentalRule``), the
+``ChargeableItem`` catalog, and the mail configuration (``MailingList``,
+``EmailAlias``).
+
+Things to know before changing it:
+
+- ``Member.membership_status`` and ``SiteConfiguration.new_member_status``
+  store a status's display name, not a foreign key. Renaming a
+  ``MembershipStatus`` through ``save`` therefore rewrites those two
+  columns (``SiteConfiguration.visiting_pilot_status`` also holds a
+  display name and is not among them), and ``MembershipStatus.delete``
+  refuses while members still have the status. Clearing
+  ``new_member_status`` is done by the ``post_delete`` receiver in
+  ``siteconfig.signals``. ``key`` is the stable identifier and cannot be
+  changed once saved.
+- Saving a ``MembershipStatus`` with a changed name or ``is_active``, and
+  saving or deleting a ``MembershipStatusRoleMapping``, schedules
+  ``members.services.status_role_reconciliation.reconcile_status_members``
+  with ``transaction.on_commit``. The mapping receivers also write a
+  ``MembershipStatusRoleMappingEvent``, attributed to the actor set with
+  ``siteconfig.audit.actor_scope`` if there is one.
+- ``SiteConfiguration.save`` runs ``full_clean``, clears the cached copies
+  of the configuration and can write or delete the favicon and PWA icon
+  in default storage (see its docstring). ``MembershipStatus`` and
+  ``MembershipStatusRoleMapping`` also call ``full_clean`` in ``save``;
+  ``MailingList`` and ``EmailAlias`` do not override ``save``, so their
+  ``clean`` rules run only where ``full_clean`` is called.
+- This module connects ``pre_delete`` receivers on ``members.MemberTag``
+  and ``members.RoleMetadata`` that raise ``ValidationError`` while a
+  ``MailingList`` criterion still refers to the tag or role.
+- A mailing list's audience is computed from its ``criteria`` each time
+  ``get_subscribers`` is called; no subscriber rows are stored.
+"""
+
 import logging
 import re
 from decimal import ROUND_HALF_UP, Decimal

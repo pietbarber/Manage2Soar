@@ -1,3 +1,24 @@
+"""Views for the club webcam page and the server-side snapshot proxy.
+
+``webcam_snapshot`` fetches the image from
+``SiteConfiguration.webcam_snapshot_url`` with ``requests`` and returns
+the bytes, so the browser is not given the camera URL, which may contain
+credentials. The URL is read from the database on each request and is not
+written to the cache or to the log messages emitted here.
+
+Things to know before changing it:
+
+- ``_validate_webcam_url`` checks the URL's scheme and host before any
+  request is made.
+- Redirects are not followed and a redirect response is treated as a
+  failure.
+- An unsafe URL, a redirect, a response rejected by the
+  ``_MAX_WEBCAM_BYTES`` check or a ``requests`` error is answered with an
+  empty 503 response.
+- A ``Content-Type`` outside ``_ALLOWED_IMAGE_TYPES`` is replaced with
+  ``image/jpeg``.
+"""
+
 # Visiting pilot views moved to members app
 
 import ipaddress

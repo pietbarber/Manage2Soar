@@ -1,3 +1,5 @@
+"""URL routes for the ``siteconfig`` app: the webcam page and its snapshot."""
+
 from django.urls import path
 
 from . import views

@@ -1,3 +1,10 @@
+"""Helpers for working in the club's configured timezone.
+
+The timezone name comes from ``SiteConfiguration.club_timezone`` and falls
+back to ``"UTC"`` when no configuration row exists or the field is blank.
+The value is not cached here: each helper call queries the database.
+"""
+
 from zoneinfo import ZoneInfo
 
 from django.utils import timezone
