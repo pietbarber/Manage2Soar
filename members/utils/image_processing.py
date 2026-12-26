@@ -2,9 +2,12 @@
 
 ``generate_profile_thumbnails`` returns JPEG ``ContentFile`` objects for a
 resized original and medium and small square thumbnails. It raises
-``ValueError`` for an image it rejects. The profile photo form and
-``MemberAdmin.save_model`` call it, and they turn the ``ValueError`` into a
-``ValidationError``.
+``InvalidImageError`` for a file it cannot open or decode and
+``ImageRejectedError`` for an aspect ratio outside the allowed range; both
+are ``ValueError`` subclasses. The profile photo form
+(``clean_profile_photo``) and ``MemberAdmin.save_model`` call it and turn
+those into a ``ValidationError``; the form replaces the ``InvalidImageError``
+text with a fixed message.
 
 ``create_square_thumbnail`` and the thumbnail sizes are also used by
 ``members.utils.vcard_tools`` and the ``generate_photo_thumbnails`` command.
@@ -13,6 +16,7 @@ name, resizes without cropping.
 """
 
 import logging
+import struct
 from io import BytesIO
 
 from django.core.files.base import ContentFile
@@ -29,6 +33,38 @@ MAX_ASPECT_RATIO = 2.0  # Widest allowed is 2:1 (landscape)
 # Thumbnail sizes - square crop for consistent display
 THUMBNAIL_SMALL = 64  # For navbar, small bubbles
 THUMBNAIL_MEDIUM = 200  # For member profile view, cards
+
+
+# What Pillow raises for image data it cannot open or decode. TypeError and
+# IndexError are here because its decoders raise them for some malformed
+# files (a TIFF whose strip offset has the wrong type, for one). Other errors
+# raised while decoding, such as memory exhaustion, are left to propagate.
+IMAGE_DATA_ERRORS = (
+    OSError,  # includes UnidentifiedImageError and truncated files
+    SyntaxError,
+    ValueError,
+    TypeError,
+    IndexError,
+    EOFError,
+    struct.error,
+    Image.DecompressionBombError,
+)
+
+
+class InvalidImageError(ValueError):
+    """The file could not be opened or decoded as an image.
+
+    Its message carries the imaging library's own error text, which is not
+    written for display to the person who uploaded the file; callers decide
+    whether to show it.
+    """
+
+
+class ImageRejectedError(ValueError):
+    """The image breaks a rule for profile photos, such as the aspect ratio.
+
+    Its message is written for the person who uploaded the file.
+    """
 
 
 def resize_and_crop_profile_photo(uploaded_file):
@@ -117,7 +153,10 @@ def generate_profile_thumbnails(uploaded_file):
         a ContentFile ready to be saved to an ImageField
 
     Raises:
-        ValueError: If the image is invalid or has unacceptable aspect ratio
+        InvalidImageError: If the file cannot be opened or decoded as an image
+        ImageRejectedError: If the aspect ratio is outside the allowed range
+
+    Both are ``ValueError`` subclasses. Any other error is not caught here.
     """
     try:
         # Seek to beginning in case file was already read
@@ -126,14 +165,14 @@ def generate_profile_thumbnails(uploaded_file):
         img = Image.open(uploaded_file)
         # Always convert to RGB and save as JPEG for consistency
         img = img.convert("RGB")
-    except Exception as e:
-        raise ValueError(f"Invalid image file: {e}")
+    except IMAGE_DATA_ERRORS as e:
+        raise InvalidImageError(f"Invalid image file: {e}") from e
 
     # Check aspect ratio
     width, height = img.size
     aspect_ratio = width / height
     if not (MIN_ASPECT_RATIO <= aspect_ratio <= MAX_ASPECT_RATIO):
-        raise ValueError(
+        raise ImageRejectedError(
             "Image must be reasonably square — no panoramas or skyscrapers."
         )
 

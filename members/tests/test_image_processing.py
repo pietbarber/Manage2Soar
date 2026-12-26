@@ -159,6 +159,56 @@ class TestGenerateProfileThumbnails:
 
         assert "invalid image" in str(exc_info.value).lower()
 
+    def test_undecodable_file_raises_invalid_image_error(self):
+        """The error is a ValueError subclass, which MemberAdmin relies on."""
+        from members.utils.image_processing import InvalidImageError
+
+        buffer = BytesIO(b"not an image file")
+        buffer.name = "fake.jpg"
+
+        with pytest.raises(InvalidImageError) as exc_info:
+            generate_profile_thumbnails(buffer)
+
+        assert isinstance(exc_info.value, ValueError)
+
+    def test_aspect_ratio_raises_image_rejected_error(self):
+        """The aspect-ratio rule has its own ValueError subclass."""
+        from members.utils.image_processing import ImageRejectedError
+
+        with pytest.raises(ImageRejectedError) as exc_info:
+            generate_profile_thumbnails(create_test_image(900, 300))
+
+        assert isinstance(exc_info.value, ValueError)
+
+    @pytest.mark.parametrize("error", [TypeError, IndexError])
+    def test_decoder_errors_pillow_uses_for_malformed_files_are_invalid_image(
+        self, monkeypatch, error
+    ):
+        """Pillow raises these while decoding some malformed files, such as
+        a TIFF whose strip offset has the wrong type."""
+        from members.utils.image_processing import InvalidImageError
+
+        def fail(self, *args, **kwargs):
+            raise error("malformed data")
+
+        monkeypatch.setattr(Image.Image, "convert", fail)
+
+        with pytest.raises(InvalidImageError):
+            generate_profile_thumbnails(create_test_image(400, 400))
+
+    def test_error_unrelated_to_the_image_data_is_not_reported_as_invalid_image(
+        self, monkeypatch
+    ):
+        """A bug or resource failure while decoding must surface as itself."""
+
+        def fail(self, *args, **kwargs):
+            raise AttributeError("unexpected bug")
+
+        monkeypatch.setattr(Image.Image, "convert", fail)
+
+        with pytest.raises(AttributeError, match="unexpected bug"):
+            generate_profile_thumbnails(create_test_image(400, 400))
+
     def test_handles_file_seek(self):
         """Should handle files that have already been read."""
         uploaded = create_test_image(400, 400)
