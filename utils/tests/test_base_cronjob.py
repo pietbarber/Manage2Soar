@@ -326,7 +326,9 @@ class TestBaseCronJobCommand(TransactionTestCase):
         )
 
         mock_stdout = StringIO()
-        self.command.handle(verbosity=1, stdout=OutputWrapper(mock_stdout))
+        # The run did not happen, so it must not look like a success (#1326).
+        with pytest.raises(CommandError, match="did not run"):
+            self.command.handle(verbosity=1, stdout=OutputWrapper(mock_stdout))
 
         output = mock_stdout.getvalue()
         assert "⏸️" in output  # Skip emoji

@@ -78,7 +78,7 @@ The `CronJobLock` model is the foundation of the distributed CronJob system that
 2. **Attempt Lock Creation**: Try to create a new lock record with the job name
 3. **Handle Conflicts**: If a lock already exists, check if it's expired
 4. **Replace Expired Locks**: If expired, update the existing lock with new pod information
-5. **Fail Gracefully**: If an active lock exists, skip execution and log the conflict
+5. **Fail Visibly**: If an active lock exists, do not execute the job and exit non-zero (`CommandError`, "did not run"), so the scheduler shows the run as failed
 
 #### Lock Release Flow
 

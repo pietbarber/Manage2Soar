@@ -3,6 +3,7 @@ from io import StringIO
 from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -79,7 +80,9 @@ class BaseCronJobCommandTest(TransactionTestCase):
         out = StringIO()
 
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
-            call_command("test_cronjob", "--verbosity=2", stdout=out)
+            # The run did not happen, so it must not exit cleanly (#1326).
+            with self.assertRaisesMessage(CommandError, "did not run"):
+                call_command("test_cronjob", "--verbosity=2", stdout=out)
 
         output = out.getvalue()
         self.assertIn("⏸️ Job test_cronjob is already running on other-pod-123", output)
