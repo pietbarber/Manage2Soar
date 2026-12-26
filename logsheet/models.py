@@ -69,7 +69,9 @@ class Flight(models.Model):
     duration is cleared. ``computed_duration`` returns the stored value and
     otherwise recomputes from the two times (wrapping past midnight, ignoring
     results over 12 hours). That includes rows where ``save()`` discarded the
-    duration, and the rental cost is computed from it.
+    duration, so it is for display. The rental cost uses the stored duration
+    and, without one, a recomputed duration only when ``save()`` would have
+    accepted the times (``_billable_duration``).
 
     A towplane and tow pilot are only expected when ``requires_tow`` is true,
     that is when ``launch_method`` is a tow and the towplane is not one of
@@ -330,7 +332,8 @@ class Flight(models.Model):
                 - free_rental is True (explicitly marked as free)
                 - is_retrieve is True AND site config waive_rental_fee_on_retrieve is True
                 - glider has no rental rate
-            None: If glider is not set or duration cannot be computed.
+            None: If glider is not set or there is no billable duration
+                (see ``_billable_duration``).
 
         Note:
             Instance-level caching of SiteConfiguration via _site_config_cache helps
@@ -347,7 +350,7 @@ class Flight(models.Model):
             if config and config.waive_rental_fee_on_retrieve:
                 return Decimal("0.00")
 
-        duration = self.computed_duration
+        duration = self._billable_duration()
 
         if not self.glider or not duration:
             return None
@@ -475,27 +478,44 @@ class Flight(models.Model):
                 return delta
         return None
 
+    def _duration_from_times(self):
+        """Return the duration ``save()`` stores for the current times.
+
+        ``None`` when either time is missing, or when the landing time is 16
+        hours or more earlier on the clock than the launch time, which is
+        taken as bad data.
+        """
+        if not (self.launch_time and self.landing_time):
+            return None
+        launch_dt = datetime.combine(date.today(), self.launch_time)
+        land_dt = datetime.combine(date.today(), self.landing_time)
+
+        # Handle overnight flights (if landing before launch)
+        if land_dt < launch_dt:
+            if (launch_dt - land_dt).total_seconds() < 16 * 3600:
+                land_dt += timedelta(days=1)
+            else:
+                # probably a bad duration, so throw it away
+                return None
+
+        return land_dt - launch_dt
+
+    def _billable_duration(self):
+        """Return the duration that rental is charged on, or ``None``.
+
+        The stored duration when there is one. Otherwise the recomputed
+        ``computed_duration``, for rows whose duration was never stored, but
+        only when ``save()`` would have accepted the times: a duration it
+        discarded as bad data is not billed (issue #1277).
+        """
+        if self.duration is not None:
+            return self.duration
+        if self._duration_from_times() is None:
+            return None
+        return self.computed_duration
+
     def save(self, *args, **kwargs):
-        if self.launch_time and self.landing_time:
-            launch_dt = datetime.combine(date.today(), self.launch_time)
-            land_dt = datetime.combine(date.today(), self.landing_time)
-
-            # Handle overnight flights (if landing before launch)
-            if land_dt < launch_dt:
-                if (
-                    launch_dt - land_dt
-                ).total_seconds() < 16 * 3600:  # < 16 hours difference
-                    land_dt += timedelta(days=1)
-                else:
-                    # probably a bad duration, so throw it away
-                    self.duration = None
-                    super().save(*args, **kwargs)
-                    return
-
-            self.duration = land_dt - launch_dt
-        else:
-            self.duration = None
-
+        self.duration = self._duration_from_times()
         super().save(*args, **kwargs)
 
     split_with = models.ForeignKey(
