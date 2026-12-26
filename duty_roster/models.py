@@ -1,3 +1,41 @@
+"""Models for the duty roster app.
+
+The models fall into these groups:
+
+- Scheduling inputs per member: ``MemberBlackout``, ``DutyPreference``,
+  ``DutyPairing`` and ``DutyAvoidance``.
+- Configurable roles: ``DutyRoleDefinition``, its
+  ``DutyQualificationRequirement`` rows and ``MemberDutyQualification``.
+- The roster itself: ``DutyAssignment``, one row per operations day, and its
+  ``DutyAssignmentRole`` rows.
+- Requests tied to a day: ``InstructionSlot``, ``OpsIntent`` and
+  ``GliderReservation``.
+- Duty swaps: ``DutySwapRequest`` and ``DutySwapOffer``.
+- ``DutyRosterMessage``, the single announcement shown on the calendar.
+
+Side effects to know about before editing:
+
+- ``DutyRosterMessage.save`` sanitizes ``content`` with ``bleach`` and then
+  runs ``full_clean``. ``DutySwapOffer.save`` recomputes
+  ``is_blackout_conflict`` for a swap offer that has a proposed date.
+- The conflict checks for a reservation are in ``GliderReservation.clean``;
+  ``GliderReservationForm.save`` runs ``full_clean`` before saving.
+- Receivers in ``duty_roster.signals`` are connected to two models here.
+  Saving a ``DutyAssignment`` refreshes the ``DutyAssignmentRole`` rows that
+  mirror its crew columns (skipped when ``update_fields`` names none of
+  them), and deleting one closes, after commit, the open swap requests for
+  that date and the pending swap offers proposing it, unless a row for the
+  date exists again by then. Saving an ``InstructionSlot``, including through
+  ``accept`` and ``reject``, can send e-mail to instructors or the student
+  and clears a cached pending count.
+- ``DutyAssignmentRole`` and ``InstructionSlot`` rows are deleted with their
+  ``DutyAssignment``. ``DutySwapRequest``, ``OpsIntent`` and
+  ``GliderReservation``, among others, refer to a day by date only, so
+  nothing cascades to them.
+- ``duty_roster.apps`` does not import the receivers under some management
+  commands, ``migrate`` and ``loaddata`` among them.
+"""
+
 import re
 from decimal import Decimal
 

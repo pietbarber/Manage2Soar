@@ -1,3 +1,38 @@
+"""Duty roster generation: the scheduler entry point and the legacy algorithm.
+
+``generate_roster`` is the entry point. It reads
+``SiteConfiguration.use_ortools_scheduler`` and, when that is set, calls
+``duty_roster.ortools_scheduler.generate_roster_ortools``; if that raises it
+logs the error and falls back to the legacy scheduler in this module.
+``generate_roster_legacy`` runs the legacy scheduler directly. The result is a
+list of dicts with ``date``, ``slots`` (role to member id or ``None``) and
+``diagnostics``. Nothing in this module writes ``DutyAssignment`` rows;
+``duty_roster.views.propose_roster`` keeps the result as a draft and publishes
+it.
+
+The legacy scheduler takes the Saturdays and Sundays of the range that are
+inside the operational season and not in ``exclude_dates``, fills roles in
+order of scarcity, and picks each member with ``random.choices``, weighted by
+the member's role percentage and tripled for a ``DutyPairing`` with someone
+already on that day, so two runs can give different rosters. Eligibility takes
+into account, among other things, blackouts, avoidances, ``dont_schedule`` and
+``scheduling_suspended``, the assignment cap for the range, the weekend-double
+opt-in and who held the role on the previous duty day.
+
+Things to know before editing:
+
+- ``duty_roster.ortools_scheduler`` imports helpers from this module, some at
+  module level, so this module imports it only inside ``generate_roster``.
+  ``_saturday_anchor`` duplicates ``ortools_scheduler._weekend_key`` for the
+  same reason.
+- Operational season bounds are cached per year in a module-level dict for the
+  life of the process. ``clear_operational_season_cache`` empties it and also
+  deletes the cached default assignment cap from the Django cache.
+- ``diagnose_empty_slot`` explains an unfilled slot with its own version of
+  the eligibility checks, so a change to the legacy eligibility rules usually
+  needs a matching change there.
+"""
+
 import calendar
 import logging
 import random

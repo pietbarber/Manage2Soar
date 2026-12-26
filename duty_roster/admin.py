@@ -1,3 +1,10 @@
+"""Django admin registrations for the duty roster models.
+
+Each registered admin class mixes in ``utils.admin_helpers.AdminHelperMixin``
+and supplies an ``admin_helper_message``. ``DutyQualificationRequirement`` is
+editable both on its own and inline under ``DutyRoleDefinition``.
+"""
+
 from django.contrib import admin
 from django.urls import reverse
 

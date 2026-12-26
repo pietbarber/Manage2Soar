@@ -1,3 +1,10 @@
+"""Django application configuration for the duty roster app.
+
+``ready`` imports ``duty_roster.signals`` to connect its receivers, unless
+``makemigrations``, ``migrate``, ``collectstatic`` or ``loaddata`` appears in
+``sys.argv``.
+"""
+
 import sys
 
 from django.apps import AppConfig

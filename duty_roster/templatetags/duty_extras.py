@@ -1,3 +1,12 @@
+"""Template tags and filters for the duty calendar templates.
+
+``get_roster_message`` returns ``DutyRosterMessage.get_message()``, which is
+``None`` unless there is an active message with content, and
+``contact_field_is_shared`` reads the ``shared`` entry returned by
+``members.utils.permissions.contact_field_visibility``. ``dict_get`` is also
+defined, identically, in ``roster_extras``.
+"""
+
 from django import template
 
 from duty_roster.models import DutyRosterMessage

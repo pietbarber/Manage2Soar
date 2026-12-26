@@ -1,3 +1,17 @@
+"""Cron command that cancels tomorrow's unconfirmed ad-hoc operations day.
+
+Built on ``BaseCronJobCommand``. The job returns without doing anything unless
+the club-local hour is 23. In that hour it looks for a ``DutyAssignment``
+dated tomorrow with ``is_scheduled`` and ``is_confirmed`` both false, e-mails
+the members mailing list and then deletes the row. The e-mail is sent first,
+so an exception while sending leaves the day in place. Deleting the row
+triggers the ``post_delete`` receiver in ``duty_roster.signals`` that closes
+open swap requests for the date.
+
+With ``--dry-run`` the hour check still applies; the job logs what it would
+cancel and neither sends mail nor deletes.
+"""
+
 from datetime import timedelta
 
 from django.template.loader import render_to_string

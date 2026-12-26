@@ -1,3 +1,23 @@
+"""E-mail helpers for the duty roster: shared settings and roster notices.
+
+``get_email_config`` and ``get_mailing_list`` work out the from address, club
+name, roster URL and mailing-list addresses used by this module and by other
+duty roster code that sends mail.
+
+``notify_ops_status`` sends the ad-hoc operations day e-mails to the members
+mailing list and sends nothing for a scheduled day. With neither a tow pilot
+nor a duty officer it sends the "proposed" e-mail, unless ``is_rescind`` is
+set. With both, and the day not yet confirmed, it sets ``is_confirmed``, saves
+the assignment and sends the "confirmed" e-mail, so calling it can write to
+the database.
+
+``send_roster_published_notifications`` sends each member in one of the
+assignments' crew columns who has an e-mail address one message per call
+listing their duties, with one ICS attachment per duty. A failure to send to
+one member is collected in the returned ``errors`` list and does not stop
+the others.
+"""
+
 from collections import defaultdict
 from datetime import date
 

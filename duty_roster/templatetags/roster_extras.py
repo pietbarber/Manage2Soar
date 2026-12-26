@@ -1,3 +1,9 @@
+"""Template filters for the roster proposal page.
+
+``get_member_name`` runs one ``Member`` query per call. ``dict_get`` is also
+defined, identically, in ``duty_extras``.
+"""
+
 import json
 
 from django import template

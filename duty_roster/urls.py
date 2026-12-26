@@ -1,3 +1,10 @@
+"""URL routes for the duty roster app, under the ``duty_roster`` namespace.
+
+Swap request and offer routes are served by ``duty_roster.views_swap``, glider
+reservation routes by ``duty_roster.views_reservation``, and the rest by
+``duty_roster.views``.
+"""
+
 from django.urls import path
 
 from . import views, views_reservation, views_swap

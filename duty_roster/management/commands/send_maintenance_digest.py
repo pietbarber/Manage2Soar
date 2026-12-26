@@ -1,3 +1,12 @@
+"""Cron command that e-mails open maintenance issues to aircraft meisters.
+
+Built on plain ``BaseCommand``, so it has no job lock and no ``--dry-run``. It
+puts every unresolved ``logsheet.MaintenanceIssue``, grounded ones first, into
+one e-mail addressed to the ``AircraftMeister`` members, where they have an
+e-mail address, of the aircraft those issues belong to. Nothing is sent when
+there are no unresolved issues or no such recipients.
+"""
+
 from django.core.management.base import BaseCommand
 from django.template.loader import render_to_string
 

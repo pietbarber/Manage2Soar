@@ -1,3 +1,34 @@
+"""Forms for the duty roster app.
+
+Covers blackouts and duty preferences, day crew edits, instruction requests
+and responses, swap requests and offers, glider reservations and the roster
+message. Several forms take the acting member (and, for instruction and swap
+forms, the assignment, role, date or parent request) as constructor keyword
+arguments instead of fields, and set them on the instance in ``save``.
+
+Things to know before editing:
+
+- ``DutyPreferenceForm.clean`` zeroes the percentage of any role the member
+  does not hold or that is left out of ``scheduled_roles``, sets a sole
+  remaining role to 100, and requires the percentages to total 0 or 99-100. It
+  also requires ``suspended_reason`` with ``dont_schedule``. ``pair_with`` and
+  ``avoid_with`` are not model fields; ``views.blackout_manage`` stores them
+  as ``DutyPairing`` and ``DutyAvoidance`` rows.
+- ``InstructionRequestForm.save`` with ``commit=True`` writes through
+  ``update_or_create``, so an existing cancelled slot for the same assignment
+  and student is reused. On reuse it resets ``created_at`` and calls
+  ``duty_roster.signals.send_student_signup_notification`` itself, because the
+  ``post_save`` receiver sends that notice only for a newly created row.
+- ``GliderReservationForm.clean`` checks the reservation limits from
+  ``SiteConfiguration`` under row locks; the reservation views run
+  ``is_valid`` and ``save`` inside one ``transaction.atomic`` block. ``save``
+  with ``commit=True`` locks the glider row, runs ``full_clean`` and saves.
+  On a ``ValidationError`` or ``IntegrityError`` it adds an error to the form
+  and returns the instance without saving instead of raising, so callers
+  have to check ``form.errors`` afterwards (when editing, ``pk`` is already
+  set).
+"""
+
 import calendar
 from datetime import date
 

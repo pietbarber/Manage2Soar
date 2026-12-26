@@ -1,3 +1,20 @@
+"""Role resolution for duty scheduling: enabled roles, labels and eligibility.
+
+``RoleResolutionService`` answers, for one ``SiteConfiguration``, which role
+keys are in use, what a role is called and which members are eligible for it.
+While ``enable_dynamic_duty_roles`` is off, the enabled roles come from the
+``schedule_*`` flags and eligibility is
+``duty_roster.utils.roles.member_has_role``.
+
+While it is on, active ``DutyRoleDefinition`` rows supply the roles, with the
+flags as the fallback when there are none. A member is then eligible for a
+role when they meet each of its required ``DutyQualificationRequirement``
+rows; a ``MemberDutyQualification`` counts when ``is_qualified`` is set and it
+has not expired. A role with no active definition, or with no required rows,
+falls back to ``member_has_role`` (on the definition's ``legacy_role_key``
+when it has one). A requirement of an unrecognised type matches nobody.
+"""
+
 from __future__ import annotations
 
 import logging
