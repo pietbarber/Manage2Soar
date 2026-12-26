@@ -6,7 +6,7 @@ This document describes the notifications emitted by the `instructors` app.
 
 - InstructionReport created or updated: when an instructor files or edits an instruction report for a student a notification is created for the student. The notification message includes the instructor's display name and the report date. The notification links to the student's instruction record page anchored to the recorded date (for example `/instructors/instruction-record/<member_id>/#flight-2025-10-11`) so the student sees the report within the full site layout.
 
-- GroundInstruction created or updated: when ground instruction is logged a notification is created for the student. The message includes the instructor and date and links to the student's member view when available.
+- GroundInstruction created or updated: when ground instruction is logged a notification is created for the student. The message includes the instructor and date and links to the student's instruction record page anchored to the session date (for example `/instructors/instruction-record/<member_id>/#ground-2025-10-11`).
 
 - MemberQualification created or updated: when a qualification is awarded a notification is created for the member. The message includes the qualification name, awarding instructor (if any) and date. It links to the member's profile when available.
 
@@ -48,7 +48,7 @@ This means the reminder date window aligns with the club's local calendar day ra
 ### Email recipients
 
 - **TO**: The student receives the instruction report email
-- **CC**: If an "instructors" mailing list exists (configured via the MailingList model in siteconfig), all subscribers are CC'd on the email. This allows the instructor team to stay informed of all instruction activities.
+- **CC**: The instructors list address is CC'd on the email: `settings.INSTRUCTORS_MAILING_LIST` if it is set to a full e-mail address, otherwise `instructors@<domain_name>`. The alias itself is CC'd and the mail server expands it. This allows the instructor team to stay informed of all instruction activities.
 
 ### Email content
 
@@ -64,14 +64,14 @@ The instruction report email includes:
 
 Email delivery is automatic and requires no configuration beyond:
 1. Valid SiteConfiguration with `domain_name` set (used for from address and URLs)
-2. Optional: "instructors" MailingList for CC functionality
+2. Optional: `INSTRUCTORS_MAILING_LIST` setting to override the CC address
 
 ### Implementation
 
 - **Utility function**: `instructors/utils.py::send_instruction_report_email()`
 - **Templates**: `instructors/templates/instructors/emails/instruction_report.html` and `.txt`
 - **View integration**: Called from `fill_instruction_report()` view after successful save
-- **Tests**: `instructors/tests/test_instruction_report_email.py` (13 tests)
+- **Tests**: `instructors/tests/test_instruction_report_email.py`
 
 ## Deduplication rules
 
@@ -86,6 +86,6 @@ Earlier the notification linked to the instruction-report detail view (which in 
 ## Tests and behavior
 
 - Unit tests live in `instructors/tests/test_instructor_notifications.py` and assert notification creation and dedupe behavior.
-- The tests explicitly call the signal handlers in order to avoid import ordering issues during test collection; the handlers are also registered via the app's `ready()` lifecycle and a defensive import in `instructors/__init__.py`.
+- The tests explicitly call the signal handlers in order to avoid import ordering issues during test collection; the handlers are also registered via the app's `ready()` lifecycle.
 
 If you change the notification text or link format, update the tests accordingly.

@@ -61,39 +61,39 @@ erDiagram
         int duty_officer_percent
         int ado_percent
         int towpilot_percent
+        int commercial_pilot_percent
         decimal max_assignments_per_month
         bool allow_weekend_double
     }
 
     DutyPairing {
         int id PK
-        int member_a FK
-        int member_b FK
-        string reason
-        datetime created_at
-        datetime updated_at
+        int member FK
+        int pair_with FK
     }
 
     DutyAvoidance {
         int id PK
         int member FK
-        int avoid_member FK
-        string reason
-        datetime created_at
-        datetime updated_at
+        int avoid_with FK
     }
 
     DutyAssignment {
         int id PK
-        date date
-        int airfield FK
-        int duty_officer FK
-        int assistant_duty_officer FK
-        int instructor FK
-        int tow_pilot FK
+        date date "unique"
+        int location FK "nullable"
+        int duty_officer FK "nullable"
+        int assistant_duty_officer FK "nullable"
+        int instructor FK "nullable"
+        int surge_instructor FK "nullable"
+        int tow_pilot FK "nullable"
+        int surge_tow_pilot FK "nullable"
+        int commercial_pilot FK "nullable"
+        bool surge_notified
+        bool tow_surge_notified
+        bool is_scheduled
+        bool is_confirmed
         text notes
-        datetime created_at
-        datetime updated_at
     }
 
     InstructionSlot {
@@ -101,7 +101,8 @@ erDiagram
         int assignment FK
         int student FK
         int instructor FK
-        string student_note
+        json instruction_types
+        string student_notes
         string instructor_note
         string status
         string instructor_response
@@ -117,6 +118,8 @@ erDiagram
         date original_date
         string request_type
         int direct_request_to FK
+        string dynamic_role_key
+        string dynamic_role_label
         text notes
         bool is_emergency
         string status
@@ -222,7 +225,7 @@ Members declare blackout dates through the duty roster UI. The roster generator 
 - `dont_schedule` / `scheduling_suspended` (BooleanField): Scheduling controls
 - `suspended_reason` (CharField): Explanation when scheduling is suspended
 - `last_duty_date` (DateField): Last assigned duty date
-- `instructor_percent`, `duty_officer_percent`, `ado_percent`, `towpilot_percent` (PositiveIntegerField): Role allocation profile
+- `instructor_percent`, `duty_officer_percent`, `ado_percent`, `towpilot_percent`, `commercial_pilot_percent` (PositiveIntegerField): Role allocation profile
 - `max_assignments_per_month` (DecimalField): Assignment-rate cap
 - `allow_weekend_double` (BooleanField): Allows both Saturday and Sunday assignments
 
@@ -237,17 +240,11 @@ Members configure availability and assignment preferences through their profile.
 
 **Key Features:**
 - Bidirectional relationship between two members
-- Reason field to document why pairing is beneficial
 - Roster generator attempts to honor pairings when possible
 
 **Fields:**
-- `member_a` (FK to Member): First member in pairing
-- `member_b` (FK to Member): Second member in pairing
-- `reason` (TextField): Explanation for the pairing request
-- `created_at`, `updated_at`: Audit timestamps
-
-**Constraints:**
-- `unique_together`: Ensures only one pairing record per member combination
+- `member` (FK to Member): Member expressing the preference
+- `pair_with` (FK to Member): Member they would like to work with
 
 **Usage:**
 Members can request to be paired with specific members (e.g., mentor/mentee, preferred working relationships). Roster generator treats this as a soft constraint.
@@ -260,17 +257,11 @@ Members can request to be paired with specific members (e.g., mentor/mentee, pre
 
 **Key Features:**
 - Allows members to request non-assignment with another member
-- Reason field for documentation
-- Roster generator respects these as hard constraints
+- Roster generator respects these as hard constraints, applied in both directions
 
 **Fields:**
 - `member` (FK to Member): The member requesting the avoidance
-- `avoid_member` (FK to Member): The member to avoid being scheduled with
-- `reason` (TextField): Explanation for the avoidance request
-- `created_at`, `updated_at`: Audit timestamps
-
-**Constraints:**
-- `unique_together`: Ensures only one avoidance record per member pair
+- `avoid_with` (FK to Member): The member to avoid being scheduled with
 
 **Usage:**
 Members can request to not be scheduled with specific members. This is treated as a hard constraint by the roster generator to maintain harmonious operations.
@@ -289,16 +280,18 @@ Members can request to not be scheduled with specific members. This is treated a
 
 **Fields:**
 - `date` (Date): The operational date
-- `airfield` (FK to Airfield): The airfield for this assignment
+- `location` (FK to Airfield, nullable): The airfield for this assignment
 - `duty_officer` (FK to Member): Assigned Duty Officer
 - `assistant_duty_officer` (FK to Member): Assigned Assistant Duty Officer
 - `instructor` (FK to Member): Assigned Instructor
 - `tow_pilot` (FK to Member): Assigned Tow Pilot
+- `surge_instructor`, `surge_tow_pilot`, `commercial_pilot` (FK to Member): Additional crew
+- `surge_notified`, `tow_surge_notified` (BooleanField): Whether the surge e-mails have been sent
+- `is_scheduled`, `is_confirmed` (BooleanField): Scheduled versus ad-hoc day, and whether the day is confirmed
 - `notes` (TextField): Additional notes or special instructions
-- `created_at`, `updated_at`: Audit timestamps
 
 **Constraints:**
-- `unique_together`: One assignment per date/airfield combination
+- `date` is unique: one assignment row per operational day
 
 **Related Models:**
 - `InstructionSlot` (reverse FK): Instruction requests for this duty day
@@ -315,23 +308,24 @@ Created by roster generator or manually by Duty Officers. Viewed by members to s
 **Key Features:**
 - Student requests instruction for a specific duty day
 - Instructor can accept or reject requests
-- Tracks status workflow (requested → confirmed/cancelled)
+- Tracks status workflow (pending → confirmed/waitlist/cancelled)
 - Links to specific DutyAssignment for coordination
 
 **Fields:**
 - `assignment` (FK to DutyAssignment): The duty day for instruction
 - `student` (FK to Member): Student requesting instruction
 - `instructor` (FK to Member): Instructor assigned (null until accepted)
-- `student_note` (TextField): Student's note about their request
+- `instruction_types` (JSONField): List of instruction types requested
+- `student_notes` (TextField): Student's note about their request
 - `instructor_note` (TextField): Instructor's response note
-- `status` (CharField): Current status (requested, confirmed, cancelled)
-- `instructor_response` (CharField): Instructor's decision (null, accepted, rejected)
+- `status` (CharField): Current status (pending, confirmed, waitlist, cancelled)
+- `instructor_response` (CharField): Instructor's decision (pending, accepted, rejected)
 - `instructor_response_at` (DateTime): When instructor responded
 - `created_at`, `updated_at`: Audit timestamps
 
 **Choices:**
-- Status: requested, confirmed, cancelled
-- Instructor Response: null (pending), accepted, rejected
+- Status: pending, confirmed, waitlist, cancelled
+- Instructor Response: pending, accepted, rejected
 
 **Constraints:**
 - `unique_together`: One request per student per duty day
@@ -341,7 +335,7 @@ Created by roster generator or manually by Duty Officers. Viewed by members to s
 - `reject(note)`: Instructor rejects the request
 
 **Workflow:**
-1. Student creates instruction request (status=requested)
+1. Student creates instruction request (status=pending)
 2. Instructor reviews and accepts/rejects
 3. On accept: instructor assigned, status=confirmed
 4. On reject: status=cancelled with note
@@ -365,7 +359,8 @@ Students request instruction through the duty roster UI. Instructors see pending
 
 **Fields:**
 - `requester` (FK to Member): Member requesting the swap
-- `role` (CharField): Role needing coverage (DO, ADO, INSTRUCTOR, TOW)
+- `role` (CharField): Role needing coverage (DO, ADO, INSTRUCTOR, TOW, DYNAMIC)
+- `dynamic_role_key`, `dynamic_role_label`: Identify the configurable role when `role` is `DYNAMIC`
 - `original_date` (Date): The duty date needing coverage
 - `request_type` (CharField): "general" or "direct"
 - `direct_request_to` (FK to Member): Target member for direct requests
@@ -377,7 +372,7 @@ Students request instruction through the duty roster UI. Instructors see pending
 - `fulfilled_at` (DateTime): When an offer was accepted
 
 **Choices:**
-- Roles: Duty Officer (DO), Assistant Duty Officer (ADO), Instructor (INSTRUCTOR), Tow Pilot (TOW)
+- Roles: Duty Officer (DO), Assistant Duty Officer (ADO), Instructor (INSTRUCTOR), Tow Pilot (TOW), Dynamic Role (DYNAMIC)
 - Request Types: general, direct
 - Status: open, fulfilled, cancelled, expired
 
@@ -455,7 +450,7 @@ Members respond to swap requests by making offers. Cover offers are simpler (jus
 **Purpose:** Captures member availability and operational intentions for specific dates.
 
 **Key Features:**
-- Multi-select activities (instruction, club glider, private glider, tow pilot, glider pilot)
+- Multi-select activities (club single-seater, club two-seater, guest, private glider, FAA practical test)
 - Optional glider specification
 - Free-form notes for additional context
 - Used for operational planning and resource allocation
@@ -469,11 +464,13 @@ Members respond to swap requests by making offers. Cover offers are simpler (jus
 - `created_at`: When intent was declared
 
 **Activity Choices:**
-- instruction: Instruction
-- club: Club glider
-- private: Private glider
-- towpilot: Tow Pilot
-- glider_pilot: Glider Pilot
+- club_single: Fly Club Single-Seater
+- club_two: Fly Club Two-Seater
+- guest: Fly with Guest
+- private: Fly Private Glider
+- faa_practical_test: FAA Practical Test
+
+Legacy keys (`club`, `towpilot`, `glider_pilot`, `instruction`) are still labelled for older records.
 
 **Constraints:**
 - `unique_together`: One intent record per member per date
@@ -532,7 +529,7 @@ Members declare their operational intent for upcoming flying days. Helps Duty Of
 4. Members declare intent → OpsIntent provides operational planning visibility
 
 ## See Also
-- [Duty Roster README](../README.md) - Overview and usage
+- [Duty Roster README](README.md) - Overview and usage
 - [Roster Generator](management.md) - Automated roster generation
 - [Views Documentation](views.md) - UI and workflows
-- [Workflows: Duty Operations](../../docs/workflows/duty-operations.md) - Business processes
+- [Workflows: Duty Operations](../../docs/workflows/05-duty-roster-workflow.md) - Business processes

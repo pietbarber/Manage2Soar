@@ -4,91 +4,7 @@
 
 ## Database Schema
 
-```mermaid
-erDiagram
-    Member ||--o{ MemberBlackout : blackouts
-    Member ||--o{ DutyPreference : preferences  
-    Member ||--o{ DutyAssignment : assignments
-    Member ||--o{ InstructionSlot : instructor
-    Member ||--o{ DutySwapRequest : requester
-    Member ||--o{ DutySwapOffer : offerer
-    Member ||--o{ OpsIntent : creator
-
-    MemberBlackout {
-        int id PK
-        int member_id FK
-        date start_date
-        date end_date
-        text reason
-        boolean approved
-    }
-
-    DutyPreference {
-        int id PK
-        int member_id FK
-        string role_type
-        int preference_level
-        text notes
-        boolean active
-    }
-
-    DutyAssignment {
-        int id PK
-        date date
-        int duty_officer_id FK
-        int assistant_duty_officer_id FK
-        int instructor_id FK
-        int surge_instructor_id FK
-        int tow_pilot_id FK
-        int surge_tow_pilot_id FK
-        int location_id FK
-        boolean is_scheduled
-        boolean is_confirmed
-        text notes
-    }
-
-    InstructionSlot {
-        int id PK
-        int assignment_id FK
-        int student_id FK
-        int instructor_id FK
-        string status
-        string instructor_response
-        text instructor_note
-    }
-
-    DutySwapRequest {
-        int id PK
-        int original_assignment_id FK
-        int requester_id FK
-        text reason
-        string status
-        datetime created_at
-    }
-
-    DutySwapOffer {
-        int id PK
-        int swap_request_id FK
-        int offerer_id FK
-        int offered_assignment_id FK
-        string status
-        datetime created_at
-    }
-
-    OpsIntent {
-        int id PK
-        date ops_date
-        int creator_id FK
-        string status
-        text description
-        datetime created_at
-        boolean finalized
-    }
-
-    DutyAssignment ||--o{ InstructionSlot : instruction_slots
-    DutyAssignment ||--o{ DutySwapRequest : swap_requests
-    DutySwapRequest ||--o{ DutySwapOffer : offers
-```
+See the entity relationship diagram in [models.md](models.md#entity-relationship-diagram).
 
 The **Duty Roster** app manages scheduling and assignments for Duty Officers (DO), Assistant Duty Officers (ADO), and other operational roles. It integrates with members, logsheet, and notification systems to ensure smooth club operations.
 
@@ -101,44 +17,46 @@ The **Duty Roster** app manages scheduling and assignments for Duty Officers (DO
 ## Quick Start
 
 1. Log in as a member or rostermeister.
-2. Visit `/duty_roster/` to view your assignments or the full calendar.
+2. Visit `/duty_roster/calendar/` to view your assignments or the full calendar.
 3. Rostermeisters can generate, edit, or publish rosters via the admin or web interface.
 
 ---
 
 ## Pages & Permissions
 
-- `duty_roster.views.duty_calendar` (all members, calendar view)
+- `duty_roster.views.roster_home` (landing page)
+- `duty_roster.views.duty_calendar_view` (all members, calendar view)
+- `duty_roster.views.calendar_day_detail` (day detail)
 - `duty_roster.views.blackout_manage` (members, manage blackout dates)
 - `duty_roster.views.propose_roster` (rostermeisters, propose/generate roster)
-- `duty_roster.views.duty_list` (all members, list view)
-- `duty_roster.views.duty_detail` (all members, assignment detail)
 
 ---
 
 ## URL Patterns
 
-- `/duty_roster/` – calendar view
+- `/duty_roster/` – landing page
+- `/duty_roster/calendar/` and `/duty_roster/calendar/<year>/<month>/` – calendar view
+- `/duty_roster/calendar/day/<year>/<month>/<day>/` – day detail
 - `/duty_roster/blackout/` – manage blackout dates
-- `/duty_roster/propose/` – propose/generate roster (rostermeister only)
-- `/duty_roster/list/` – list of all assignments
-- `/duty_roster/<pk>/` – assignment detail
+- `/duty_roster/propose-roster/` – propose/generate roster (rostermeister only)
 
 ---
 
 ## Core Models
 
-- **DutyAssignment**: assignment of a member to a DO/ADO role on a specific date
-- **BlackoutDate**: member-submitted unavailable dates
-- **DutyRoster**: a published or draft roster for a period
-- **DutyRole**: defines roles (DO, ADO, etc.)
+- **DutyAssignment**: one row per operations day, holding the members assigned to each duty role
+- **MemberBlackout**: member-submitted unavailable dates
+- **DutyPreference**: per-member scheduling preferences
+- **DutyRoleDefinition**: defines configurable roles
+
+See [models.md](models.md) for details of the main models.
 
 ---
 
 ## Implementation Notes
 
-- **Templates:** `templates/duty_roster/` (calendar, list, blackout, propose)
-- **Models:** `duty_roster/models.py` (see database schema above)
+- **Templates:** `duty_roster/templates/duty_roster/` (calendar, blackout, propose)
+- **Models:** `duty_roster/models.py` (see [models.md](models.md))
 - **Admin:** all core models are editable via Django admin
 - **Permissions:** only rostermeisters can generate or edit rosters; all can view
 - **Roster Generation:** see `duty_roster/roster_generator.py` for logic

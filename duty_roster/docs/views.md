@@ -30,7 +30,7 @@ This document describes the main view functions in `duty_roster/views.py` and th
 
 ## Helper Functions
 
-- **generate_calendar(year, month)**: Helper to build the calendar data structure.
+- **generate_calendar(year, month)**: Helper to build the calendar data structure (nested inside `blackout_manage`).
 - **get_adjacent_months(year, month)**: Returns previous/next month for navigation.
 - **maybe_notify_surge_instructor/towpilot(day_date)**: Notifies surge instructors/towpilots if needed.
 - **is_rostermeister(user)**: Checks if a user has rostermeister privileges.

@@ -7,30 +7,32 @@ This page documents the management commands available in the `duty_roster` app. 
 ## Commands
 
 ### 1. `generate_duty_roster`
-Generates a new duty roster for a specified date range, using member preferences and blackout dates.
+Prototype command that prints a duty roster for one month, using member preferences and blackout dates.
 
 **Usage:**
 ```bash
-python manage.py generate_duty_roster --start YYYY-MM-DD --end YYYY-MM-DD
+python manage.py generate_duty_roster <year> <month>
 ```
-- `--start`: Start date for the roster (required)
-- `--end`: End date for the roster (required)
+- `year`: Year for the roster (positional integer, required)
+- `month`: Month for the roster (positional integer, required)
+
+**Known issue:** the command currently fails at runtime with a `TypeError`, because it imports its own module instead of the roster generator. Use the Propose Roster page (`/duty_roster/propose-roster/`) instead.
 
 ---
 
 ### 2. `import_duty_constraints`
-Imports duty constraints (e.g., blackout dates, preferences) from a CSV or JSON file.
+Imports duty preferences, pairings, avoidances and blackout dates from a legacy `membership.json` export (JSON only). Each record is matched to the member with the closest display name (fuzzy match); records with no close match are skipped with a warning.
 
 **Usage:**
 ```bash
-python manage.py import_duty_constraints <file.csv>
+python manage.py import_duty_constraints <membership.json>
 ```
-- `<file.csv>`: Path to the constraints file
+- `<membership.json>`: Path to the legacy JSON file
 
 ---
 
 ### 3. `backfill_duty_preferences`
-Backfills or updates member duty preferences based on historical assignments or other logic.
+Creates a `DutyPreference` for each active member who has none, setting 25% for every duty role flag the member holds (instructor, duty officer, assistant duty officer, tow pilot). Members holding none of those flags get no record, and existing preferences are left untouched.
 
 **Usage:**
 ```bash
@@ -58,11 +60,12 @@ Sends pre-operation reminder emails to members assigned to upcoming duty days.
 ```bash
 python manage.py send_duty_preop_emails
 ```
+- `--date YYYY-MM-DD`: Target date for the pre-op report (optional)
 
 ---
 
 ### 6. `send_maintenance_digest`
-Sends a digest email summarizing recent or upcoming maintenance issues to relevant members.
+Sends a summary of all unresolved maintenance issues (grounded aircraft first) to the aircraft meisters of the affected gliders and towplanes. No email is sent when there are no open issues.
 
 **Usage:**
 ```bash

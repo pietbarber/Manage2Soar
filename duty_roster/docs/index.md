@@ -2,7 +2,7 @@
 
 [→ Duty Roster AppConfig (apps.py)](apps.md) | [→ Management Commands](management.md) | [→ Views](views.md)
 
-See [README.md](README.md) for database schema diagrams.
+See [models.md](models.md#entity-relationship-diagram) for the database schema diagram.
 
 The **Duty Roster** app manages scheduling and assignments for Duty Officers (DO), Assistant Duty Officers (ADO), and other operational roles. It integrates with members, logsheet, and notification systems to ensure smooth club operations.
 
@@ -15,44 +15,46 @@ The **Duty Roster** app manages scheduling and assignments for Duty Officers (DO
 ## Quick Start
 
 1. Log in as a member or rostermeister.
-2. Visit `/duty_roster/` to view your assignments or the full calendar.
+2. Visit `/duty_roster/calendar/` to view your assignments or the full calendar.
 3. Rostermeisters can generate, edit, or publish rosters via the admin or web interface.
 
 ---
 
 ## Pages & Permissions
 
-- `duty_roster.views.duty_calendar` (all members, calendar view)
+- `duty_roster.views.roster_home` (landing page)
+- `duty_roster.views.duty_calendar_view` (all members, calendar view)
+- `duty_roster.views.calendar_day_detail` (day detail)
 - `duty_roster.views.blackout_manage` (members, manage blackout dates)
 - `duty_roster.views.propose_roster` (rostermeisters, propose/generate roster)
-- `duty_roster.views.duty_list` (all members, list view)
-- `duty_roster.views.duty_detail` (all members, assignment detail)
 
 ---
 
 ## URL Patterns
 
-- `/duty_roster/` – calendar view
+- `/duty_roster/` – landing page
+- `/duty_roster/calendar/` and `/duty_roster/calendar/<year>/<month>/` – calendar view
+- `/duty_roster/calendar/day/<year>/<month>/<day>/` – day detail
 - `/duty_roster/blackout/` – manage blackout dates
-- `/duty_roster/propose/` – propose/generate roster (rostermeister only)
-- `/duty_roster/list/` – list of all assignments
-- `/duty_roster/<pk>/` – assignment detail
+- `/duty_roster/propose-roster/` – propose/generate roster (rostermeister only)
 
 ---
 
 ## Core Models
 
-- **DutyAssignment**: assignment of a member to a DO/ADO role on a specific date
-- **BlackoutDate**: member-submitted unavailable dates
-- **DutyRoster**: a published or draft roster for a period
-- **DutyRole**: defines roles (DO, ADO, etc.)
+- **DutyAssignment**: one row per operations day, holding the members assigned to each duty role
+- **MemberBlackout**: member-submitted unavailable dates
+- **DutyPreference**: per-member scheduling preferences
+- **DutyRoleDefinition**: defines configurable roles
+
+See [models.md](models.md) for details of the main models.
 
 ---
 
 ## Implementation Notes
 
-- **Templates:** `templates/duty_roster/` (calendar, list, blackout, propose)
-- **Models:** `duty_roster/models.py` (see database schema in README.md)
+- **Templates:** `duty_roster/templates/duty_roster/` (calendar, blackout, propose)
+- **Models:** `duty_roster/models.py` (see database schema in models.md)
 - **Admin:** all core models are editable via Django admin
 - **Permissions:** only rostermeisters can generate or edit rosters; all can view
 - **Roster Generation:** see `duty_roster/roster_generator.py` for logic
@@ -77,9 +79,9 @@ The **Duty Roster** app manages scheduling and assignments for Duty Officers (DO
 
 ## Development Tips
 
-- To add a new assignment: use admin or `/duty_roster/propose/`
+- To add a new assignment: use admin or `/duty_roster/propose-roster/`
 - To update blackout dates: use `/duty_roster/blackout/`
-- To regenerate a roster: use `/duty_roster/propose/` (rostermeister only)
+- To regenerate a roster: use `/duty_roster/propose-roster/` (rostermeister only)
 - Roster logic is in `roster_generator.py` for customization
 
 ---

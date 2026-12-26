@@ -167,9 +167,9 @@ Comprehensive test suite for the written test attempt deletion functionality, co
 
 #### Permission Tests
 
-- **`test_staff_can_delete_attempt`**
+- **`test_unrelated_staff_retains_attempt_deletion_access`**
   - Verifies staff users can delete any written test attempt
-  - Tests proper redirect to student instruction record after deletion
+  - Asserts a redirect response and that the attempt is deleted
 
 - **`test_instructor_can_delete_own_attempt`**
   - Tests that grading instructors can delete attempts they graded
@@ -230,7 +230,7 @@ The test suite was expanded to support new UX improvements for written test resu
 - **Implementation**: Validates that InstructionReport.report_text contains an HTML link to the test result
 
 ### Administrative Deletion Features
-- **New Test Class**: `WrittenTestDeleteTests` (8 comprehensive tests)
+- **New Test Class**: `WrittenTestDeleteTests`
 - **Purpose**: Complete coverage of the new deletion functionality for instructors and staff
 - **Security Model**:
   - Staff can delete any attempt
@@ -268,7 +268,7 @@ The test suite was expanded to support new UX improvements for written test resu
 ```bash
 # Run all knowledgetest tests
 python -m pytest knowledgetest/tests -v
-python -m pytest knowledgetest/test_quiz_flow.py -v
+python -m pytest knowledgetest/tests/test_quiz_flow.py -v
 
 # Run specific test class
 python -m pytest knowledgetest/tests/test_attempt_lifecycle.py::SnapshotGradingTests -v
