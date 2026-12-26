@@ -81,7 +81,7 @@ graph TB
 
 The CronJob system is deployed in production Kubernetes with:
 
-- **6 Scheduled Jobs**: Running daily, weekly, and monthly
+- **Scheduled Jobs**: Defined in the root [k8s-cronjobs.yaml](../../k8s-cronjobs.yaml) (from every 10 minutes to monthly); the main commands are described in [README_CronJobs.md](../README_CronJobs.md)
 - **2 Pod Replicas**: High availability with distributed coordination  
 - **PostgreSQL Locking**: Database-level synchronization
 - **Resource Management**: CPU/memory limits and monitoring

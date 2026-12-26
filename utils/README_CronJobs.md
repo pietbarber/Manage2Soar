@@ -8,11 +8,11 @@ This directory contains a distributed CronJob system that runs scheduled tasks a
 ### Distributed Locking
 - **CronJobLock Model**: PostgreSQL-based locking using unique constraints
 - **Pod Identification**: Each pod identified by hostname for debugging
-- **Lock Expiration**: Automatic cleanup of stale locks (24-hour expiration)
+- **Lock Expiration**: A lock expires after the command's `max_execution_time` (default 1 hour); an expired lock is replaced on the next run
 - **Graceful Failures**: Commands handle database connectivity issues gracefully
 
 ### Base Command Framework
-All CronJob commands inherit from `BaseCronJobCommand` which provides:
+Most scheduled commands inherit from `BaseCronJobCommand` (`send_duty_preop_emails` and `send_maintenance_digest` are plain `BaseCommand`s, not built on it), which provides:
 - ✅ Distributed locking mechanism
 - ✅ Structured logging with emojis
 - ✅ Dry-run support for testing
@@ -21,6 +21,8 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 - ✅ Graceful shutdown handling
 
 ## Scheduled Commands
+
+The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ansible GKE template `infrastructure/ansible/roles/gke-deploy/templates/k8s-cronjobs.yml.j2`, and `m2s_scheduled_jobs` in `infrastructure/ansible/roles/m2s-app/defaults/main.yml` (single-host systemd timers). Unless noted otherwise, the commands below are scheduled in all three.
 
 ### Daily Commands
 
@@ -43,7 +45,7 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 - **Recipients**: Tomorrow's duty officers
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
-- **Note**: Existing command, converted to use new framework
+- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
 
 #### `notify_pending_sprs` (7:00 AM UTC)
 - **Purpose**: Send one consolidated reminder email per instructor for missing Student Progress Reports from the most recent finalized flying day with pending reports, scanning back up to `--max-days`
@@ -51,6 +53,7 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
 - **Note**: UTC-first schedule until tenant-specific timezone support exists; by default the command looks back only within its `--max-days` bound
+- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 #### `expire_ad_hoc_days` (every 15 minutes; retries during club-local 11 PM)
 - **Purpose**: Expire unconfirmed ad-hoc duty assignments for tomorrow at the night-before deadline
@@ -64,12 +67,12 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 #### `notify_late_sprs` (Monday 10:00 AM UTC)
 - **Purpose**: Escalating notifications for overdue Student Progress Reports
 - **Escalation Levels**:
-  - 7 days: Friendly reminder
-  - 14 days: Gentle nudge with supervisor CC
-  - 21 days: Firm reminder with chief instructor CC
-  - 25 days: Urgent notice with board CC
-  - 30+ days: FINAL notice with all leadership CC
-- **Recipients**: Flight instructors, escalates to leadership
+  - 7 days: NOTICE
+  - 14 days: REMINDER
+  - 21 days: WARNING
+  - 25 days: URGENT (subject prefixed `URGENT:`)
+  - 30+ days: FINAL (subject prefixed `FINAL NOTICE:`)
+- **Recipients**: The instructor only (email plus an in-app notification); nobody is CC'd
 - **Frequency**: Weekly
 - **Timeout**: 20 minutes
 - **Testing**: Found 1 FINAL level overdue SPR in production data
@@ -79,20 +82,22 @@ All CronJob commands inherit from `BaseCronJobCommand` which provides:
 - **Recipients**: Maintenance team
 - **Frequency**: Weekly (Sunday)
 - **Timeout**: 10 minutes
-- **Note**: Existing command, uses new framework
+- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
+- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 ### Monthly Commands
 
 #### `report_duty_delinquents` (1st of month 7:00 AM UTC)
 - **Purpose**: Report actively flying members not performing duty obligations
 - **Analysis**: Cross-correlates flight activity with duty participation
-- **Recipients**: Board and duty officers
+- **Recipients**: Member managers
 - **Frequency**: Monthly (1st of month)
 - **Timeout**: 30 minutes
 - **Testing**: Found 19 delinquent members in production data
 - **Parameters**:
   - `--lookback-months=12`: Flight activity window (default: 12)
-  - `--min-flights=1`: Minimum flights to be considered active (default: 1)
+  - `--min-flights=3`: Minimum flights to be considered active (default: 3)
+  - `--min-membership-months=3`: Months of membership before the duty obligation begins (default: 3)
 
 ## Deployment
 
@@ -126,7 +131,8 @@ All CronJobs use the `manage2soar-env` secret which should contain:
 - `EMAIL_HOST_USER`: SMTP username
 - `EMAIL_HOST_PASSWORD`: SMTP password
 - `SECRET_KEY`: Django secret key
-- `GOOGLE_APPLICATION_CREDENTIALS`: Set to `/app/skyline-soaring-storage.json`
+
+`GOOGLE_APPLICATION_CREDENTIALS` is not part of that secret: most jobs in the manifest set it directly to `/app/gcp-credentials.json`, a file mounted from the `gcp-sa-key` secret.
 
 ### Resources
 - **Light Commands** (notifications, emails): 64Mi RAM, 50m CPU
@@ -168,13 +174,12 @@ All commands have been tested with production data:
 - Monitor resource usage
 
 ### Logging
-All commands use structured logging:
+Commands built on `BaseCronJobCommand` log the start and end of each run; the lock lines appear only with `--verbosity=2`:
 ```
-🔒 [notify_aging_logsheets] Acquired lock for pod: skylinesoaring-deployment-abc123
-📊 [notify_aging_logsheets] Found 1 aging logsheets requiring notification
-📧 [notify_aging_logsheets] Sent notification to duty officer: John Doe
-✅ [notify_aging_logsheets] Command completed successfully in 2.34s
-🔓 [notify_aging_logsheets] Released lock
+🔒 Acquired lock for notify_aging_logsheets
+🚀 Starting notify_aging_logsheets on pod <pod-id>
+✅ Completed notify_aging_logsheets in 2.34s
+🔓 Released lock for notify_aging_logsheets
 ```
 
 ### Alerts

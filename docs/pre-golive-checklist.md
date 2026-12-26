@@ -16,7 +16,7 @@ This checklist should be completed **before** the actual go-live cutover.
   - [ ] Backup retention policy configured (30 days minimum)
   - [ ] Point-in-time recovery tested
   - [ ] Database credentials stored in Ansible Vault
-  - [ ] Connection pooling configured (pgbouncer)
+  - [ ] Persistent database connections configured (`DB_CONN_MAX_AGE`)
 
 - [ ] **DNS & Domain**
   - [ ] DNS records prepared for skylinesoaring.org
@@ -66,7 +66,7 @@ This checklist should be completed **before** the actual go-live cutover.
   - [ ] All CronJobs deployed and scheduled
   - [ ] Distributed locking working across pods
   - [ ] Test duty roster email CronJob
-  - [ ] Test analytics aggregation jobs
+  - [ ] Test outbox processors (finalization email, stats dump)
   - [ ] Verify CronJob logs are accessible
 
 ## Data Migration & Content

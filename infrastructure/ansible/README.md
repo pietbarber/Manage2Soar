@@ -171,10 +171,12 @@ Edit `inventory/single_host.yml`:
 
 ```yaml
 all:
-  hosts:
-    m2s-server:
-      ansible_host: your-server-ip-or-hostname
-      ansible_user: your-ssh-user
+  children:
+    single_host:
+      hosts:
+        m2s-server:
+          ansible_host: your-server-ip-or-hostname
+          ansible_user: your-ssh-user
 ```
 
 ### Step 4: Configure Variables
@@ -513,11 +515,11 @@ sudo -u m2s /opt/m2s/manage.sh createsuperuser
 ### View Logs
 
 ```bash
-# Gunicorn/Django
-journalctl -u gunicorn -f
+# Gunicorn
+sudo tail -f /var/log/m2s/gunicorn-error.log
 
 # NGINX
-tail -f /var/log/nginx/access.log
+tail -f /var/log/nginx/m2s_access.log
 
 # Application
 tail -f /var/log/m2s/django.log

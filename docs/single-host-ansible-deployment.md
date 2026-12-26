@@ -153,7 +153,7 @@ graph TB
 
 **Features:**
 - Latest PostgreSQL 17 from official repo
-- MD5 password authentication for local connections
+- SCRAM-SHA-256 password authentication for local connections
 - Automated daily backups to `/var/backups/postgresql/`
 - 7-day backup retention policy
 - Performance tuning via `postgresql.conf`
@@ -270,7 +270,7 @@ graph TB
 
     subgraph "Data Security"
         SSL[TLS 1.2+<br/>Let's Encrypt]
-        BACKUP[Daily Backups<br/>30-day retention]
+        BACKUP[Daily Backups<br/>7-day retention]
         PERMS[File Permissions<br/>Least privilege]
     end
 
@@ -294,7 +294,7 @@ graph TB
 | **Best For** | Small-medium clubs | Large clubs, multiple tenants |
 | **Storage** | Local filesystem | Google Cloud Storage |
 | **SSL** | Let's Encrypt | GCP Managed Certs |
-| **Deployment** | Ansible | kubectl + GitHub Actions |
+| **Deployment** | Ansible | Ansible (`gcp-app-deploy.yml`) |
 
 ## File Locations
 
@@ -303,8 +303,9 @@ graph TB
 ```
 /opt/m2s/
 ├── app/                    # Django application code
+│   └── .env                # Environment configuration
 ├── venv/                   # Python virtual environment
-├── .env                    # Environment configuration
+├── manage.sh               # manage.py wrapper script
 └── gunicorn.conf.py       # Gunicorn configuration
 ```
 
@@ -328,13 +329,13 @@ graph TB
 
 /var/log/
 ├── m2s/
-│   └── django.log         # Application logs
-├── nginx/
-│   ├── access.log
-│   └── error.log
-└── gunicorn/
-    ├── access.log
-    └── error.log
+│   ├── django.log         # Application logs
+│   ├── gunicorn-access.log
+│   ├── gunicorn-error.log
+│   └── cron.log           # Scheduled job output
+└── nginx/
+    ├── m2s_access.log
+    └── m2s_error.log
 ```
 
 ### Backups
@@ -355,18 +356,18 @@ sudo systemctl status postgresql nginx gunicorn
 # Restart application (after code changes)
 sudo systemctl restart gunicorn
 
-# View Django logs
-journalctl -u gunicorn -f
+# View Django and Gunicorn logs
+sudo tail -f /var/log/m2s/gunicorn-error.log /var/log/m2s/django.log
 
 # View NGINX logs
-tail -f /var/log/nginx/access.log
+tail -f /var/log/nginx/m2s_access.log
 ```
 
 ### Scheduled Django Jobs
 
-The `m2s-app` role installs and enables nine `m2s-*.timer` systemd timers,
+The `m2s-app` role installs and enables ten scheduled-job `m2s-*.timer` systemd timers,
 matching the active GKE CronJobs: session cleanup, aging logsheet alerts,
-finalization-email and stats-dump outbox processors, pre-operation and
+club obligation reminders, finalization-email and stats-dump outbox processors, pre-operation and
 instructor emails, ad-hoc day expiration, late SPR alerts, and the monthly
 duty delinquent report. They run as the app user with the same `.env` as
 Gunicorn. Schedules use UTC regardless of the host timezone, and missed runs

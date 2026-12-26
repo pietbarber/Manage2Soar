@@ -419,7 +419,7 @@ postgresql://m2s_ssc:PASSWORD@35.123.45.67:5432/m2s_ssc?sslmode=require
 ### View Vault Secrets
 
 ```bash
-ansible-vault view group_vars/gcp_database/vault.yml \
+ansible-vault view group_vars/gcp_provisioner/vault.yml \
   --vault-password-file ~/.ansible_vault_pass
 ```
 
@@ -435,7 +435,7 @@ ansible-vault view group_vars/gcp_database/vault.yml \
 
 2. Add password to vault:
    ```bash
-   ansible-vault edit group_vars/gcp_database/vault.yml
+   ansible-vault edit group_vars/gcp_provisioner/vault.yml
    # Add: vault_postgresql_password_newclub: "generated-password"
    ```
 
@@ -518,7 +518,9 @@ sudo -u postgres psql m2s_ssc < backup.sql
 
 5. **Check PostgreSQL logs**:
    ```bash
-   sudo tail -f /var/log/postgresql/postgresql-17-main.log
+   # The role writes daily log files under the data directory
+   sudo ls /var/lib/postgresql/17/main/log/
+   sudo tail -f /var/lib/postgresql/17/main/log/postgresql-$(date +%F).log
    ```
 
 ### VM Provisioning Fails
