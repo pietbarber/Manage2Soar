@@ -1,3 +1,22 @@
+"""Import written-test categories and questions from the legacy database.
+
+Connects with ``psycopg2`` to ``settings.DATABASES["legacy"]``, using client
+encoding ``WIN1252``, and reads the ``qcodes`` and ``test_contents`` tables.
+The command defines no options of its own and has no dry-run mode.
+
+Categories are created when missing, before the transaction opens. Questions
+are then handled in one ``transaction.atomic()`` block that first locks the
+``QuestionIdSequence`` row and, at the end, raises its counter to the highest
+``qnum`` handled if the counter is lower. A row whose category is unknown is
+skipped with a message. A question whose ``qnum`` already exists keeps its
+content, but its ``updated_by`` is reset to the member whose
+``legacy_username`` matches, or to null when none does; that save runs the
+``post_save`` receiver in ``knowledgetest.signals``.
+
+"Legacy import complete." is written from a ``finally`` block, so it is also
+printed when an error is raised while reading or importing.
+"""
+
 # knowledgetest/management/commands/import_legacy_tests.py
 from datetime import datetime, time, timezone
 

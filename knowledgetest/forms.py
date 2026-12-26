@@ -1,3 +1,19 @@
+"""Forms for submitting, building and editing written tests.
+
+``TestSubmissionForm`` parses the JSON answer payload from the quiz page into
+a mapping of question number to letter; checking those answers against the
+test is left to the view.
+
+``QuestionForm`` is the question-bank editor form. Its ``clean()`` passes the
+HTML fields through ``sanitize_member_html`` before its own empty-content
+checks, and its hidden ``original_last_updated`` field carries the token for
+the stale-edit check made in ``QuestionEditView``.
+
+``TestBuilderForm`` queries the database when instantiated: it adds one
+``weight_<code>`` field per ``QuestionCategory``, limited to that category's
+count of non-retired questions. ``instructors.views`` uses this form too.
+"""
+
 import html
 import json
 import re

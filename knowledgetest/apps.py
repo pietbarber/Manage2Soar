@@ -1,3 +1,10 @@
+"""Django application configuration for the written-test app.
+
+``ready()`` imports ``knowledgetest.signals``, which connects its receiver,
+unless ``sys.argv`` contains ``makemigrations``, ``migrate``,
+``collectstatic`` or ``loaddata``.
+"""
+
 import sys
 
 from django.apps import AppConfig

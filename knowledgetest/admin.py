@@ -1,3 +1,18 @@
+"""Django admin registrations for the written-test app.
+
+Registers test templates (with their questions inline), question categories,
+questions, attempts, answers and test presets. ``QuestionIdSequence`` and
+``WrittenTestAssignment`` are not registered.
+
+Saving a question here stamps ``updated_by`` and ``last_updated``; saving an
+existing one also runs the ``post_save`` receiver in ``knowledgetest.signals``.
+The attempt admin shows the attempt's fields read-only, including the question
+snapshot, except ``instructor``; its answers appear as a read-only inline.
+``TestPresetAdmin`` takes its add, change and delete permissions from
+``knowledgetest.permissions`` instead of Django's default add, change and
+delete model permissions.
+"""
+
 from django.contrib import admin
 from django.db import models
 from django.utils.html import format_html

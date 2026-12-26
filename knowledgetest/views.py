@@ -1,3 +1,34 @@
+"""Views for written tests: building, taking, results and the question bank.
+
+Taking a test has two steps. ``WrittenTestStartView`` creates an in-progress
+``WrittenTestAttempt`` holding a snapshot of the template's questions
+(``build_question_snapshot``). ``WrittenTestSubmitView`` locks that attempt
+and grades it against the snapshot, not the live question bank. Answers,
+score, completion of a pending assignment and the ``InstructionReport`` entry
+are written in one transaction; the report is created when an assignment was
+completed and the template has a creator. Completion notifications are
+created after that transaction, and their failures are logged.
+
+``CreateWrittenTestView`` builds a template of at most 50 questions drawn
+from non-retired questions. Unless the chosen student is the requesting user,
+it also creates a ``WrittenTestAssignment`` and a ``Notification``, and sends
+an assignment e-mail when the student has an address; notification and e-mail
+failures are logged and leave the test in place. ``instructors.views`` defines
+a separate view with the same class name and imports helpers from this module,
+``get_presets`` among them.
+
+Deleting a pending assignment also tries to delete its template when no
+other assignment refers to it; an attempt on that template blocks both
+deletions (``PROTECT``).
+
+The question-bank views share ``QuestionBankAccessMixin``. A new question
+takes its ``qnum`` from ``QuestionIdSequence`` under a row lock, an edit is
+rejected with a 409 when ``last_updated`` no longer matches the token the
+form was loaded with, and retiring sets ``is_retired`` instead of deleting.
+Saving an edit, or changing the retired state, runs the ``post_save``
+receiver in ``knowledgetest.signals``.
+"""
+
 import json
 import logging
 from datetime import timedelta

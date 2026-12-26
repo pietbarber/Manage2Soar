@@ -1,3 +1,24 @@
+"""Models for the written-test app: question bank, tests, attempts, presets.
+
+The question bank is ``QuestionCategory`` and ``Question``, with
+``QuestionIdSequence`` as the allocator for ``Question.qnum``. A test is a
+``WrittenTestTemplate`` with ordered questions; ``WrittenTestAssignment``
+gives one to a student, and ``WrittenTestAttempt`` with its
+``WrittenTestAnswer`` rows records a sitting. ``TestPreset`` stores
+per-category question counts for the test builder.
+
+``Question.save()`` raises the ``QuestionIdSequence`` counter when it is
+behind, on each save, and saving an existing ``Question`` runs the
+``post_save`` receiver in ``knowledgetest.signals`` when that module is
+loaded. An attempt carries its own copy of the questions in
+``question_snapshot``, taken when it is started; the field is null on
+attempts that predate snapshots. Attempts protect their template and
+student from deletion, and answers protect their question.
+
+Custom permissions checked by ``knowledgetest.views`` and
+``knowledgetest.permissions`` are declared in these models' ``Meta`` classes.
+"""
+
 from decimal import Decimal
 
 from django.conf import settings

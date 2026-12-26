@@ -1,3 +1,22 @@
+"""Signal receivers for the written-test app.
+
+A ``post_save`` receiver on ``Question`` creates a ``Notification`` for each
+active instructor (``Member.instructor`` and ``is_active``) when an existing
+question is saved; a newly created question is skipped. It runs for any such
+``save()``, including the question-bank edit and retire views, the Django
+admin and re-runs of ``import_legacy_tests``. The notification links to the
+question bank, searched for that question.
+
+A user who already has an undismissed notification containing the same key
+(question number, updater name and the receiver's clock time to the
+second) gets no second one.
+Exceptions in the receiver are logged and not re-raised, and the receiver
+does nothing when the ``notifications`` app cannot be imported.
+
+``KnowledgetestConfig.ready()`` imports this module, except under the
+commands listed in ``knowledgetest.apps``.
+"""
+
 import logging
 
 from django.db.models.signals import post_save
