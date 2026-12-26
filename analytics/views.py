@@ -1,3 +1,18 @@
+"""The analytics dashboard view.
+
+Access to ``dashboard`` is limited by a local ``user_passes_test`` check
+to superusers and to users whose ``membership_status`` is one of the
+active statuses. The view reads its
+ranges from the query string (``start``/``end`` years,
+``util_start``/``util_end`` ISO dates, and ``all=1`` to include logsheets
+that are not finalized), calls the functions in ``analytics.queries`` and
+renders ``analytics/dashboard.html``.
+
+The results go into the context both as flat variables and as the nested
+``analytics_data`` dict, which the template emits with ``json_script`` for
+the charts.
+"""
+
 # analytics/views.py
 from datetime import date, datetime
 from typing import Any, Dict, cast

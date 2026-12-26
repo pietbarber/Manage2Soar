@@ -1,3 +1,5 @@
+"""App configuration for the ``analytics`` app."""
+
 from django.apps import AppConfig
 
 

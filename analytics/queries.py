@@ -1,3 +1,26 @@
+"""Read-only aggregate queries behind the analytics dashboard.
+
+Each public function returns a plain dict of chart data and is called by
+``analytics.views.dashboard``. The data comes from
+``logsheet.models.Flight`` and ``Logsheet``, with member names looked up by
+``_display_name_map``; nothing here writes to the database.
+
+Shared conventions:
+
+- A flight is counted only when both ``launch_time`` and ``landing_time``
+  are set (``LANDED_ONLY``), and is dated by its logsheet's ``log_date``.
+- ``finalized_only=True``, the default, restricts results to finalized
+  logsheets (``FINALIZED_ONLY`` for flight queries).
+- Durations use ``Flight.duration`` and fall back to landing time minus
+  launch time.
+- Duty-officer day counts (``duty_days_by_member``) and "scheduled" day
+  counts come from the crew fields on ``Logsheet``, not from flights;
+  ``combined_duty_days_vs_actual`` counts a day from either source.
+
+``__all__`` names a single function, but the view reaches the others as
+attributes of the module.
+"""
+
 # --- IMPORTS ---
 from collections import defaultdict
 from datetime import date, timedelta
