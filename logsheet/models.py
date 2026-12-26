@@ -68,8 +68,8 @@ class Flight(models.Model):
     as a landing after midnight; a larger gap is taken as bad data and the
     duration is cleared. ``computed_duration`` returns the stored value and
     otherwise recomputes from the two times (wrapping past midnight, ignoring
-    results over 12 hours). That includes rows where ``save()`` discarded the
-    duration, and the rental cost is computed from it.
+    results over 12 hours). The fallback is for display and compatibility;
+    rental billing uses only the validated, stored duration.
 
     A towplane and tow pilot are only expected when ``requires_tow`` is true,
     that is when ``launch_method`` is a tow and the towplane is not one of
@@ -347,7 +347,9 @@ class Flight(models.Model):
             if config and config.waive_rental_fee_on_retrieve:
                 return Decimal("0.00")
 
-        duration = self.computed_duration
+        # Never bill from computed_duration: it can reconstruct a duration
+        # that Flight.save() deliberately rejected as implausible.
+        duration = self.duration
 
         if not self.glider or not duration:
             return None
