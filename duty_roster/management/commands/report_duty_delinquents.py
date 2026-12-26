@@ -1,3 +1,24 @@
+"""Cron command that reports members who fly but have not done duty.
+
+Built on ``BaseCronJobCommand``. A member is reported when they have an active
+membership status, joined more than ``--min-membership-months`` ago (or have
+no join date), have at least ``--min-flights`` flights as pilot on finalized
+logsheets within ``--lookback-months``, are kept by
+``apply_duty_delinquent_exemptions``, and did no duty in that period. Duty
+here means appearing as instructor or tow pilot on a flight, or in a crew role
+on a logsheet, where the logsheet is finalized; ``DutyAssignment`` rows are
+not consulted. A month is counted as 30 days.
+
+When anyone is found, the report is e-mailed to the members flagged
+``member_manager`` who have an active status and an e-mail address, or to a
+hard-coded fallback address when there are none, and a ``Notification`` is
+created for each of those members. With ``--dry-run`` the job logs the
+recipients and the members found and sends nothing.
+
+``duty_roster.views.duty_delinquents_detail`` has its own version of the duty
+check; a change to the rules here probably belongs there too.
+"""
+
 from datetime import timedelta
 
 from django.conf import settings

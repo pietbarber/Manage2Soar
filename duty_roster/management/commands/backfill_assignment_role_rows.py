@@ -1,3 +1,12 @@
+"""Management command that syncs ``DutyAssignmentRole`` rows from crew columns.
+
+Calls ``DutyAssignment.sync_role_rows_from_legacy_fields`` on each duty
+assignment, which creates, updates or deletes the role rows that mirror the
+fixed crew columns and leaves rows for other role keys alone. With
+``--dry-run`` it prints a line per assignment and writes nothing. Built on
+plain ``BaseCommand``.
+"""
+
 from django.core.management.base import BaseCommand
 
 from duty_roster.models import DutyAssignment

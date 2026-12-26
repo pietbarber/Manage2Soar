@@ -1,3 +1,16 @@
+"""Cron command that expires open swap requests whose duty date has passed.
+
+Built on ``BaseCronJobCommand``. It collects each ``DutySwapRequest`` with
+status ``open`` and an ``original_date`` before the club's current date, then
+locks and handles them one at a time, each in its own transaction: the request
+becomes ``expired``, its pending offers become ``auto_declined``, and
+``duty_roster.views_swap.send_request_expired_notifications`` runs on commit.
+A request that is no longer open once locked is skipped.
+
+With ``--dry-run`` the rows are still locked and counted, but nothing is saved
+and no notification is queued.
+"""
+
 from datetime import timedelta
 
 from django.db import transaction

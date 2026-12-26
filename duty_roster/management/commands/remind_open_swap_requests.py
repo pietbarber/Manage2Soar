@@ -1,3 +1,11 @@
+"""Cron command that sends reminder e-mails for open duty swap requests.
+
+Built on ``BaseCronJobCommand``. The work is done by
+``duty_roster.views_swap.send_periodic_open_swap_reminder_notifications``,
+called with the club's current date and the ``--dry-run`` flag; this command
+logs the outcome.
+"""
+
 from datetime import timedelta
 
 from duty_roster.views_swap import send_periodic_open_swap_reminder_notifications

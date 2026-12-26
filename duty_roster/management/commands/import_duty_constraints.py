@@ -1,3 +1,17 @@
+"""Management command that imports duty constraints from a legacy JSON file.
+
+Reads a list of member records from the given file. For each record whose
+``name`` fuzzy-matches a member's ``full_display_name`` (``difflib``, cutoff
+0.85) it updates or creates the ``DutyPreference`` and adds ``DutyPairing``,
+``DutyAvoidance`` and ``MemberBlackout`` rows with ``get_or_create``; other
+records are skipped with a warning. ``dont_schedule`` is overwritten from the
+file on each run, and a ``max_assignments_per_month`` of 0 or ``None`` is set
+to 2.
+
+There is no ``--dry-run`` and no transaction around the import, so a failure
+part-way leaves the earlier records imported. Built on plain ``BaseCommand``.
+"""
+
 import difflib
 import json
 from datetime import datetime

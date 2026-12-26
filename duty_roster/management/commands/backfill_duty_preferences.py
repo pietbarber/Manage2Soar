@@ -1,3 +1,11 @@
+"""Management command that creates default ``DutyPreference`` rows.
+
+For each member with ``is_active`` set and no ``DutyPreference``, creates one
+with 25 percent for each of the instructor, duty officer, assistant duty
+officer and tow pilot roles the member holds. A member holding none of those
+roles gets no row. There is no ``--dry-run``. Built on plain ``BaseCommand``.
+"""
+
 from django.core.management.base import BaseCommand
 
 from duty_roster.models import DutyPreference

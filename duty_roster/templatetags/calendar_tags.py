@@ -1,3 +1,8 @@
+"""Template filter that splits a sequence of days into week-long chunks.
+
+``make_week_chunks`` pads the last chunk with ``None`` to seven entries.
+"""
+
 # duty_roster/templatetags/calendar_tags.py
 
 from calendar import Calendar

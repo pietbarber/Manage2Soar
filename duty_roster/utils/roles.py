@@ -1,3 +1,11 @@
+"""Role predicates for duty roster code.
+
+``member_has_role`` reads the attribute of the same name on ``Member``, except
+that ``commercial_pilot`` means a ``glider_rating`` of ``commercial``.
+``commercial_duty_enabled`` says whether the commercial pilot duty role is in
+use for a ``SiteConfiguration``.
+"""
+
 from members.models import Member
 
 

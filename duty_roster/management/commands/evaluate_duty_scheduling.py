@@ -1,3 +1,26 @@
+"""Management command that scores roster generation on a synthetic season.
+
+Calls ``generate_duty_dataset`` with ``flush`` to build synthetic members
+under ``--username-prefix``, then runs ``generate_roster`` over 1 March to 15
+December of ``--year`` in chunks of ``--chunk-months``. Each chunk is saved as
+``DutyAssignment`` rows before the next one is generated, so later chunks see
+the earlier workload. The metrics are written to stdout as text or, with
+``--json``, as JSON. Built on plain ``BaseCommand``.
+
+Things to know before editing or running it:
+
+- The work runs in one transaction that is rolled back at the end unless
+  ``--keep-data`` is given. Inside it the command sets
+  ``SiteConfiguration.use_ortools_scheduler`` from ``--scheduler``, blanks the
+  operational season periods, and creates a ``SiteConfiguration`` if there is
+  none.
+- It raises ``CommandError`` when an active member exists outside the
+  synthetic username prefix.
+- Avatar files written for synthetic members are outside the transaction; the
+  command deletes the ones created by the run when the data is not kept. A
+  file written with ``--output`` is not removed by the rollback.
+"""
+
 import calendar
 import json
 import time

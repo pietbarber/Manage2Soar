@@ -1,3 +1,42 @@
+"""Views for the duty calendar, day crews, instruction and roster generation.
+
+This module serves the app landing page, the duty calendar and day detail,
+flight-intent sign-up, ad-hoc operations days, crew sign-up and rescind, day
+crew editing, instruction requests and instructor responses, surge instructor
+and surge tow pilot volunteering, filling empty roster roles, the preferences
+and blackouts page, roster proposal and publishing, the duty delinquents
+report and the roster message editor. Swap views are in
+``duty_roster.views_swap`` and reservation views in
+``duty_roster.views_reservation``.
+
+Things to know before editing:
+
+- Many views send e-mail as a side effect, with ``send_mail`` directly,
+  through ``duty_roster.utils.email.notify_ops_status`` or through the
+  ``_notify_*`` helpers. Saving an ``InstructionSlot`` or deleting a
+  ``DutyAssignment`` here also runs the receivers in
+  ``duty_roster.signals``.
+- The proposed roster is kept in the session under ``proposed_roster``, with
+  its date range and removed dates under separate keys. A GET of
+  ``propose_roster`` generates a new draft and replaces the stored one, and
+  ``update_roster_slot`` edits the stored draft.
+- Publishing deletes the ``DutyAssignment`` rows in the draft's date range and
+  creates the days again from the draft, in one transaction, and afterwards
+  sends the calendar-invite e-mails through
+  ``send_roster_published_notifications``. The delete cascades to rows that
+  hang off the old assignments, ``InstructionSlot`` among them.
+- Several of the crew sign-up and rescind views change the ``DutyAssignment``
+  under ``select_for_update`` and call ``notify_ops_status`` after the
+  transaction. ``volunteer_fill_role`` claims an empty slot with a conditional
+  ``QuerySet.update`` instead, which sends no ``post_save``, so that write
+  does not refresh the ``DutyAssignmentRole`` mirror.
+- ``get_surge_thresholds`` and other readers here cache the
+  ``SiteConfiguration`` under the ``siteconfig_instance`` cache key for 60
+  seconds.
+- ``duty_delinquents_detail`` has its own version of the duty check used by
+  the ``report_duty_delinquents`` command.
+"""
+
 import calendar
 import json
 import logging
