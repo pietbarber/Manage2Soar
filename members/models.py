@@ -366,39 +366,55 @@ class MemberTag(models.Model):
         return self.display_label
 
 
-#########################
-# Member Model
-
-# Extends Django's AbstractUser to represent a club member.
-# Includes personal information, contact details, SSA membership info,
-# club roles, and membership status.
-
-# Fields:
-# - middle_initial: optional middle initial
-# - name_suffix: suffix (Jr., Sr., III, etc.)
-# - nickname: alternate first name or call sign
-# - phone / mobile_phone: contact numbers
-# - emergency_contact: emergency contact info
-# - address, city, state_code/state_freeform, zip_code, country: mailing address
-# - membership_status: current member status (active, student, etc.)
-# - SSA_member_number: Soaring Society of America ID
-# - glider_rating: pilot certification level (student, sport, private, commercial)
-# - public_notes: viewable by all logged-in users
-# - private_notes: visible only to officers/managers
-# - profile_photo: optional image used in member directory
-# - instructor / towpilot / duty_officer / assistant_duty_officer: role booleans
-# - director / treasurer / secretary / webmaster / member_manager: club management roles
-# - legacy_username: preserved for linking imported data
-# - date_joined: original join date
-# - last_updated_by: tracks last editor of this record
-# - badges: M2M relation to awarded badges
-# - biography: optional related biography object
-
-# Methods:
-# - is_active_member(): Returns True if the member has a qualifying active membership status
-
-
+####################################################
+# Member model
+####################################################
 class Member(AbstractUser):
+    """A club member, and the site's user account (``AUTH_USER_MODEL``).
+
+    Extends Django's ``AbstractUser`` with the member's name details, contact
+    and mailing address, SSA number, glider rating, membership status and the
+    club role flags (``instructor``, ``towpilot``, ``duty_officer``,
+    ``treasurer`` and so on).
+
+    ``save()`` does more than store the row:
+
+    - The e-mail address is canonicalised and checked for availability when
+      it is new or changed, so ``save()`` itself can raise
+      ``ValidationError``. ``member_unique_nonblank_email_ci`` enforces one
+      account per non-blank address, ignoring case and surrounding
+      whitespace. The SSA number has the same kind of constraint.
+    - ``is_staff`` is forced on for superusers, and switched on for
+      instructors, member managers, rostermeisters, webmasters, secretaries
+      and treasurers. It is never switched off here.
+    - ``is_active`` follows ``membership_status`` for everyone but
+      superusers: a status that is not one of the active statuses (configured
+      in ``siteconfig.MembershipStatus``) disables the account. Moving from
+      an inactive to an active status re-enables the account, whatever
+      disabled it, unless the save names ``is_active`` in ``update_fields``.
+      Otherwise an active status never switches a disabled account back on.
+    - A member with no ``profile_photo`` gets a generated identicon (skipped
+      under ``settings.TESTING``). A failure to generate it is logged and
+      does not fail the save.
+    - The role flags that map to a Django group (see
+      ``role_definitions.legacy_sync_group_names``, plus ``stats_monger``;
+      not ``towpilot`` or the duty-officer flags) are reconciled into those
+      groups through ``MemberRoleAssignment`` rows with ``source="legacy"``;
+      groups held through any other assignment row, and groups no flag
+      maps to, are left alone. When the member is new or the membership
+      status changed, the status-driven roles are reconciled as well. Both
+      run on commit, or immediately when an actor scope is set.
+
+    ``public_notes`` is shown on the member profile page to active members;
+    ``private_notes`` appears only in the Django admin and the member CSV
+    import/export. ``contact_visibility`` holds the member's per-field
+    share/hide choices (see ``members.utils.permissions``); ``redact_contact``
+    is the older all-or-nothing flag, which is folded into
+    ``contact_visibility`` when visibility is next evaluated.
+    ``legacy_username`` links records imported from the old system. Badges
+    earned are ``MemberBadge`` rows (``member.badges``).
+    """
+
     objects = MemberManager()
 
     @classmethod
@@ -951,22 +967,6 @@ class Member(AbstractUser):
         return self.full_display_name
 
 
-#########################
-# Badge Model
-
-# Defines all possible badges that can be earned by members, such as SSA badges (A, B, C, etc.)
-# or club-specific awards.
-
-# Fields:
-# - name: full name of the badge (e.g., "SSA A Badge")
-# - code: short identifier (e.g., "A")
-# - description: text explanation of the badge
-# - category: optional grouping for organizational purposes
-# - parent_badge: optional FK to the parent badge (for legs referencing full badge)
-
-# Used in a many-to-many relationship with members through MemberBadge.
-
-
 class EmergencyContact(models.Model):
     """A member's optional emergency contact."""
 
@@ -1000,7 +1000,23 @@ class EmergencyContact(models.Model):
         return f"{self.name} ({self.member})"
 
 
+####################################################
+# Badge model
+####################################################
 class Badge(models.Model):
+    """A badge a member can earn, such as an SSA badge or a club award.
+
+    ``parent_badge`` marks a badge as a leg of a larger one (for example
+    Silver Duration as a leg of FAI Silver); the legs are reachable from the
+    parent as ``legs``. A member who holds the parent is not listed under
+    its legs on the badge board or on their profile. Only one level is
+    recognised: a leg that has legs of its own does not hide them. Deleting
+    a parent leaves its legs in place with no parent.
+
+    Badges are listed in ``order``. Members are linked through
+    ``MemberBadge``.
+    """
+
     name = models.CharField(max_length=100, unique=True)
     image = models.ImageField(upload_to=upload_badge_image, blank=True, null=True)
     description = HTMLField(blank=True)
@@ -1027,19 +1043,16 @@ class Badge(models.Model):
         return self.parent_badge is not None
 
 
-#########################
-# MemberBadge Model
-
-# Links a Member to a Badge. Represents a badge that has been earned.
-
-# Fields:
-# - member: foreign key to the Member who earned the badge
-# - badge: the badge awarded
-# - date_awarded: optional date of award
-# - notes: optional comment for internal use
-
-
+####################################################
+# MemberBadge model
+####################################################
 class MemberBadge(models.Model):
+    """A badge earned by a member.
+
+    ``date_awarded`` is required. A member can hold a given badge only once
+    (``member`` and ``badge`` are unique together).
+    """
+
     member = models.ForeignKey(
         "Member", on_delete=models.CASCADE, related_name="badges"
     )
@@ -1082,24 +1095,22 @@ class MemberTagAssignment(models.Model):
         return f"{self.member} - {self.tag.display_label}"
 
 
-#########################
-# KioskToken Model (Issue #364)
-#
-# Enables passwordless authentication for dedicated kiosk devices (e.g., club laptop).
-# Uses a magic URL with device fingerprinting for security.
-#
-# Fields:
-# - user: The role account this token authenticates as
-# - token: Cryptographically secure token (used in magic URL)
-# - name: Human-readable identifier (e.g., "Club Laptop")
-# - device_fingerprint: Hash of device characteristics for binding
-# - is_active: Can be revoked by admin
-# - created_at/last_used_at: For auditing
-# - landing_page: Where to redirect after authentication
-
-
+####################################################
+# KioskToken model
+####################################################
 class KioskToken(models.Model):
-    """Token for passwordless kiosk device authentication."""
+    """Token for passwordless kiosk device authentication (Issue #364).
+
+    Lets a dedicated device such as the club laptop sign in as a role account
+    (``user``) through a magic URL containing ``token``, which is generated on
+    first save. The token is bound to the first device that uses it: a hash
+    of the device's characteristics is stored in ``device_fingerprint``, and
+    later sign-ins must present the same fingerprint. Clearing ``is_active``
+    revokes the token for further sign-ins (a session already open is not
+    ended); ``regenerate_token`` issues a new URL and clears the binding.
+
+    ``landing_page`` is where the device is sent after signing in.
+    """
 
     LANDING_PAGE_CHOICES = [
         ("logsheet:today", "Today's Logsheet"),
@@ -1266,22 +1277,17 @@ class KioskAccessLog(models.Model):
         return f"{self.timestamp} - {self.status}"
 
 
-#########################
-# SafetyReport Model
-#
-# Stores safety-related observations reported by members.
-# Supports anonymous reporting to encourage honest safety feedback.
-# Safety officers can review and manage reports.
-#
-# Related: Issue #554 - Add Safety Report form accessible to any member
-
-
+####################################################
+# SafetyReport model
+####################################################
 class SafetyReport(models.Model):
     """Safety observation report submitted by club members.
 
     Members can report safety-related observations anonymously or with
     their identity attached. Reports are visible to safety officers
     for review and to facilitate club safety meetings.
+
+    Added for Issue #554 (a safety report form open to any active member).
     """
 
     STATUS_CHOICES = [
