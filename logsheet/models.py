@@ -28,34 +28,65 @@ from utils.upload_entropy import (
 # and the towplane oil-status summary in the logbook views).
 MAINTENANCE_WARNING_HOURS = 10
 
+
 ####################################################
 # Flight model
-#
-# This is the biggest model we've got, so pay attention!
-#
-# This model represents a single flight entry in the logsheet system. It captures details about the flight,
-# including the pilot, instructor, glider, towplane, and other relevant information. The model also calculates
-# costs associated with the flight, such as tow costs and rental costs, based on the provided data.
-# Additionally, it supports splitting costs between members and includes properties for displaying costs
-# in a user-friendly format.
-#
-# Properties:
-# - tow_cost_calculated: Calculates the tow cost based on the release altitude and tow rates.
-# - rental_cost_calculated: Calculates the rental cost based on the glider's rental rate and flight duration.
-# - tow_cost: Retrieves the tow cost based on the release altitude and tow rates.
-# - tow_cost_display: Returns a formatted string representation of the tow cost.
-# - rental_cost: Calculates the rental cost based on the glider's rental rate and flight duration.
-# - rental_cost_display: Returns a formatted string representation of the rental cost.
-# - total_cost: Calculates the total cost of the flight (tow cost + rental cost).
-# - total_cost_display: Returns a formatted string representation of the total cost.
-#
-# Methods:
-# - save: Overrides the save method to calculate the flight duration based on launch and landing times.
-#         Handles overnight flights by adjusting the landing time if it occurs before the launch time.
-# - __str__: Returns a string representation of the flight, including the pilot, glider, and launch time.
-
-
+####################################################
 class Flight(models.Model):
+    """A single glider flight recorded on a ``Logsheet``.
+
+    Besides who flew what and when, it carries the pricing logic for the
+    flight.
+
+    ``duration`` is derived: ``save()`` recomputes it from ``launch_time`` and
+    ``landing_time`` and clears it when either is missing. A landing time
+    less than 16 hours earlier on the clock than the launch time is treated
+    as a landing after midnight; a larger gap is taken as bad data and the
+    duration is cleared. ``computed_duration`` returns the stored value and
+    otherwise recomputes from the two times (wrapping past midnight, ignoring
+    results over 12 hours). That includes rows where ``save()`` discarded the
+    duration, and the rental cost is computed from it.
+
+    A towplane and tow pilot are only expected when ``requires_tow`` is true,
+    that is when ``launch_method`` is a tow and the towplane is not one of
+    the virtual ones (see ``Towplane.is_virtual``). ``is_incomplete()`` and
+    ``get_missing_fields()`` only ever flag a flight that has landed.
+
+    ``tow_cost``, ``rental_cost`` and ``instruction_fee_calculated`` are
+    computed on access from the towplane's ``TowplaneChargeScheme``, the
+    glider's rental rates and the ``siteconfig`` billing settings
+    (membership-status discounts or overrides, a minimum billable rental
+    time, and the fee waivers for ``is_retrieve`` flights). ``free_tow`` and
+    ``free_rental`` force a zero cost (issue #66). Otherwise a cost is
+    ``None``, not zero, when it cannot be worked out: the tow cost when there
+    is no release altitude, no towplane, or the towplane has no active charge
+    scheme; the rental cost when there is no glider or no (or a zero)
+    duration.
+    ``rental_cost`` applies the glider's ``max_rental_rate`` cap;
+    ``rental_cost_calculated`` does not. ``total_cost`` counts a missing cost
+    as zero.
+
+    The ``*_actual`` fields hold the frozen amounts. Finalizing the logsheet
+    (``logsheet.services.finalize_logsheet_financials``) fills in each one
+    that is still empty from the computed value.
+
+    ``split_with`` and ``split_type`` name a second member and the share of
+    the cost that member takes.
+
+    ``client_token`` is an optional idempotency token: a non-empty token is
+    unique within a logsheet, and the add-flight view uses it to recognise a
+    repeated submission. ``clean()`` strips it and turns a blank value into
+    ``None``.
+
+    Deleting a member, glider or towplane referenced by a flight sets that
+    reference to null rather than deleting the flight. Flights are deleted
+    with their logsheet (``CASCADE``), which includes the case where the
+    member who created the logsheet is deleted; a flight with a billing
+    ledger entry or charge snapshot blocks that delete (``PROTECT`` in
+    ``billing``). The airfield is protected from deletion while flights refer
+    to it.
+    """
+
     class Meta:
         indexes = [
             models.Index(fields=["pilot"]),
@@ -1086,21 +1117,23 @@ class CommercialRide(models.Model):
 
 ####################################################
 # RevisionLog model
-#
-# This model tracks revisions made to a logsheet. It records details about
-# who made the revision, when it was made, and any notes associated with the revision.
-# The RevisionLog is used when somebody reactivates a logsheet that was marked as "finalized"
-#
-# Fields:
-# - logsheet: The logsheet that was revised.
-# - revised_by: The member who made the revision.
-# - revised_at: The timestamp when the revision was made.
-# - note: An optional note describing the revision.
-#
-# Methods:
-# - __str__: Returns a string representation of the revision, including the reviser and timestamp.
-#
+####################################################
 class RevisionLog(models.Model):
+    """An audit entry for a change to a logsheet's finalized state.
+
+    ``logsheet.services.finalize_logsheet_financials`` writes a row with the
+    note "Logsheet finalized", and the manage view writes one when a
+    finalized logsheet is reopened for revision. Finalizing by another route
+    (the admin, the ``import_ops_days`` command) writes none.
+
+    ``logsheet.utils.permissions.can_unfinalize_logsheet`` lets the member on
+    the most recent finalization row reopen the logsheet, in addition to the
+    roles that always may. It finds that row by the exact note text, so
+    changing the text breaks the lookup.
+
+    Deleting the member keeps the entry with ``revised_by`` set to null.
+    """
+
     logsheet = models.ForeignKey(
         "Logsheet", on_delete=models.CASCADE, related_name="revisions"
     )
@@ -1200,13 +1233,27 @@ class StatsDumpOutbox(models.Model):
 
 ####################################################
 # Towplane model
-#
-# Each tow plane is listed here.  the Tow plane is referenced for
-# each flight in the logsheet.
-#
-
-
+####################################################
 class Towplane(models.Model):
+    """A towplane, referenced by each towed flight in a logsheet.
+
+    Three reserved ``n_number`` values (``VIRTUAL_N_NUMBERS``: SELF, WINCH,
+    OTHER, compared case-insensitively) mark "virtual" towplanes that stand in
+    for other launch methods. ``is_virtual`` identifies them; they need no
+    tow pilot, tach times, fuel data or closeout entries.
+
+    ``next_oil_change_due`` and ``next_100hr_due`` are tach times. When a
+    logsheet is finalized, ``Logsheet.save`` compares them with the day's
+    ending tach and raises a ``MaintenanceIssue`` when either is close or
+    overdue (the 100-hour check only if ``requires_100hr_inspection`` is
+    set). ``is_grounded`` is true while the towplane has an unresolved issue
+    marked ``grounded``.
+
+    ``hourly_rental_rate`` prices non-towing use of the aircraft (see
+    ``TowplaneCloseout`` and ``TowplaneRentalCharge``). The ``photo_url_*``
+    properties fall back to a larger image when a thumbnail is missing.
+    """
+
     name = models.CharField(max_length=100)
     make = models.CharField(max_length=100, blank=True, null=True)
     model = models.CharField(max_length=100, blank=True, null=True)
@@ -1330,13 +1377,25 @@ class Towplane(models.Model):
 
 ####################################################
 # Glider model
-#
-# All member gliders are stored in here.
-# All flights in a logsheet have a glider associated with them, and it links to a glider
-# in this table.  The only way to manage gliders is with the admin interface.
-# The rental rates for each glider is listed here, (listed in dollars per hour)
-#
+####################################################
 class Glider(models.Model):
+    """A glider that can be recorded on flights, club-owned or private.
+
+    Club gliders are maintained in the Django admin; the visiting-pilot
+    sign-in views also create private gliders (``club_owned=False``).
+    ``rental_rate`` is in dollars per hour and ``max_rental_rate`` caps the
+    rental charge for a single flight (see ``Flight.rental_cost``).
+
+    ``is_grounded`` is true while the glider has an unresolved
+    ``MaintenanceIssue`` marked ``grounded``. For a glider that requires
+    100-hour inspections, ``next_100hr_due`` is compared against
+    ``initial_hours`` plus logged flight time when a logsheet is finalized
+    (see ``Logsheet.save``).
+
+    The ``photo_url_*`` properties fall back to a larger image when a
+    thumbnail is missing.
+    """
+
     make = models.CharField(max_length=100)
     model = models.CharField(max_length=100)
     # Registration (e.g. N123AB)
@@ -1453,12 +1512,15 @@ class Glider(models.Model):
 
 ####################################################
 # Airfield model
-#
-# The Logsheet model refers to the Airfields, where we keep a list
-# of all the airfields that we can operate out of.  The only
-# way to manage the Airfields is through the admin interface.
-#
+####################################################
 class Airfield(models.Model):
+    """An airfield the club can operate from.
+
+    Logsheets and flights refer to an airfield, and it cannot be deleted
+    while any do (both use ``on_delete=PROTECT``). Airfields are maintained in
+    the Django admin.
+    """
+
     identifier = models.CharField(max_length=10, unique=True)  # e.g., KFRR
     # e.g., Front Royal Warren County Airport
     name = models.CharField(max_length=100)
@@ -1471,16 +1533,39 @@ class Airfield(models.Model):
 
 ####################################################
 # Logsheet model
-#
-# Each logsheet has some particular information associated with it, like
-# what day the operations happened, what airfield these operations happened at.
-# Also, we record who was scheduled and participated for the duty on this day.
-# that includes the duty officer, instructor, tow pilots, and any other staff
-# associated with this day's flight ops.
-#
-
-
+####################################################
 class Logsheet(models.Model):
+    """One day of flight operations at one airfield.
+
+    There is at most one logsheet per ``log_date`` and ``airfield``. It
+    records the duty crew for the day and is the parent of the day's flights,
+    closeouts, payments and charges.
+
+    ``save()`` has side effects on any save that leaves ``finalized`` true
+    when it was not before, including re-finalizing a reopened logsheet:
+
+    - For each ``TowplaneCloseout`` with an ending tach, a
+      ``MaintenanceIssue`` is raised when the towplane's next oil change or
+      100-hour inspection is within ``MAINTENANCE_WARNING_HOURS`` hours, and a
+      grounding issue when it is overdue.
+    - A 100-hour check is made for each glider flown that day that requires
+      the inspection, using its ``initial_hours`` plus the flight time logged
+      up to this date. Its warning threshold is a literal 10 hours in the
+      code, not the constant.
+    - Each ``AircraftMeister`` of an aircraft with an unresolved issue on
+      this logsheet gets an in-app notification, unless an identical
+      undismissed one already exists.
+
+    Saving an already finalized logsheet does not repeat these. Finalization
+    normally goes through ``logsheet.services.finalize_logsheet_financials``,
+    which also freezes the flight costs and writes a ``RevisionLog`` row.
+
+    Deleting the airfield is blocked while logsheets refer to it. Deleting
+    the member in ``created_by`` deletes the logsheet and its flights
+    (``CASCADE``), unless a billing ledger entry or charge snapshot for one
+    of its flights blocks it; the duty crew fields are set to null instead.
+    """
+
     log_date = models.DateField()
     airfield = models.ForeignKey(Airfield, on_delete=models.PROTECT)
     created_by = models.ForeignKey(Member, on_delete=models.CASCADE)
@@ -1729,17 +1814,21 @@ class Logsheet(models.Model):
 
 ####################################################
 # TowplaneChargeScheme model
-#
-# Defines a charging scheme for a specific towplane.
-# Supports both simple per-altitude pricing and complex tiered pricing with hookup fees.
-#
-
-
+####################################################
 class TowplaneChargeScheme(models.Model):
-    """
-    Defines a charging scheme for a specific towplane.
+    """The charging scheme for one towplane.
 
-    Supports both simple per-altitude pricing and complex tiered pricing with hookup fees.
+    A towplane has at most one scheme. It supports both simple per-altitude
+    pricing and tiered pricing with a hookup fee: ``calculate_tow_cost`` adds
+    to ``hookup_fee`` the cost of each active ``TowplaneChargeTier`` the
+    release altitude climbs into, charged on the part of the tow inside that
+    tier's band.
+
+    When the scheme is inactive ``calculate_tow_cost`` returns ``None``, and
+    ``Flight.tow_cost_calculated`` then has no price (``None``, unless the
+    tow is free or waived); there is no other rate table to fall back on.
+    The active tiers are cached on the instance the first time a cost is
+    calculated, so later tier edits are not seen by that instance.
     """
 
     towplane = models.OneToOneField(
@@ -1827,23 +1916,24 @@ class TowplaneChargeScheme(models.Model):
 
 ####################################################
 # TowplaneChargeTier model
-#
-# Represents a pricing tier within a towplane charge scheme.
-# Examples:
-# - First 1000ft: $10 flat rate
-# - 1001-2000ft: $5 per 1000ft
-# - Above 2000ft: $3 per 1000ft
-#
-
-
+####################################################
 class TowplaneChargeTier(models.Model):
-    """
-    Represents a pricing tier within a towplane charge scheme.
+    """A pricing tier within a ``TowplaneChargeScheme``.
 
-    Examples:
-    - First 1000ft: $10 flat rate
-    - 1001-2000ft: $5 per 1000ft
-    - Above 2000ft: $3 per 1000ft
+    A tier covers the altitude band from ``altitude_start`` (inclusive) to
+    ``altitude_end`` (exclusive; blank means no upper limit) and is charged
+    according to ``rate_type``. For example:
+
+    - 0-1000ft: $10 flat rate
+    - 1000-2000ft: $5 per 1000ft
+    - 2000ft and up: $3 per 1000ft
+
+    The per-1000ft and per-100ft rates round a partial increment up, tier by
+    tier, on the altitude inside that tier. A
+    scheme cannot have two tiers with the same ``altitude_start``.
+    ``clean()`` also rejects an end altitude at or below the start and a band
+    that overlaps another tier of the same scheme, active or not; ``save()``
+    does not call it.
     """
 
     RATE_TYPE_CHOICES = [
@@ -1963,15 +2053,18 @@ class TowplaneChargeTier(models.Model):
 
 ####################################################
 # LogsheetPayment model
-#
-# The methods that each member who paid for flights show up here.
-# This is based on what is in the logsheet.  Sometimes a pilot can
-# fly multiple times, so this is where the costs for the sum of those
-# flights are marked for payment.
-#
-
-
+####################################################
 class LogsheetPayment(models.Model):
+    """How one member settles their charges for a logsheet.
+
+    There is at most one row per member per logsheet, covering all of that
+    member's costs for the day (flights, towplane rental, miscellaneous
+    charges); no amount is stored. The finances page creates a row for each
+    member it allocates costs to. ``payment_method`` defaults to
+    "On Account"; the finalize views refuse while a responsible member's
+    method is empty.
+    """
+
     logsheet = models.ForeignKey(
         Logsheet, on_delete=models.CASCADE, related_name="payments"
     )
@@ -2050,16 +2143,20 @@ class LogsheetGuestPayment(models.Model):
 
 ####################################################
 # LogsheetCloseout model
-#
-# When the duty officer is ready to finalize a logsheet, there's one closeout page
-# that allows him to write up safety issues, equipment issues and a summary of the operations
-# This used to be done in an email, but the email gets lost to time.  Why not keep it
-# in our record for future generations to review, without having to trundle through the email
-# archives?
-#
-
-
+####################################################
 class LogsheetCloseout(models.Model):
+    """The duty officer's end-of-day write-up for a logsheet.
+
+    When the duty officer is ready to finalize a logsheet, the closeout page
+    lets them write up safety issues, equipment issues and a summary of the
+    day's operations. This used to be done in an email, and emails get lost
+    to time; keeping it here leaves a record that can be reviewed later
+    without digging through the email archives.
+
+    A logsheet has at most one closeout, created the first time the closeout
+    page is opened.
+    """
+
     logsheet = models.OneToOneField(
         Logsheet, on_delete=models.CASCADE, related_name="closeout"
     )
@@ -2070,26 +2167,32 @@ class LogsheetCloseout(models.Model):
 
 ####################################################
 # TowplaneCloseout model
-#
-# This model tracks end-of-day towplane operations for each logsheet.
-# Includes starting and ending tachometer readings, total tach time,
-# fuel added during operations, and any operational notes.
-#
-# Fields:
-# - logsheet: The associated logsheet for the closeout.
-# - towplane: The towplane being closed out.
-# - start_tach: Starting tach reading at beginning of day.
-# - end_tach: Ending tach reading at end of day.
-# - tach_time: Total flight time for the towplane for the day.
-# - fuel_added: Amount of fuel added to the towplane during the day.
-# - notes: Any operational comments or anomalies.
-#
-# Methods:
-# - __str__: Returns a string showing the towplane and date.
-#
-
-
+####################################################
 class TowplaneCloseout(models.Model):
+    """End-of-day record for one towplane on one logsheet.
+
+    There is at most one row per logsheet and towplane.
+
+    ``save()`` fills in ``tach_time`` from ``end_tach - start_tach`` (never
+    negative) only when ``tach_time`` is empty; it does not recompute an
+    existing value when a reading changes.
+
+    ``start_tach_auto_derived_from_roster`` and
+    ``start_tach_manually_cleared`` track where ``start_tach`` came from, so
+    the closeout views know whether they may seed it again from the
+    ``LogsheetTowplane`` roster. When ``save()`` writes a ``start_tach`` that
+    differs from the stored one, it clears the first flag and sets the second
+    to whether the reading is now empty. It skips this when ``update_fields``
+    omits ``start_tach`` or names ``start_tach_auto_derived_from_roster``,
+    which is how the views set the flags themselves.
+
+    Non-towing rental use is recorded in ``TowplaneRentalCharge`` rows.
+    ``rental_hours_chargeable`` and ``rental_charged_to`` are the legacy
+    single-renter fields and are used only when a closeout has no such rows.
+    ``rental_cost`` is ``None`` when the towplane has no (or a zero) hourly
+    rental rate or there are no rental hours.
+    """
+
     logsheet = models.ForeignKey(
         Logsheet, on_delete=models.CASCADE, related_name="towplane_closeouts"
     )
@@ -2230,32 +2333,21 @@ class TowplaneCloseout(models.Model):
 
 ####################################################
 # LogsheetTowplane model
-#
-# Tracks the day-level towplane roster for a logsheet: which towplanes
-# are expected to fly, the pilot scheduled on each, and the starting
-# tach reading at the beginning of the day.
-#
-# This is the "start of operations" record — distinct from
-# ``TowplaneCloseout`` which captures end-of-day readings (end tach,
-# fuel, notes, rental charges).
-#
-# Fields:
-# - logsheet: The associated logsheet (flying day).
-# - towplane: The towplane scheduled to fly.
-# - tow_pilot: The member scheduled to tow this plane (FK to Member,
-#   limited to members with ``towpilot=True``).
-# - start_tach: Tach reading at the start of the day. Pre-populated
-#   from the most recent prior day's ``TowplaneCloseout.end_tach``
-#   when a new row is created.
-#
-# Methods:
-# - __str__: Returns "<towplane> @ <logsheet>" for display.
-# - static get_last_end_tach(towplane, before_date): Returns the most
-#   recent non-null ``end_tach`` from prior days' closeouts, or None.
-#
-
-
+####################################################
 class LogsheetTowplane(models.Model):
+    """A towplane on the day's roster for a logsheet.
+
+    Tracks which towplanes are expected to fly, the tow pilot scheduled on
+    each, and the tach reading at the start of the day. This is the "start of
+    operations" record, distinct from ``TowplaneCloseout``, which captures
+    the end-of-day readings (end tach, fuel, notes, rental charges). There is
+    at most one row per logsheet and towplane.
+
+    The model does not fill in ``start_tach`` itself. The views pre-populate
+    it from the most recent earlier ``TowplaneCloseout.end_tach``, which
+    ``get_last_end_tach`` and ``get_last_end_tach_map`` look up.
+    """
+
     logsheet = models.ForeignKey(
         Logsheet,
         on_delete=models.CASCADE,
@@ -2344,24 +2436,19 @@ class LogsheetTowplane(models.Model):
 
 ####################################################
 # TowplaneRentalCharge model
-#
-# Tracks one rental charge row per member for a given towplane closeout.
-# Replaces the legacy single-renter ``rental_charged_to`` /
-# ``rental_hours_chargeable`` scalar pair with a proper child model so
-# multiple members can share the rental cost with their own hours.
-#
-# Fields:
-# - closeout: The TowplaneCloseout this charge belongs to (CASCADE).
-# - member:   The member being charged.
-# - hours:    This member's share of non-towing rental hours.
-# - notes:    Optional per-renter note.
-#
-# Properties:
-# - cost: hours * towplane.hourly_rental_rate (None if no rate).
-#
-
-
+####################################################
 class TowplaneRentalCharge(models.Model):
+    """One member's share of a towplane's non-towing rental time.
+
+    Each row belongs to a ``TowplaneCloseout`` and a closeout has at most one
+    row per member. This replaces the legacy single-renter
+    ``rental_charged_to`` / ``rental_hours_chargeable`` pair on the closeout,
+    so several members can share the rental, each with their own hours.
+
+    ``cost`` is ``hours`` times the towplane's ``hourly_rental_rate``, or
+    ``None`` when the towplane has no (or a zero) rate.
+    """
+
     closeout = models.ForeignKey(
         TowplaneCloseout,
         on_delete=models.CASCADE,
@@ -2412,27 +2499,27 @@ class TowplaneRentalCharge(models.Model):
 
 ####################################################
 # MaintenanceIssue model
-#
-# This model tracks reported maintenance issues for gliders or towplanes.
-# Issues can be open or resolved, and can optionally ground an aircraft.
-# Each issue is linked to a logsheet if reported during operations.
-#
-# Fields:
-# - glider / towplane: The affected aircraft.
-# - description: Text description of the problem.
-# - grounded: Whether the issue grounds the aircraft.
-# - resolved: Whether the issue has been addressed.
-# - resolution_notes: How the issue was resolved.
-# - reported_by / resolved_by: Members who reported or resolved the issue.
-# - logsheet: Optional link to the logsheet where it was reported.
-#
-# Methods:
-# - __str__: Returns a summary of the issue.
-# - can_be_resolved_by(user): Checks if a given user can resolve the issue.
-#
-
-
+####################################################
 class MaintenanceIssue(models.Model):
+    """A reported maintenance problem with a glider or towplane.
+
+    An issue is open until ``resolved`` and may ground the aircraft
+    (``grounded``); ``Glider.is_grounded`` and ``Towplane.is_grounded`` read
+    the unresolved grounding issues. Issues are reported by members and are
+    also raised automatically by ``Logsheet.save`` at finalization.
+
+    ``save()`` overwrites ``report_date`` with the logsheet's date whenever a
+    logsheet is linked, and otherwise defaults it to the current date in UTC
+    (``timezone.now().date()``). The model does not require an aircraft; the
+    report form does.
+
+    Saving also notifies people through signals in ``logsheet/signals.py``:
+    the aircraft's meisters when an issue is created (e-mail and in-app) or
+    becomes resolved (in-app), and the active tow pilots when a towplane
+    issue is created. ``can_be_resolved_by`` allows
+    superusers and the ``AircraftMeister`` members of the affected aircraft.
+    """
+
     def save(self, *args, **kwargs):
         from django.utils import timezone
 
@@ -2510,25 +2597,22 @@ DEADLINE_TYPES = [
     ("letter", "Program Letter"),
 ]
 
-####################################################
-# MaintenanceDeadline model
-#
-# Tracks scheduled maintenance deadlines for gliders or towplanes.
-# Each deadline represents a recurring inspection or repack requirement.
-#
-# Fields:
-# - glider / towplane: The affected aircraft.
-# - description: Type of deadline (annual, transponder, parachute, etc.).
-# - due_date: When the deadline is due.
-#
-# Methods:
-# - __str__: Returns a readable summary of the upcoming deadline.
-#
 
 DEADLINE_TYPES = DeadlineType.choices
 
 
+####################################################
+# MaintenanceDeadline model
+####################################################
 class MaintenanceDeadline(models.Model):
+    """A dated maintenance deadline for a glider or towplane.
+
+    ``description`` is the kind of deadline, one of ``DeadlineType`` (annual
+    inspection, parachute repack and so on). A database constraint requires
+    at least one of ``glider`` and ``towplane``. The model has no recurrence
+    logic.
+    """
+
     glider = models.ForeignKey(Glider, on_delete=models.CASCADE, blank=True, null=True)
     towplane = models.ForeignKey(
         Towplane, on_delete=models.CASCADE, blank=True, null=True
@@ -2559,21 +2643,16 @@ class MaintenanceDeadline(models.Model):
 
 ####################################################
 # AircraftMeister model
-#
-# Associates a Member with responsibility for a glider or towplane.
-# Aircraft Meisters are authorized to resolve maintenance issues
-# on the aircraft they are assigned to.
-#
-# Fields:
-# - glider / towplane: The aircraft they oversee.
-# - member: The assigned member (meister).
-#
-# Methods:
-# - __str__: Returns the member and aircraft they oversee.
-#
-
-
+####################################################
 class AircraftMeister(models.Model):
+    """Assigns a member responsibility for a glider or towplane.
+
+    Meisters may resolve maintenance issues on their aircraft (see
+    ``MaintenanceIssue.can_be_resolved_by``), are notified about those
+    issues, and, like webmasters, may update the aircraft's maintenance
+    deadlines. The model does not require an aircraft to be set.
+    """
+
     glider = models.ForeignKey(Glider, null=True, blank=True, on_delete=models.CASCADE)
     towplane = models.ForeignKey(
         Towplane, null=True, blank=True, on_delete=models.CASCADE
@@ -2717,31 +2796,26 @@ class OilAddition(models.Model):
 
 ####################################################
 # MemberCharge model
-#
-# Records miscellaneous charges applied to members for merchandise,
-# services, or fees not captured by flight costs.
-#
-# Issue #66: Aerotow retrieve fees (tach time charges)
-# Issue #413: Miscellaneous charges (t-shirts, logbooks, etc.)
-#
-# Fields:
-# - member: The member being charged.
-# - chargeable_item: Reference to the ChargeableItem catalog.
-# - quantity: Amount purchased (supports decimals for tach time).
-# - unit_price: Snapshot of price at time of charge (immutable).
-# - total_price: Computed total (quantity × unit_price).
-# - date: Date the charge was applied.
-# - logsheet: Optional link to logsheet (for finalization logic).
-# - notes: Optional notes about the charge.
-# - entered_by: Member who entered the charge.
-#
-# Methods:
-# - save: Auto-calculates total_price on save.
-# - __str__: Returns a readable summary of the charge.
-#
-
-
+####################################################
 class MemberCharge(models.Model):
+    """A miscellaneous charge to a member, outside the flight costs.
+
+    Covers merchandise, services and fees from the ``ChargeableItem``
+    catalog: aerotow retrieve fees charged by tach time (issue #66) and
+    items such as t-shirts and logbooks (issue #413).
+
+    ``save()`` copies the catalog price into ``unit_price`` when none is set,
+    so later catalog price changes do not alter the charge, and always
+    recomputes ``total_price`` as quantity times unit price, rounded to the
+    cent. It raises ``ValidationError`` for a fractional quantity when the
+    item does not allow one.
+
+    ``is_locked`` is true once the linked logsheet is finalized. The model
+    does not enforce the lock: the admin refuses to change or delete a locked
+    charge, and the add and delete views refuse a finalized logsheet. A
+    catalog item cannot be deleted while charges refer to it.
+    """
+
     member = models.ForeignKey(
         Member,
         on_delete=models.CASCADE,
