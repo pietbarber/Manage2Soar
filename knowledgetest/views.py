@@ -5,9 +5,11 @@ Taking a test has two steps. ``WrittenTestStartView`` creates an in-progress
 (``build_question_snapshot``). ``WrittenTestSubmitView`` locks that attempt
 and grades it against the snapshot, not the live question bank. Answers,
 score, completion of a pending assignment and the ``InstructionReport`` entry
-are written in one transaction; the report is created when an assignment was
-completed and the template has a creator. Completion notifications are
-created after that transaction, and their failures are logged.
+are written in one transaction; the entry is written when an assignment was
+completed and the template has a creator. It is a new report, or a paragraph
+added to the report that creator already has for the student that day.
+Completion notifications are created after that transaction, and their
+failures are logged.
 
 ``CreateWrittenTestView`` builds a template of at most 50 questions drawn
 from non-retired questions. Unless the chosen student is the requesting user,
@@ -811,17 +813,33 @@ class WrittenTestSubmitView(View):
                     if notif_url
                     else ""
                 )
-                InstructionReport.objects.create(
+                entry = (
+                    f'Written test "{tmpl.name}" completed: '
+                    f"{attempt.score_percentage:.0f}% "
+                    f'({"Passed" if attempt.passed else "Failed"}). '
+                    f"Subject breakdown: {breakdown_txt}." + link_html
+                )
+                # There is one report per student, instructor and day. When
+                # the proctor has already filed one today (a flight, or an
+                # earlier written test), the result joins it as a new
+                # paragraph; creating a second row would violate the unique
+                # constraint and roll the whole submission back.
+                (
+                    report,
+                    created,
+                ) = InstructionReport.objects.select_for_update().get_or_create(
                     student=request.user,
                     instructor=proctor,
                     report_date=timezone.now().date(),
-                    report_text=(
-                        f'Written test "{tmpl.name}" completed: '
-                        f"{attempt.score_percentage:.0f}% "
-                        f'({"Passed" if attempt.passed else "Failed"}). '
-                        f"Subject breakdown: {breakdown_txt}." + link_html
-                    ),
+                    defaults={"report_text": entry},
                 )
+                if not created:
+                    report.report_text = (
+                        f"{report.report_text}<p>{entry}</p>"
+                        if report.report_text
+                        else entry
+                    )
+                    report.save(update_fields=["report_text", "updated_at"])
 
         # Best-effort notifications, outside the invariant transaction.
         if Notification is not None and asn is not None:
