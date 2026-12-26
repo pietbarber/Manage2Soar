@@ -2553,11 +2553,13 @@ def needed_for_checkride(request, member_id):
         .distinct()
     )
 
-    # 7) Decide which block applies
+    # 7) Requirements of the two paragraphs of §61.109(f). The page shows a
+    # table for each, because which one applies depends on the applicant's
+    # heavier-than-air time, which is not recorded here.
     Metrics = namedtuple(
         "Metrics",
         [
-            "block",  # 'A' for <40h, 'B' for ≥40h
+            "block",  # 'A' for <40h of glider time recorded here, 'B' for ≥40h
             "total_hours",
             "total_flights",
             "total_time",
@@ -2565,49 +2567,42 @@ def needed_for_checkride(request, member_id):
             "solo_flights",
             "instr_recent",
             "instr_recent_dates",
-            "required",
+            "required",  # the requirements of ``block``
+            "required_under_40",  # paragraph (1), first table
+            "required_40_plus",  # paragraph (2), second table
         ],
     )
 
-    if total_hours >= 40:
-        # Block B: ≥40h heavier-than-air → need 10 solo flights + 3 recent training flights
-        required = {
-            "total_time": 3,  # need 3 h total glider time
-            "solo_flights": 10,
-            "instr_recent": 3,
-        }
-        metrics = Metrics(
-            block="B",
-            total_hours=total_hours,
-            total_flights=total_flights,
-            total_time=total_hours,  # current total time
-            solo_hours=solo_hours,
-            solo_flights=solo_flights,
-            instr_recent=instr_recent,
-            instr_recent_dates=instr_recent_dates,
-            required=required,
-        )
-
-    else:
-        # Block A: <40h → need 20 flights, incl 3 recent training; and 2h solo +10 launches
-        required = {
-            "total_time": 10,  # need 10 h total glider time
-            "total_flights": 20,
-            "instr_recent": 3,
-            "solo_hours": 2,
-            "solo_flights": 10,
-        }
-        metrics = Metrics(
-            block="A",
-            total_hours=total_hours,
-            total_flights=total_flights,
-            total_time=total_hours,  # current total time
-            solo_hours=solo_hours,
-            solo_flights=solo_flights,
-            instr_recent=instr_recent,
-            instr_recent_dates=instr_recent_dates,
-            required=required,
-        )
+    # (1) Under 40 h heavier-than-air: 10 h in gliders, 20 flights incl. 3
+    # recent training flights, and 2 h solo with 10 launches and landings.
+    required_under_40 = {
+        "total_time": 10,
+        "total_flights": 20,
+        "instr_recent": 3,
+        "solo_hours": 2,
+        "solo_flights": 10,
+    }
+    # (2) 40 h or more heavier-than-air: 3 h in gliders, 10 solo flights and
+    # 3 recent training flights.
+    required_40_plus = {
+        "total_time": 3,
+        "solo_flights": 10,
+        "instr_recent": 3,
+    }
+    block = "B" if total_hours >= 40 else "A"
+    metrics = Metrics(
+        block=block,
+        total_hours=total_hours,
+        total_flights=total_flights,
+        total_time=total_hours,  # current total time
+        solo_hours=solo_hours,
+        solo_flights=solo_flights,
+        instr_recent=instr_recent,
+        instr_recent_dates=instr_recent_dates,
+        required=required_40_plus if block == "B" else required_under_40,
+        required_under_40=required_under_40,
+        required_40_plus=required_40_plus,
+    )
 
     return render(
         request,
@@ -2658,12 +2653,27 @@ class CreateWrittenTestView(FormView):
 
     def get_form_kwargs(self):
         kw = super().get_form_kwargs()
-        preset_key = self.request.GET.get("preset")
-        if preset_key:
-            kw["preset"] = get_presets().get(preset_key.upper())
-        else:
-            kw["preset"] = None
+        kw["preset"] = self._find_preset(self.request.GET.get("preset"))
         return kw
+
+    @staticmethod
+    def _find_preset(name):
+        """Return the weights of the preset called ``name``, or ``None``.
+
+        The page links each preset by its stored name, so that is tried
+        first. A name that differs only in case is accepted as well, which
+        keeps hand-typed and older links working.
+        """
+        if not name:
+            return None
+        presets = get_presets()
+        if name in presets:
+            return presets[name]
+        wanted = name.casefold()
+        for preset_name, weights in presets.items():
+            if preset_name.casefold() == wanted:
+                return weights
+        return None
 
     def get_context_data(self, **ctx):
         ctx = super().get_context_data(**ctx)

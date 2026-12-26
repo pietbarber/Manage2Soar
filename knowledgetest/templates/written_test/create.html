@@ -12,7 +12,7 @@
   <h2>Create a Written Test</h2>
   <p>Sample Test Question Selections:
     {% for p in presets %}
-    <a href="?preset={{ p }}" class="btn btn-sm btn-outline-secondary">{{ p }}</a>
+    <a href="?preset={{ p|urlencode:'' }}" class="btn btn-sm btn-outline-secondary">{{ p }}</a>
     {% endfor %}
   </p>
 
