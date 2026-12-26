@@ -48,7 +48,6 @@ erDiagram
         boolean allow_glider_reservations
         boolean allow_two_seater_reservations
         boolean allow_towplane_rental
-        int redaction_notification_dedupe_minutes
         boolean visiting_pilot_enabled
         string visiting_pilot_status
         boolean visiting_pilot_auto_approve
