@@ -59,7 +59,8 @@ flowchart TD
 ## Technical Implementation
 
 ### **Models Involved**
-- **`instructors.TrainingLesson`**: Individual lesson records
+- **`instructors.TrainingLesson`**: Syllabus lesson definitions
+- **`instructors.InstructionReport`** / **`instructors.LessonScore`**: Per-session instruction reports and lesson scores
 - **`instructors.SyllabusDocument`**: Training curriculum structure
 - **`instructors.TrainingPhase`**: Organized training stages
 - **`instructors.ClubQualificationType`**: Certification types
@@ -102,7 +103,7 @@ sequenceDiagram
     alt Instruction Report Submitted
         System->>Email: Send Report to Student
         Email->>Student: Email with lesson scores, notes, qualifications
-        System->>Email: CC Instructors (if mailing list configured)
+        System->>Email: CC Instructors alias address
         Email->>Instructor: Copy of instruction report
         System->>Student: In-app notification
     end
@@ -170,59 +171,66 @@ erDiagram
 
     TrainingPhase {
         int id PK
+        int number
         string name
-        text description
-        int sequence_order
-        boolean is_solo_phase
     }
 
     SyllabusDocument {
         int id PK
+        string slug
         string title
         text content
-        int phase_id FK
-        int lesson_number
-        boolean required
     }
 
     TrainingLesson {
         int id PK
+        string code
+        string title
+        text description
+        int phase_id FK
+        string far_requirement
+        string pts_reference
+    }
+
+    InstructionReport {
+        int id PK
         int student_id FK
         int instructor_id FK
-        int phase_id FK
-        int syllabus_document_id FK
-        date lesson_date
-        time duration
-        text pre_flight_notes
-        text post_flight_notes
-        string lesson_status
-        decimal grade_score
-        boolean phase_complete
+        date report_date
+        text report_text
+        boolean simulator
+    }
+
+    LessonScore {
+        int id PK
+        int report_id FK
+        int lesson_id FK
+        string score
     }
 
     Flight {
         int id PK
-        int training_lesson_id FK
         int pilot_id FK
         int instructor_id FK
-        datetime flight_start
-        datetime flight_end
+        time launch_time
+        time landing_time
         string flight_type
     }
 
     ClubQualificationType {
         int id PK
+        string code
         string name
-        text requirements
-        boolean requires_checkride
+        string applies_to
+        boolean is_obsolete
     }
 
-    Member ||--o{ TrainingLesson : student
-    Member ||--o{ TrainingLesson : instructor
-    TrainingPhase ||--o{ SyllabusDocument : contains
+    Member ||--o{ InstructionReport : student
+    Member ||--o{ InstructionReport : instructor
+    Member ||--o{ Flight : pilot
     TrainingPhase ||--o{ TrainingLesson : part_of
-    SyllabusDocument ||--o{ TrainingLesson : follows
-    TrainingLesson ||--o{ Flight : documented_by
+    InstructionReport ||--o{ LessonScore : has
+    TrainingLesson ||--o{ LessonScore : scored_in
     ClubQualificationType ||--o{ Member : certified_in
 ```
 
@@ -261,7 +269,7 @@ The system sends automated notifications for:
 **Email Notifications (Issue #366):**
 - **Instruction Report Submission** → Email sent to student with full report details
   - **TO**: Student's email address
-  - **CC**: Instructors mailing list (if configured via MailingList model)
+  - **CC**: Instructors alias address (the `INSTRUCTORS_MAILING_LIST` setting if set, otherwise `instructors@<domain_name>`)
   - **Content**: Report date, instructor, lesson scores, instructor notes, new qualifications
   - **Update Detection**: "Updated:" prefix in subject and banner for modified reports
   - **Qualifications**: Newly awarded qualifications highlighted with celebration styling
@@ -392,7 +400,7 @@ flowchart TD
 - ✅ Progress tracking and reporting
 - ✅ Instructor assignment management
 - ✅ **Automated email notifications to students** (Issue #366)
-- ✅ **Instructor team CC on instruction reports** (via MailingList)
+- ✅ **Instructor team CC on instruction reports** (via the instructors alias address)
 - ✅ **Qualification tracking and notifications** (new and status changes)
 - ✅ **Update detection for modified reports**
 - ✅ **In-app notifications for students** (InstructionReport, GroundInstruction, Qualifications, Badges)
@@ -454,13 +462,8 @@ flowchart TD
     N -->|No| O[Log Warning, Skip Email]
     N -->|Yes| P[Send to Student]
 
-    P --> Q{Instructors Mailing List Exists?}
-    Q -->|Yes| R[CC All Instructors]
-    Q -->|No| S[No CC]
-
-    R --> T[Remove Student from CC if Listed]
-    T --> U[Deliver Email]
-    S --> U
+    P --> R[CC Instructors Alias Address]
+    R --> U[Deliver Email]
 
     U --> V{Email Sent Successfully?}
     V -->|Yes| W[Log Success, Continue]
@@ -486,7 +489,7 @@ The instruction report email provides a professional, comprehensive summary of t
   - 🟣 ① Introduced (purple)
   - 🔵 ② Practiced (blue)
   - 🟢 ③ Solo Standard (green)
-  - 🟢 ④ Practical Test Standard (dark green)
+  - 🟢 ④ Checkride Standard (dark green)
   - 🔴 ⚠ Needs Attention (red)
 - Update banner for modified reports (yellow highlight)
 - Celebration section for new qualifications (green highlight)
@@ -505,7 +508,6 @@ The instruction report email provides a professional, comprehensive summary of t
 - Responsive design for mobile devices
 - From: `noreply@[domain_name]`
 - Respects EMAIL_DEV_MODE for safe testing
-- Automatic deduplication of student from CC list
 
 ### **Qualification Tracking Intelligence**
 

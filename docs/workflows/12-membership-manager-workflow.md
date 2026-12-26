@@ -184,7 +184,7 @@ flowchart TD
     %% Approval Process
     T --> X[Create Member Account: firstname.lastname]
     X --> Y[Transfer Application Data to Member]
-    Y --> Z[Set Status: Probationary Member]
+    Y --> Z[Set Status: configured new_member_status]
     Z --> AA[Link Application to Member Account]
     AA --> BB[Success Message with Member Details]
 
@@ -199,7 +199,7 @@ flowchart TD
     GG --> HH[Contact Applicant via Email/Phone]
 
     %% Automatic Cleanup
-    II[New Year's Eve 11:30 PM] --> JJ[Cleanup CronJob Runs]
+    II[cleanup_applications_cronjob, not scheduled by default] --> JJ[Cleanup Command Runs]
     JJ --> KK[Delete Applications Approved 365+ Days Ago]
 
     style A fill:#e1f5fe
@@ -211,10 +211,10 @@ flowchart TD
 **Key Features:**
 - **Non-authenticated Access**: Applicants don't need existing accounts
 - **Comprehensive Data Collection**: Personal info, aviation experience, club history
-- **Status Tracking**: pending → under_review → waitlisted/approved/rejected/withdrawn
+- **Status Tracking**: pending → under_review → additional_info_needed/waitlisted/approved/rejected/withdrawn
 - **Waitlist Management**: Automatic position assignment and tracking
 - **Administrative Notes**: Private notes for membership manager use
-- **Automatic Cleanup**: Annual removal of old approved applications
+- **Cleanup**: `cleanup_applications_cronjob` removes applications approved 365+ days ago (not scheduled by default)
 - **Error Messaging**: Detailed validation and process feedback
 
 ### 3. New Member Application Process (Legacy OAuth2)
@@ -490,7 +490,7 @@ flowchart TD
 - Application Detail: /members/applications/<uuid>/
 - Review Actions: Approve, Waitlist, Request Info, Reject
 - Waitlist Management: /members/applications/waitlist/
-- Status Tracking: pending, under_review, waitlisted, approved, rejected
+- Status Tracking: pending, under_review, additional_info_needed, waitlisted, approved, rejected, withdrawn
 ```
 
 **Key URLs:**
@@ -505,22 +505,22 @@ flowchart TD
 **Visitor Contact Management:**
 ```python
 # cms/admin.py - VisitorContactAdmin configuration
-- List display: name, email, subject, submitted_at, handled_by
-- List filters: submitted_at, handled
-- Search fields: name, email, subject
-- Bulk actions: mark_as_handled, export_to_csv
+- List display: submitted_at, name, email, subject, status, handled_by_name, ip_display
+- List filters: status, submitted_at
+- Search fields: name, email, subject, message
+- Bulk actions: mark_read, mark_responded, mark_closed
 ```
 
 **Member Management Tools:**
 ```python
 # members/admin.py - MemberAdmin configuration
-- List display: username, full_name, membership_status, is_active
-- List filters: membership_status, date_joined, is_active
-- Search fields: username, first_name, last_name, email
-- Bulk actions: activate_members, send_renewal_notices
+- List display: last_name, first_name, email, membership_status, redact_contact
+- List filters: membership_status, instructor, towpilot, director, member_manager, rostermeister, active status, redact_contact
+- Search fields: first_name, last_name, email, username
+- Bulk actions: export_members_csv, mark_inactive
 ```
 
-**Note**: No Django admin interface exists for MembershipApplication - use the dedicated web interface instead.
+**Note**: MembershipApplication is also registered in Django admin (Members → Membership Applications); the dedicated web interface is the primary tool.
 
 ### Key Model Relationships
 
@@ -538,7 +538,7 @@ erDiagram
         string subject
         text message
         datetime submitted_at
-        boolean handled
+        string status
         Member handled_by
     }
 

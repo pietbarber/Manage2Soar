@@ -71,8 +71,7 @@ flowchart TD
 - **Models**: `knowledgetest/models.py` - Test data structures and relationships
 - **Views**: `knowledgetest/views.py` - Test administration interface
 - **Forms**: `knowledgetest/forms.py` - Test creation and administration forms
-- **Utils**: `knowledgetest/utils.py` - Scoring algorithms and test logic
-- **Management**: `knowledgetest/management/commands/` - Automated test cleanup
+- **Management**: `knowledgetest/management/commands/import_legacy_tests.py` - Legacy test import
 
 ### **Test Session Management**
 
@@ -208,17 +207,19 @@ erDiagram
     }
 
     Question {
-        int id PK
-        int category_id FK
-        text question
-        string a
-        string b
-        string c
-        string d
-        string answer
+        int qnum PK
+        string category_id FK
+        text question_text
+        text option_a
+        text option_b
+        text option_c
+        text option_d
+        string correct_answer
         text explanation
-        datetime lastupdated
-        string updatedby
+        datetime last_updated
+        int updated_by_id FK
+        file media
+        boolean is_retired
     }
 
     WrittenTestTemplate {
@@ -242,11 +243,13 @@ erDiagram
         int id PK
         int template_id FK
         int student_id FK
-        datetime started_at
-        datetime completed_at
+        int instructor_id FK
+        datetime date_taken
         decimal score_percentage
         boolean passed
+        duration time_taken
         string status
+        json question_snapshot
     }
 
     WrittenTestAnswer {
@@ -254,8 +257,7 @@ erDiagram
         int attempt_id FK
         int question_id FK
         string selected_answer
-        boolean correct
-        datetime answered_at
+        boolean is_correct
     }
 
     WrittenTestAssignment {
@@ -263,9 +265,9 @@ erDiagram
         int template_id FK
         int student_id FK
         int instructor_id FK
-        date due_date
+        datetime assigned_at
         boolean completed
-        datetime created_at
+        int attempt_id FK
     }
 
     Member ||--o{ WrittenTestTemplate : creates
@@ -392,7 +394,7 @@ flowchart TD
 - **Usability**: URL parameters automatically populate test creation forms
 
 **Available Presets** (migrated from legacy system):
-- **ASK21**: ASK-21 aircraft-specific test (73 questions)
+- **ASK21**: ASK-21 aircraft-specific test (68 questions)
 - **PW5**: PW-5 aircraft-specific test (78 questions)
 - **DISCUS**: Discus aircraft-specific test (47 questions)
 - **ACRO**: Aerobatics-focused test (30 questions)

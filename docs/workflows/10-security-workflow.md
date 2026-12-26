@@ -124,7 +124,7 @@ repos:
     rev: '1.8.6'
     hooks:
       - id: bandit
-        args: ['-c', 'bandit.yaml']
+        args: ["--configfile", "bandit.yaml", "--severity-level", "medium"]
   - repo: https://github.com/gitguardian/ggshield
     rev: v1.29.0
     hooks:
@@ -133,18 +133,21 @@ repos:
         stages: [commit]
 ```
 
-**`bandit.yaml`**
+**`bandit.yaml`** (excerpt)
 ```yaml
 exclude_dirs:
   - .venv
   - staticfiles
-  - static
+  - static/tinymce
+  # ... further generated, test and non-Python paths
 skips:
   - B101  # assert_used
   - B106  # hardcoded_password_funcarg
   - B308  # mark_safe_used
   - B601  # paramiko_calls
   - B703  # django_mark_safe
+severity: medium
+confidence: medium
 ```
 
 **`.github/workflows/security.yml`**
@@ -158,7 +161,6 @@ skips:
 **No direct database models** - Security workflow is process-based, but integrates with:
 
 - `User` models for authentication security
-- `AuditLog` for security event tracking (if implemented)
 - File upload validation in various apps
 
 ### Key Integration Points

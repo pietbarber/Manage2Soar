@@ -38,7 +38,7 @@ The visiting pilot workflow enables soaring club members from other clubs to qui
 
 ```mermaid
 graph TD
-    A[Duty Officer Opens Logsheet] --> B[Click 'Visiting Pilot QR' Button]
+    A[Duty Officer Opens Logsheet] --> B[Click 'Register Visiting Pilot' Action Card]
     B --> C[System Generates Daily Security Token]
     C --> D[QR Modal Shows Code + URL]
     D --> E[Visiting Pilot Scans QR Code]
@@ -103,10 +103,10 @@ graph TD
 ```python
 # Visiting Pilot Configuration
 visiting_pilot_enabled = models.BooleanField(default=False)
-visiting_pilot_status = models.CharField(max_length=50, blank=True)  # rendered as a MembershipStatus dropdown in admin
+visiting_pilot_status = models.CharField(max_length=50, default="Affiliate Member")  # rendered as a MembershipStatus dropdown in admin
 visiting_pilot_auto_approve = models.BooleanField(default=False)
 visiting_pilot_require_ssa = models.BooleanField(default=True)
-visiting_pilot_require_rating = models.BooleanField(default=False)
+visiting_pilot_require_rating = models.BooleanField(default=True)
 visiting_pilot_max_visits_per_year = models.PositiveIntegerField(default=0)  # 0 = unlimited
 
 # Security Token Management  
@@ -135,7 +135,8 @@ class VisitingPilotVisit(models.Model):
 home_club = models.CharField(
     max_length=100,
     blank=True,
-    help_text="Home soaring club (for visiting pilots)"
+    null=True,
+    help_text="Home soaring club or organization for visiting pilots",
 )
 ```
 
@@ -144,7 +145,7 @@ home_club = models.CharField(
 ### Duty Officer Workflow
 
 1. Open daily logsheet management
-2. Click "Visiting Pilot QR" button in QR Code Actions section
+2. Click the "Register Visiting Pilot" action card
 3. Modal displays QR code and URL
 4. Visiting pilot scans code or enters URL manually
 5. Monitor signup success through normal member management
@@ -245,10 +246,10 @@ before"**:
 2. **Flight Logging**: Seamless integration with existing FlightForm dropdowns
 3. **Duty Roster**: Works with existing duty officer permissions and workflows
 4. **Admin Interface**: Full Django admin integration for manual management
+5. **Notifications**: Member managers are notified of visiting-pilot registrations
 
 ### Future Extensibility
 
-- Email notifications for new visiting pilot signups
 - Reporting and analytics for visiting pilot activity
 - Integration with external soaring organization databases
 - Automated home club verification

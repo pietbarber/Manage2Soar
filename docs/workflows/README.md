@@ -105,7 +105,7 @@ graph TB
 | [✈️ Visiting Pilot Workflow](11-visiting-pilot-workflow.md) | Quick signup for visiting pilots | Guest operations |
 | [👥 Membership Manager Workflow](12-membership-manager-workflow.md) | Complete membership administration guide | Member onboarding & management |
 
-## �🚀 **Getting Started**
+## 🚀 **Getting Started**
 
 **New to the system?** Start with [System Overview](01-system-overview.md) to understand the big picture.
 

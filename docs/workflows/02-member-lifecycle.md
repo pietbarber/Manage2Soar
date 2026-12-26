@@ -47,7 +47,7 @@ flowchart TD
 
     %% Approved Path
     O --> S[Generate Username: firstname.lastname]
-    S --> T[Set Initial Status: Probationary Member]
+    S --> T[Set Initial Status: configured new_member_status]
     T --> U[Account Initially Inactive]
     U --> V[Send Welcome Notification]
     V --> W[Manual Account Activation]
@@ -74,8 +74,8 @@ flowchart TD
     X --> II[Status Progression]
 
     %% Annual Cleanup
-    JJ[New Year's Eve] --> KK[Automatic Cleanup]
-    KK --> LL[Remove Old Approved Applications]
+    JJ[cleanup_applications_cronjob, not scheduled by default] --> KK[Application Cleanup]
+    KK --> LL[Remove Applications Approved 365+ Days Ago]
 
     style A1 fill:#e1f5fe
     style X fill:#e8f5e8
@@ -172,9 +172,8 @@ erDiagram
         boolean webmaster
         boolean instructor
         boolean duty_officer
-        boolean tow_pilot
-        text bio
-        image profile_picture
+        boolean towpilot
+        image profile_photo
         date date_joined
         date last_login
     }
@@ -183,16 +182,16 @@ erDiagram
         int id PK
         string name
         string description
-        image badge_image
-        int sequence
+        image image
+        int order
     }
 
     MemberBadge {
         int id PK
         int member_id FK
         int badge_id FK
-        date date_earned
-        string certificate_number
+        date date_awarded
+        text notes
     }
 
     Member ||--o{ MemberBadge : earns
@@ -226,7 +225,7 @@ flowchart LR
     A -->|webmaster=True| B[Full Admin Access]
     A -->|instructor=True| C[Training Management]
     A -->|duty_officer=True| D[Logsheet Management]
-    A -->|tow_pilot=True| E[Tow Operations]
+    A -->|towpilot=True| E[Tow Operations]
     A -->|Default| F[Basic Member Access]
 
     B --> G[Site Configuration]

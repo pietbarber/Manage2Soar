@@ -68,12 +68,13 @@ flowchart TD
 - **`logsheet.TowplaneChargeTier`**: Altitude-based pricing tiers within schemes
 - **`logsheet.Glider`**: Aircraft rental rates and specifications
 - **`members.Member`**: Account holders and payment recipients
-- **Custom Payment Models**: Member account balances and payment records *(future implementation)*
+- **`logsheet.LogsheetPayment`** / **`logsheet.MemberCharge`**: Per-logsheet payment method and miscellaneous member charges
+- **`billing.Ledger`** / **`billing.LedgerEntry`** / **`billing.BillingPeriod`**: Member ledgers and billing periods (when `billing_app_enabled` is set)
 
 ### **Key Files**
 - **Models**: `logsheet/models.py` - Cost calculation properties and methods
 - **Views**: `logsheet/views.py` - Payment interface and account management
-- **Utils**: `logsheet/utils.py` - Cost calculation algorithms
+- **Utils**: `logsheet/utils/flight_charges.py` - Cost calculation algorithms
 - **Forms**: `logsheet/forms.py` - Payment entry and account management forms
 - **Analytics**: `analytics/queries.py` - Financial reporting and analysis
 
@@ -121,9 +122,9 @@ flowchart TD
     F --> H
 
     H --> I{Cost Splitting?}
-    I -->|Equal Split| J[Total Cost ÷ Participants]
-    I -->|Custom Split| K[Apply Split Percentages]
-    I -->|Pilot Pays All| L[Assign Full Cost to Pilot]
+    I -->|even| J[Split Tow and Rental 50/50]
+    I -->|tow or rental| K[Partner Pays Tow or Rental Only]
+    I -->|full| L[Partner Pays All]
 
     J --> M[Individual Member Charges]
     K --> M
@@ -171,73 +172,70 @@ erDiagram
     Member {
         int id PK
         string name
-        decimal account_balance
-        string payment_status
-        date last_payment_date
     }
 
     Flight {
         int id PK
         int pilot_id FK
         int instructor_id FK
-        decimal tow_cost_calculated
-        decimal rental_cost_calculated
-        decimal total_cost
-        string cost_split_method
-        json cost_split_details
+        decimal tow_cost_actual
+        decimal rental_cost_actual
+        int split_with_id FK
+        string split_type
     }
 
     TowplaneChargeScheme {
         int id PK
         int towplane_id FK
         string name
+        decimal hookup_fee
         text description
-        date effective_date
-        boolean active
+        boolean is_active
     }
 
     TowplaneChargeTier {
         int id PK
-        int scheme_id FK
-        int altitude_feet
-        decimal rate_dollars
-        boolean active
+        int charge_scheme_id FK
+        int altitude_start
+        int altitude_end
+        string rate_type
+        decimal rate_amount
+        boolean is_active
     }
 
     Glider {
         int id PK
-        string call_sign
-        decimal rental_rate_per_hour
-        boolean available
+        string n_number
+        decimal rental_rate
+        decimal max_rental_rate
+        boolean is_active
     }
 
     MemberCharge {
         int id PK
         int member_id FK
-        int flight_id FK
-        decimal amount
-        string charge_type
-        date charge_date
-        string payment_status
-        decimal amount_paid
-        date payment_date
+        int chargeable_item_id FK
+        int logsheet_id FK
+        decimal quantity
+        decimal unit_price
+        decimal total_price
+        date date
+        text notes
+        int entered_by_id FK
     }
 
-    Payment {
+    LogsheetPayment {
         int id PK
+        int logsheet_id FK
         int member_id FK
-        decimal amount
         string payment_method
-        date payment_date
-        string reference_number
-        text notes
+        string note
     }
 
     Member ||--o{ Flight : pilots
     Member ||--o{ Flight : instructs
     Member ||--o{ MemberCharge : charged
-    Member ||--o{ Payment : makes
-    Flight ||--o{ MemberCharge : generates
+    Member ||--o{ LogsheetPayment : pays
     Glider ||--o{ Flight : used_in
     TowplaneChargeScheme ||--o{ Flight : applies_to
     TowplaneChargeScheme ||--o{ TowplaneChargeTier : contains
@@ -341,15 +339,15 @@ flowchart TD
     A[Multi-Member Flight] --> B[Identify Cost Split Method]
     B --> C{Split Type}
 
-    C -->|Equal Split| D[Total Cost ÷ Number of Members]
-    C -->|Percentage Split| E[Apply Custom Percentages]
-    C -->|Pilot Pays Tow| F[Pilot: Tow, Others: Rental Portion]
-    C -->|Instruction Flight| G[Student: All Costs, Instructor: None]
+    C -->|even| D[Tow and Rental Split 50/50]
+    C -->|tow| E[Partner Pays Tow, Pilot Pays Rental]
+    C -->|rental| F[Pilot Pays Tow, Partner Pays Rental]
+    C -->|full| G[Partner Pays All]
 
     D --> H[Calculate Equal Portions]
-    E --> I[Calculate Percentage Portions]
-    F --> J[Calculate Split by Cost Type]
-    G --> K[Calculate Instruction Split]
+    E --> I[Calculate Tow Portion]
+    F --> J[Calculate Rental Portion]
+    G --> K[Calculate Full Allocation]
 
     H --> L[Create Individual Charges]
     I --> L

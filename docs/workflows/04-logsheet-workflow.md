@@ -115,7 +115,7 @@ sequenceDiagram
 - **Models**: `logsheet/models.py` - Flight operations data structures
 - **Views**: `logsheet/views.py` - Flight logging interface
 - **Forms**: `logsheet/forms.py` - Flight entry and editing forms
-- **Utils**: `logsheet/utils.py` - Cost calculations and business logic
+- **Utils**: `logsheet/utils/` (e.g. `flight_charges.py`) - Cost calculations and business logic
 - **Signals**: `logsheet/signals.py` - Automated notifications and analytics updates
 
 ### **Flight Cost Calculation Engine**
@@ -203,16 +203,18 @@ stateDiagram-v2
 erDiagram
     Logsheet {
         int id PK
-        date log_date UK
+        date log_date "Unique together with airfield"
         int airfield_id FK
+        int created_by_id FK
         int duty_officer_id FK
         int assistant_duty_officer_id FK
-        int instructor_id FK
+        int duty_instructor_id FK
+        int surge_instructor_id FK
         int tow_pilot_id FK
-        text weather_conditions
-        boolean operations_closed
+        int surge_tow_pilot_id FK
+        int default_towplane_id FK
+        boolean finalized
         datetime created_at
-        datetime updated_at
     }
 
     Flight {
@@ -222,42 +224,47 @@ erDiagram
         int instructor_id FK
         int glider_id FK
         int towplane_id FK
-        datetime flight_start
-        datetime flight_end
+        time launch_time
+        time landing_time
         int release_altitude
         string flight_type
-        decimal tow_cost_calculated
-        decimal rental_cost_calculated
-        text remarks
+        decimal tow_cost_actual
+        decimal rental_cost_actual
+        text notes
     }
 
     Glider {
         int id PK
-        string call_sign UK
+        string n_number UK
+        string competition_number
+        string make
         string model
-        decimal rental_rate_per_hour
-        boolean available
-        date last_inspection
-        decimal total_flight_hours
+        decimal rental_rate
+        decimal max_rental_rate
+        boolean is_active
     }
 
     Towplane {
         int id PK
-        string call_sign UK
+        string name
+        string n_number
+        string make
         string model
-        boolean available
-        decimal total_flight_hours
+        boolean is_active
     }
 
     MaintenanceIssue {
         int id PK
         int glider_id FK
+        int towplane_id FK
         int reported_by_id FK
-        date reported_date
+        int logsheet_id FK
+        date report_date
         text description
-        string priority
-        string status
-        decimal estimated_cost
+        boolean grounded
+        boolean resolved
+        text resolution_notes
+        int resolved_by_id FK
         date resolved_date
     }
 
@@ -280,10 +287,9 @@ erDiagram
 
     Airfield {
         int id PK
-        string name UK
-        string identifier
-        text description
-        decimal elevation_feet
+        string identifier UK
+        string name
+        boolean is_active
     }
 
     Logsheet ||--o{ Flight : contains
@@ -386,13 +392,15 @@ flowchart TD
     A[Multiple Members on Flight] --> B[Identify Cost Split Type]
     B --> C{Split Method}
 
-    C -->|Equal Split| D[Divide Costs Equally]
-    C -->|Custom Split| E[Apply Custom Percentages]
-    C -->|Pilot Pays All| F[Assign Full Cost to Pilot]
+    C -->|even| D[Split Tow and Rental 50/50]
+    C -->|tow| E[Partner Pays Tow]
+    C -->|rental| F[Partner Pays Rental]
+    C -->|full| FF[Partner Pays All]
 
     D --> G[Calculate Individual Portions]
     E --> G
     F --> G
+    FF --> G
 
     G --> H[Update Member Accounts]
     H --> I[Send Individual Notifications]
@@ -404,26 +412,16 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A[Issue Reported] --> B[Priority Classification]
-    B --> C{Severity Level}
+    A[Issue Reported] --> C{Aircraft Grounded?}
 
-    C -->|Critical| D[Ground Aircraft Immediately]
-    C -->|High| E[Schedule Urgent Repair]
-    C -->|Medium| F[Plan Routine Maintenance]
-    C -->|Low| G[Add to Maintenance List]
+    C -->|Yes| D[Aircraft Marked Grounded]
+    C -->|No| E[Issue Open, Aircraft Still Flyable]
 
-    D --> H[Emergency Repair]
-    E --> I[Priority Scheduling]
-    F --> J[Regular Maintenance]
-    G --> K[Future Planning]
+    D --> H[Repair]
+    E --> H
 
-    H --> L[Return to Service]
-    I --> L
-    J --> L
-    K --> M[Maintenance Backlog]
-
+    H --> L[Issue Resolved with Resolution Notes]
     L --> N[Update Aircraft Status]
-    M --> O[Schedule Future Work]
 ```
 
 ## Known Gaps & Improvements
@@ -475,11 +473,13 @@ flowchart TD
 
     C -->|Add Flight| D[Open Offline Form]
     C -->|Copy Flight| E[Open Pre-filled Offline Form]
+    C -->|Edit Flight| EE[Open Offline Edit Form]
     C -->|Launch/Land| F[Record Time Locally]
     C -->|Delete Flight| G[Mark for Deletion]
 
     D --> H[Save to IndexedDB]
     E --> H
+    EE --> H
     F --> H
     G --> H
 
@@ -502,7 +502,7 @@ flowchart TD
 | Launch (set time) | ✅ Yes | Records current time locally |
 | Landing (set time) | ✅ Yes | Records current time locally |
 | Delete Flight | ✅ Yes | Marks for deletion, syncs when online |
-| Edit Flight | ❌ No | Requires server connection |
+| Edit Flight | ✅ Yes | Edits queued locally, synced when online |
 | View Flight Details | ❌ No | Requires server connection |
 | Finances/Closeout | ❌ No | Requires server connection |
 
