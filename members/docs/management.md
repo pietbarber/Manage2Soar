@@ -17,6 +17,30 @@ This document describes the management commands for the `members` app, especiall
 
 **Note:** The cleanup commands preserve all application data for 365 days before removal, ensuring adequate time for record-keeping and administrative review.
 
+### Account Commands
+- `send_password_reset`: E-mails a password reset link to each address given (Issue #425).
+
+  ```bash
+  python manage.py send_password_reset member@example.com
+  python manage.py send_password_reset first@example.com second@example.com
+  python manage.py send_password_reset --dry-run member@example.com
+  python manage.py send_password_reset --allow-dev-mode member@example.com
+  ```
+
+  The message is built by the code behind the "Forgot your password?" page: the same templates and the same link, built from the canonical site URL. (The site name in the subject and footer is always the canonical host, with its port if any; the web page uses the host the member was browsing.) No password is changed unless the member follows the link and sets a new one. Members with no local password (for example OAuth-only accounts) receive a link too, which lets them set one.
+
+  The message is worded as if the member asked for it ("If you didn't request this password reset, you can safely ignore this email"), so tell members to expect it before sending. It also says the link expires in 24 hours; the link actually lasts for `PASSWORD_RESET_TIMEOUT`, which is Django's default of 3 days unless the setting is changed.
+
+  Before sending, the command prints the address the links will point to and the e-mail backend in use, then runs these checks. (Before any of them, in every mode, it stops if the site address is not an `http://` or `https://` URL with a host.)
+
+  - If the links would only work on this machine (a loopback address such as `localhost`), nothing is sent and the command exits with an error. Set the canonical URL in the site configuration first.
+  - If the backend does not deliver mail (console, file, in-memory or dummy), the command warns. A real run then reports each message as "Not delivered" rather than "Sent" and exits with an error, because no member received anything; with `--dry-run` the warning is all that changes. The console and file backends write the whole message, reset link included, to the terminal or to disk.
+  - **`EMAIL_DEV_MODE` does not redirect these messages.** As on the web page, they go to the member's own address (see `DirectRecipientPasswordResetForm`). While dev mode is on, the command refuses to send unless `--allow-dev-mode` is given. On a staging system holding real member data, use `--dry-run` first.
+
+  `--dry-run`, and runs on a backend that does not deliver, turn the first and third checks into warnings. Only loopback addresses are recognised: an internal host name or private address is not refused, so read the "Links will point to" line of a `--dry-run` before a real run.
+
+  An address is not sent a link if it is not a valid e-mail address, no account has it, the account is inactive, more than one account shares it, or the mail server refuses or cannot be reached. Each is reported on standard error as it happens, with the reason. The command carries on with the remaining addresses, then exits with an error listing those not sent. Any other error stops the run; before the traceback the command reports how many were sent, which address it was handling (that one may or may not have been sent) and which were not attempted. Repeated addresses are e-mailed once. `--dry-run` applies the same address and account checks and reports who would be e-mailed without sending anything; it also exits with an error if any address would be skipped.
+
 ## Administrator Member CSV
 
 Both member CSV export paths include an `emergency_contacts` column containing a
