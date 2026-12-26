@@ -92,6 +92,7 @@ INSTALLED_APPS = [
     "analytics",
     "instructors",
     "cms",
+    "newsletters",
     "notifications",
     "siteconfig",
     "knowledgetest",
@@ -217,9 +218,25 @@ IMPORT_EXPORT_TMP_DIR = os.getenv(
 )
 
 STATS_DUMP_ROOT = os.getenv("STATS_DUMP_ROOT", "/opt/m2s/stats-dumps")
+# Newsletter PDF storage (issue #1235): a private directory nginx never
+# serves, outside MEDIA_ROOT (which is publicly aliased). The storage
+# backend validates the root at startup and fails closed on misconfiguration.
+# Like IMPORT_EXPORT_TMP_DIR, test/debug runs fall back to the OS temp dir;
+# production must use the Ansible-provisioned path.
+NEWSLETTER_STORAGE_ROOT = os.getenv(
+    "NEWSLETTER_STORAGE_ROOT",
+    (
+        str(Path(tempfile.gettempdir()) / "m2s-newsletters")
+        if TESTING or DEBUG
+        else "/opt/m2s/newsletters"
+    ),
+)
 STORAGES = {
     "stats_dumps": {
         "BACKEND": "manage2soar.storage_backends.PrivateStatsDumpFileSystemStorage",
+    },
+    "newsletters": {
+        "BACKEND": "manage2soar.storage_backends.NewsletterPrivateFileSystemStorage",
     },
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",

@@ -26,7 +26,7 @@ RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}
+ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }} {{ m2s_newsletter_storage_root }}
 
 [Install]
 WantedBy=multi-user.target

@@ -178,6 +178,73 @@ def _member_html_allowed_attribute(tag, name, value):
     return False
 
 
+# ---------------------------------------------------------------------------
+# Newsletter summary/intro HTML sanitization (issue #1235)
+# ---------------------------------------------------------------------------
+
+# Newsletter summaries and publication intro content are limited rich text:
+# paragraphs, line breaks, inline emphasis, lists, and links only. Anything
+# else (headings, tables, images, style attributes, ...) is stripped. This is
+# deliberately stricter than ``sanitize_member_html`` because editors do not
+# need arbitrary layout for a one-paragraph blurb.
+_SUMMARY_HTML_ALLOWED_TAGS = [
+    "a",
+    "b",
+    "br",
+    "em",
+    "i",
+    "li",
+    "ol",
+    "p",
+    "strong",
+    "ul",
+]
+
+_SUMMARY_HTML_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
+
+
+def _summary_html_allowed_attribute(tag, name, value):
+    """Bleach attribute filter for newsletter summary/intro HTML.
+
+    Only link targets are allowed; no ``style``/``class`` attributes and no
+    event handlers, so no CSS sanitizer is needed here.
+    """
+    if tag == "a":
+        return name in ("href", "rel", "target")
+    return False
+
+
+def sanitize_summary_html(html) -> str:
+    """
+    Sanitize limited rich text (newsletter issue summaries and publication
+    intro content) for safe rendering in the web UI.
+
+    The result is safe to mark as ``|safe`` in a template: only the tags and
+    attributes in the summary allowlists above survive. Scripts, iframes,
+    headings, tables, images, style/class attributes, event handlers, and
+    ``javascript:``/``data:`` URLs are stripped, while the plain text is
+    preserved (``strip=True``).
+
+    Newsletter models sanitize on save; views should still render the stored
+    value as-is (the stored copy is the single authoritative sanitized text).
+
+    Args:
+        html: Editor-authored HTML, possibly ``None`` or empty
+
+    Returns:
+        Sanitized HTML string; ``""`` for ``None``/empty input
+    """
+    if not html:
+        return ""
+    return bleach.clean(
+        html,
+        tags=_SUMMARY_HTML_ALLOWED_TAGS,
+        attributes=_summary_html_allowed_attribute,
+        protocols=_SUMMARY_HTML_ALLOWED_PROTOCOLS,
+        strip=True,
+    )
+
+
 def sanitize_member_html(html) -> str:
     """
     Sanitize member-authored HTML (e.g. TinyMCE closeout notes) for safe

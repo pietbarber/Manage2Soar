@@ -116,6 +116,13 @@ gke_gcs_bucket: "{{ gcp_project }}"
 # Private bucket for django-import-export temporary files
 gke_gcs_import_export_bucket: "{{ gke_gcs_bucket }}-private-import-export"
 
+# Dedicated private bucket for newsletter PDFs (issue #1235). Must stay
+# distinct from the public media bucket and from the import-export bucket:
+# newsletter PDFs are a permanent archive, so this bucket must NOT inherit
+# the import-export expiration lifecycle rules. The application fails closed
+# (system check newsletters.E001/E002) when this is unset or shared.
+gke_gcs_newsletter_bucket: "{{ gke_gcs_bucket }}-private-newsletters"
+
 # GCS project ID
 gke_gcs_project_id: "{{ gcp_project }}"
 
