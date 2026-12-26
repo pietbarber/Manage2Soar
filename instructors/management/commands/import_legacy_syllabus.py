@@ -1,3 +1,12 @@
+"""Import legacy ``.shtml`` lesson plans into ``TrainingLesson``.
+
+Reads each ``.shtml`` file directly inside ``SYLLABUS_PATH``, a path relative
+to the working directory, and uses the file name without its extension as the
+lesson code. The file's content replaces ``description``; a lesson created by
+the import also gets a placeholder title. There are no options and no
+dry-run mode.
+"""
+
 import os
 
 from django.core.management.base import BaseCommand

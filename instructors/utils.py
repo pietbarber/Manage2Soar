@@ -1,3 +1,36 @@
+"""Helpers shared by the instruction views, commands and signal receivers.
+
+Student Progress Report (SPR) tracking: a flight calls for a report when it
+has both a pilot and an instructor and its logsheet is finalized, and it is
+matched to an ``InstructionReport`` by instructor, student and date.
+``get_overdue_sprs`` and ``get_instructor_has_overdue_sprs`` apply the same
+window, flights from 7 to ``max_days`` days old; the second is an ``EXISTS``
+query for request-time use. ``get_overdue_sprs`` returns one entry per
+flight, ``get_pending_sprs_for_date`` one per instructor and student. Stored
+reminder notifications are recognised later by the two
+``*_NOTIFICATION_FRAGMENT`` substrings, so changing that text stops older
+notifications from matching.
+
+Logbook time: ``classify_logbook_flight_minutes`` sorts one flight's
+minutes into dual, solo, PIC and instruction given, while
+``get_logbook_glider_time_summary`` and ``get_flight_summary_for_member``
+total flights with ORM filters of their own. Their rules are not identical,
+so check all three when changing one.
+
+``update_student_progress_snapshot`` recomputes a student's
+``StudentProgressSnapshot`` from the report, session and score rows stored
+when it is called. Solo progress counts lessons with a ``far_requirement``
+scored 3 or above (compared as strings); checkride progress counts lessons
+with a ``pts_reference`` scored 4. Its callers include the receivers in
+``instructors.signals`` and the ``backfill_student_progress_snapshot``
+command.
+
+``send_instruction_report_email`` mails the report to the student, with a CC
+to ``settings.INSTRUCTORS_MAILING_LIST`` when that holds an address and to
+``instructors@`` the site's domain otherwise. It returns 0 without raising
+when the student has no e-mail address or the send fails.
+"""
+
 # instructors/utils.py
 
 import logging

@@ -1,3 +1,10 @@
+"""Django application configuration for the instructors app.
+
+``ready`` imports ``instructors.signals`` to connect its receivers, except
+when ``sys.argv`` contains ``makemigrations``, ``migrate``,
+``collectstatic`` or ``loaddata``.
+"""
+
 # instructors/apps.py
 
 import sys

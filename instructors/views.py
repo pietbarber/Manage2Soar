@@ -1,3 +1,39 @@
+"""Views for the instruction pages: syllabus, reports, records and logbooks.
+
+Besides the URLs in ``instructors.urls``, this module supplies the public
+syllabus views routed from ``manage2soar.urls`` and
+``WrittenTestReviewView``, routed from ``knowledgetest.urls``.
+
+Things to know before editing:
+
+- ``fill_instruction_report`` identifies a report by student, date and the
+  requesting user as instructor. A GET does not create one. A valid POST
+  saves the report first and only then deletes and recreates that report's
+  ``LessonScore`` rows from the formset; later it creates or updates a
+  ``MemberQualification`` if one was submitted and calls
+  ``send_instruction_report_email``. None of this is wrapped in a
+  transaction.
+- ``log_ground_instruction`` likewise saves the session, then its score
+  rows, and any submitted qualification; it sends no e-mail of its own.
+- Saving reports, sessions and qualifications from these views fires the
+  receivers in ``instructors.signals``.
+- Solo standard is a score of 3 or 4 and checkride standard a score of 4.
+  ``member_instruction_record``, ``needed_for_solo`` and
+  ``needed_for_checkride`` work that out from the score rows on each
+  request, while ``progress_dashboard`` reads ``StudentProgressSnapshot``.
+- The logbook page and both CSV exports classify each flight with
+  ``instructors.utils.classify_logbook_flight_minutes``. The ForeFlight
+  export takes its layout from ``instructors.foreflight_export`` and writes
+  tow flights as per-day, per-towplane rows from
+  ``logsheet.utils.tow_logbook.get_tow_logbook_data``.
+- ``CreateWrittenTestView`` creates a ``WrittenTestTemplate`` and its
+  questions: the must-include numbers first, then random picks for each
+  category weight, trimmed beforehand to 50 questions in total. When the
+  chosen student is someone other than the requesting user it also creates
+  a ``WrittenTestAssignment`` and a notification for the student. The
+  ``atomic`` block there covers the template row alone.
+"""
+
 import csv
 import json
 import random

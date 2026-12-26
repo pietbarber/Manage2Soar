@@ -1,3 +1,8 @@
+"""URL patterns for the instructors app, namespaced ``instructors``.
+
+The public syllabus pages are routed from ``manage2soar.urls``, not here.
+"""
+
 from django.urls import path
 
 from . import views

@@ -1,3 +1,11 @@
+"""Rebuild ``StudentProgressSnapshot`` for members with an active status.
+
+Calls ``instructors.utils.update_student_progress_snapshot`` once for each
+member whose ``membership_status`` is among those returned by
+``get_active_membership_statuses``. A missing snapshot row is created. The
+command takes no options of its own.
+"""
+
 # instructors/management/commands/backfill_student_progress_snapshots.py
 
 from django.core.management.base import BaseCommand

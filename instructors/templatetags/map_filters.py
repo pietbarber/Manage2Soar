@@ -1,3 +1,8 @@
+"""Template filter ``get_item``: dictionary lookup, ``None`` when missing.
+
+``dict_extras.dict_get`` is the same lookup with an empty-string default.
+"""
+
 # instructors/templatetags/map_filters.py
 
 from django import template

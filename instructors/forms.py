@@ -1,3 +1,19 @@
+"""Forms for instruction reports, ground sessions and qualifications.
+
+The lesson-score formsets are driven by ``instructors.views``, which builds
+their initial data from ``TrainingLesson`` and writes the score rows itself.
+
+``QualificationAssignForm.save`` does not save the form's instance. It and
+``BulkQualificationAssignForm.save`` call ``update_or_create`` keyed on
+member and qualification, so assigning a qualification that a member already
+has a record for overwrites that record, and they set ``imported`` to False.
+The bulk form does this for the selected members inside one transaction and
+marks each as qualified. ``QualificationAssignForm.save`` ignores ``commit``.
+
+``instructors.views`` imports ``TestBuilderForm`` from ``knowledgetest.forms``,
+not the class of that name defined here.
+"""
+
 from datetime import date, timedelta
 
 # TestBuilderForm: Form for creating written test templates

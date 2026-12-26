@@ -1,3 +1,10 @@
+"""Template filters ``dict_get`` and ``add_class``.
+
+``dict_get`` returns an empty string for a missing key. ``add_class`` renders
+a bound form field with the given ``class`` attribute and returns anything
+else unchanged.
+"""
+
 from django import template
 from django.forms import BoundField
 

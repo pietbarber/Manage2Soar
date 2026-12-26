@@ -1,3 +1,31 @@
+"""Signal receivers for instruction records, qualifications and badges.
+
+Imported from ``InstructorsConfig.ready``; see ``instructors.apps`` for when
+that import is skipped.
+
+The notification receivers create an in-app ``Notification`` for the student
+or member when an ``InstructionReport``, ``GroundInstruction``,
+``MemberQualification`` or ``members.MemberBadge`` is saved, on updates as
+well as creates. A notification is skipped when the user already has an
+undismissed one with the same message text. These receivers log and swallow
+their exceptions. The instruction-report one also writes inside its own
+``atomic`` block, so that a database error there does not poison the
+caller's transaction.
+
+``dismiss_stale_overdue_spr_notifications`` runs on ``InstructionReport``
+saves whose report date is at least seven days old. It dismisses the
+instructor's overdue-SPR notifications once
+``get_instructor_has_overdue_sprs`` reports none left. It finds them by
+``OVERDUE_SPR_NOTIFICATION_FRAGMENT``, so that constant and the message
+written by the ``notify_late_sprs`` command have to stay in step.
+
+Other receivers refresh ``StudentProgressSnapshot`` through
+``instructors.utils.update_student_progress_snapshot``. They return early
+when ``is_safe_to_run_signals`` is false, which includes runs where
+``sys.argv`` has an element exactly equal to ``test`` or ``pytest``. The
+notification receivers do not consult it.
+"""
+
 import logging
 import sys
 
