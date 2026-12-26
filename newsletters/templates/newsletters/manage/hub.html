@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Manage newsletters{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <h1 class="mb-3">Manage newsletters</h1>
+
+    {% if publications %}
+        <div class="list-group mb-4">
+            {% for publication in publications %}
+                <a href="{% url 'newsletters:manage_issue_list' publication.pk %}"
+                   class="list-group-item list-group-item-action">
+                    <span class="fw-bold">{{ publication.display_name }}</span>
+                    {% if not publication.enabled %}
+                        <span class="badge bg-secondary ms-2">Disabled</span>
+                    {% endif %}
+                    <div class="text-muted small">{{ publication.issues.count }} issue{{ publication.issues.count|pluralize }}</div>
+                </a>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p class="text-muted">
+            You do not manage any newsletters yet. Newsletter editors are
+            designated per publication by a webmaster.
+        </p>
+    {% endif %}
+
+    {% if can_configure %}
+        <a href="{% url 'newsletters:configure_list' %}" class="btn btn-outline-secondary">
+            Configure newsletters (webmaster)
+        </a>
+    {% endif %}
+</div>
+{% endblock %}

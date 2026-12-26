@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Manage {{ publication.display_name }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:manage_hub' %}">&laquo; Manage newsletters</a>
+    </p>
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <h1 class="mb-0">{{ publication.display_name }} — issues</h1>
+        <a href="{% url 'newsletters:issue_add' publication.pk %}" class="btn btn-primary">
+            Add issue
+        </a>
+    </div>
+
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+        {% endfor %}
+    {% endif %}
+
+    {% if issues %}
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th>Issue</th>
+                    <th>Headline</th>
+                    <th>Status</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for issue in issues %}
+                    <tr>
+                        <td>
+                            {{ issue.month_name }} {{ issue.year }}
+                            {% if issue.edition_label %}<span class="text-muted">({{ issue.edition_label }})</span>{% endif %}
+                            <div class="text-muted small">Edition {{ issue.edition_order }}</div>
+                        </td>
+                        <td>{{ issue.headline|default:"—" }}</td>
+                        <td>
+                            {% if issue.status == "published" %}
+                                <span class="badge bg-success">Published</span>
+                            {% else %}
+                                <span class="badge bg-warning text-dark">Draft</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            <a href="{% url 'newsletters:issue_edit' issue.pk %}"
+                               class="btn btn-sm btn-outline-secondary">Edit</a>
+                            <a href="{% url 'newsletters:issue_detail' issue.pk %}"
+                               class="btn btn-sm btn-outline-secondary">Preview</a>
+                            {% if issue.status == "published" %}
+                                <form method="post"
+                                      action="{% url 'newsletters:issue_unpublish' issue.pk %}"
+                                      class="d-inline">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm btn-outline-warning">Unpublish</button>
+                                </form>
+                            {% else %}
+                                <form method="post"
+                                      action="{% url 'newsletters:issue_publish' issue.pk %}"
+                                      class="d-inline">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm btn-success">Publish</button>
+                                </form>
+                            {% endif %}
+                            {% comment %} Move buttons: "newer" = earlier in this list (list is newest-first). {% endcomment %}
+                            <form method="post"
+                                  action="{% url 'newsletters:issue_move' issue.pk %}"
+                                  class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="direction" value="newer">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary"
+                                        title="Move to a newer position in its month">&uarr;</button>
+                            </form>
+                            <form method="post"
+                                  action="{% url 'newsletters:issue_move' issue.pk %}"
+                                  class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="direction" value="older">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary"
+                                        title="Move to an older position in its month">&darr;</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p class="text-muted">No issues yet. Use “Add issue” to upload the first PDF.</p>
+    {% endif %}
+</div>
+{% endblock %}

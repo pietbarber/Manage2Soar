@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Configure newsletters{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:manage_hub' %}">&laquo; Manage newsletters</a>
+    </p>
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <h1 class="mb-0">Newsletter configuration</h1>
+        <a href="{% url 'newsletters:configure_create' %}" class="btn btn-primary">New publication</a>
+    </div>
+
+    <p class="text-muted">
+        Configuration is webmaster-only: changing a publication's anchor page,
+        name, intro text, or availability flag does not change who may edit it.
+    </p>
+
+    {% if publications %}
+        <table class="table align-middle">
+            <thead>
+                <tr>
+                    <th>Publication</th>
+                    <th>Anchor page</th>
+                    <th>Status</th>
+                    <th>Issues</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for publication in publications %}
+                    <tr>
+                        <td>{{ publication.display_name }}</td>
+                        <td>
+                            <a href="{{ publication.page.get_absolute_url }}">{{ publication.page.title }}</a>
+                        </td>
+                        <td>
+                            {% if publication.enabled %}
+                                <span class="badge bg-success">Enabled</span>
+                            {% else %}
+                                <span class="badge bg-secondary">Disabled</span>
+                            {% endif %}
+                        </td>
+                        <td>{{ publication.issues.count }}</td>
+                        <td class="text-end">
+                            <a href="{% url 'newsletters:configure_edit' publication.pk %}"
+                               class="btn btn-sm btn-outline-secondary">Edit</a>
+                            <a href="{% url 'newsletters:manage_issue_list' publication.pk %}"
+                               class="btn btn-sm btn-outline-secondary">Manage issues</a>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p class="text-muted">No publications configured yet.</p>
+    {% endif %}
+</div>
+{% endblock %}

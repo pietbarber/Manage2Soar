@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}{% if publication %}Edit{% else %}New{% endif %} newsletter publication{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:configure_list' %}">&laquo; Newsletter configuration</a>
+    </p>
+    <h1 class="mb-3">
+        {% if publication %}Edit publication: {{ publication.display_name }}{% else %}New publication{% endif %}
+    </h1>
+
+    <div class="card">
+        <div class="card-body">
+            <form method="post">
+                {% csrf_token %}
+                {{ form.media }}
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+                {% endif %}
+                {% for field in form %}
+                    <div class="mb-3">
+                        <label for="{{ field.id_for_label }}" class="form-label fw-bold">
+                            {{ field.label }}
+                        </label>
+                        {{ field }}
+                        {% if field.help_text %}
+                            <div class="form-text">{{ field.help_text }}</div>
+                        {% endif %}
+                        {% for error in field.errors %}
+                            <div class="text-danger small">{{ error }}</div>
+                        {% endfor %}
+                    </div>
+                {% endfor %}
+                <button type="submit" class="btn btn-primary">
+                    {% if publication %}Save changes{% else %}Create publication{% endif %}
+                </button>
+                <a href="{% url 'newsletters:configure_list' %}" class="btn btn-outline-secondary">Cancel</a>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }} — editions already exist{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:manage_issue_list' publication.pk %}">&laquo; {{ publication.display_name }} — issues</a>
+    </p>
+    <h1 class="mb-3">Editions already exist for this month</h1>
+
+    <div class="alert alert-info">
+        {{ publication.display_name }} already has
+        edition{{ existing|length|pluralize }} for
+        {% with existing.0 as first %}{{ first.month_name }} {{ year }}{% endwith %}.
+        Did you mean to edit an existing edition instead of adding another one?
+    </div>
+
+    <h2 class="h5">Existing editions</h2>
+    <ul class="list-unstyled">
+        {% for issue in existing %}
+            <li class="mb-2">
+                <a href="{% url 'newsletters:issue_edit' issue.pk %}">Edition {{ issue.edition_order }}</a>
+                {% if issue.headline %} — {{ issue.headline }}{% endif %}
+                {% if issue.status == "published" %}
+                    <span class="badge bg-success ms-1">Published</span>
+                {% else %}
+                    <span class="badge bg-warning text-dark ms-1">Draft</span>
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+
+    <p>
+        {# Explicit confirmation: adding another edition is a deliberate choice. #}
+        <a href="{% url 'newsletters:issue_add' publication.pk %}?year={{ year }}&month={{ month }}&force=1"
+           class="btn btn-primary">Add another edition</a>
+        <a href="{% url 'newsletters:manage_issue_list' publication.pk %}"
+           class="btn btn-outline-secondary">Back to issues</a>
+    </p>
+</div>
+{% endblock %}

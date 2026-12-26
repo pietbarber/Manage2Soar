@@ -1,0 +1,641 @@
+"""Management-view tests for the newsletter app (issue #1235, PR 3/5).
+
+Covers the view-level access matrix (the security contract: only explicit
+``PageMemberPermission`` editors, webmasters, and superusers; write actions
+POST-only; configuration webmaster-only), the same-month "another edition"
+prompt, edition-order assignment (submitted values ignored), transactional
+PDF replacement with the retirement recovery window (legacy-retained and
+shared objects never retired), publish/unpublish stamping and failure paths,
+concurrency-safe reordering, and the ``purge_retired_newsletter_pdfs``
+command's dry-run default.
+"""
+
+from datetime import timedelta
+
+import pytest
+from django.contrib.messages import get_messages
+from django.core.files.storage import storages
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.urls import reverse
+from django.utils import timezone
+
+from cms.models import Page, PageMemberPermission
+from newsletters.models import (
+    NewsletterIssue,
+    NewsletterIssueSource,
+    NewsletterPublication,
+    RetiredNewsletterPDF,
+)
+
+pytestmark = pytest.mark.django_db
+
+NO_STORE = "private, no-store"
+PDF_BYTES = b"%PDF-1.7 test newsletter"
+
+
+def pdf_upload(name="issue.pdf", content=PDF_BYTES):
+    return SimpleUploadedFile(name, content, content_type="application/pdf")
+
+
+def add_data(**overrides):
+    """Valid issue-add POST data (November 2025 unless overridden)."""
+    data = {
+        "year": "2025",
+        "month": "11",
+        "edition_label": "",
+        "headline": "November issue",
+        "publication_day": "",
+        "summary": "",
+    }
+    data.update(overrides)
+    return data
+
+
+def edit_data(issue, **overrides):
+    """Valid issue-edit POST data derived from an existing issue."""
+    data = {
+        "year": str(issue.year),
+        "month": str(issue.month),
+        "edition_order": str(issue.edition_order),
+        "edition_label": issue.edition_label,
+        "headline": issue.headline,
+        "publication_day": (
+            "" if issue.publication_day is None else str(issue.publication_day)
+        ),
+        "summary": issue.summary,
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.fixture
+def publication(db):
+    page = Page.objects.create(title="Newsletter HQ", slug="newsletter-manage")
+    return NewsletterPublication.objects.create(
+        page=page, enabled=True, display_name="Skylines"
+    )
+
+
+@pytest.fixture
+def users(make_member, publication):
+    """The access-matrix cast, mirroring test_authorization.py."""
+    result = {
+        "editor": make_member("mv-editor"),
+        "director": make_member("mv-director"),
+        "secretary": make_member("mv-secretary"),
+        "global_cms": make_member("mv-global-cms"),
+        "regular": make_member("mv-regular"),
+        "webmaster": make_member("mv-webmaster"),
+        "superuser": make_member("mv-super", is_superuser=True),
+    }
+    result["director"].director = True
+    result["director"].save()
+    result["secretary"].secretary = True
+    result["secretary"].save()
+    result["webmaster"].webmaster = True
+    result["webmaster"].save()
+
+    # The only member-level newsletter grant.
+    PageMemberPermission.objects.create(page=publication.page, member=result["editor"])
+    return result
+
+
+@pytest.fixture
+def make_issue(publication):
+    """Factory creating issues (draft by default) with a valid PDF."""
+
+    def _make(
+        year=2025,
+        month=12,
+        edition_order=1,
+        status=NewsletterIssue.STATUS_DRAFT,
+        **kwargs,
+    ):
+        instance = NewsletterIssue(
+            publication=publication,
+            year=year,
+            month=month,
+            edition_order=edition_order,
+            status=status,
+            **kwargs,
+        )
+        instance.pdf.save("december.pdf", SimpleUploadedFile("december.pdf", PDF_BYTES))
+        instance.save()
+        return instance
+
+    return _make
+
+
+def assert_no_store(response):
+    assert response["Cache-Control"] == NO_STORE
+
+
+def template_names(response):
+    return [t.name for t in response.templates if t.name]
+
+
+class TestAccessMatrix:
+    """View-level enforcement of the narrow newsletter authorization."""
+
+    ANONYMOUS_URLS = [
+        "manage_hub",
+        "configure_list",
+        "configure_create",
+    ]
+
+    def test_anonymous_redirected_to_login(self, client, publication):
+        # The decorator redirects anonymous users (302), never 403s.
+        for name in self.ANONYMOUS_URLS:
+            response = client.get(reverse(f"newsletters:{name}"))
+            assert response.status_code == 302, name
+            assert "login" in response["Location"].lower()
+
+    def test_anonymous_redirected_on_issue_routes(
+        self, client, publication, make_issue
+    ):
+        issue = make_issue()
+        urls = [
+            reverse("newsletters:manage_issue_list", args=[publication.pk]),
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+        ]
+        for url in urls:
+            assert client.get(url).status_code == 302, url
+        # Write actions redirect anonymous users too, not 405s.
+        for name in ("issue_publish", "issue_unpublish", "issue_move"):
+            url = reverse(f"newsletters:{name}", args=[issue.pk])
+            assert client.post(url).status_code == 302, url
+
+    @pytest.mark.parametrize("role", ["regular", "director", "secretary", "global_cms"])
+    def test_officers_and_ordinary_members_denied(
+        self, client, users, publication, role
+    ):
+        client.force_login(users[role])
+        denied = [
+            reverse("newsletters:manage_issue_list", args=[publication.pk]),
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            reverse("newsletters:configure_list"),
+        ]
+        for url in denied:
+            response = client.get(url)
+            assert response.status_code == 403, url
+            assert_no_store(response)
+
+    @pytest.mark.parametrize("role", ["regular", "director", "secretary", "global_cms"])
+    def test_hub_lists_nothing_for_the_unauthorized(
+        self, client, users, publication, role
+    ):
+        # The hub is a filtered index, not a gated page: unauthorized users
+        # get 200 with an empty list rather than a 403 (no information leak).
+        client.force_login(users[role])
+        response = client.get(reverse("newsletters:manage_hub"))
+        assert response.status_code == 200
+        assert list(response.context["publications"]) == []
+        assert not response.context["can_configure"]
+        assert_no_store(response)
+
+    def test_director_page_edit_rights_do_not_leak(self, users, client, publication):
+        # The deliberate divergence: a director can edit the anchor page
+        # itself through general CMS rights but gains nothing here.
+        assert publication.page.can_user_edit(users["director"])
+        client.force_login(users["director"])
+        response = client.get(
+            reverse("newsletters:manage_issue_list", args=[publication.pk])
+        )
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("role", ["editor", "webmaster", "superuser"])
+    def test_grantees_reach_management_but_only_webmaster_level_reaches_configuration(
+        self, client, users, publication, role
+    ):
+        client.force_login(users[role])
+        manage_urls = [
+            reverse("newsletters:manage_hub"),
+            reverse("newsletters:manage_issue_list", args=[publication.pk]),
+            reverse("newsletters:issue_add", args=[publication.pk]),
+        ]
+        for url in manage_urls:
+            response = client.get(url)
+            assert response.status_code == 200, url
+            assert_no_store(response)
+
+        configure_urls = [
+            reverse("newsletters:configure_list"),
+            reverse("newsletters:configure_create"),
+            reverse("newsletters:configure_edit", args=[publication.pk]),
+        ]
+        for url in configure_urls:
+            response = client.get(url)
+            if role == "editor":
+                assert response.status_code == 403, url
+            else:
+                assert response.status_code == 200, url
+
+    def test_denied_member_cannot_reach_write_actions(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue()
+        client.force_login(users["regular"])
+        for name in ("issue_publish", "issue_unpublish", "issue_move"):
+            response = client.post(reverse(f"newsletters:{name}", args=[issue.pk]))
+            assert response.status_code == 403, name
+        issue.refresh_from_db()
+        assert issue.status == NewsletterIssue.STATUS_DRAFT
+
+
+class TestIssueAdd:
+    def test_creates_draft_with_assigned_edition_order(
+        self, client, users, publication
+    ):
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            add_data(pdf=pdf_upload()),
+        )
+        assert response.status_code == 302
+        assert response["Location"] == reverse(
+            "newsletters:manage_issue_list", args=[publication.pk]
+        )
+        issue = NewsletterIssue.objects.get(publication=publication)
+        assert issue.status == NewsletterIssue.STATUS_DRAFT
+        assert issue.edition_order == 1
+        assert issue.created_by_id == users["editor"].pk
+        assert issue.updated_by_id == users["editor"].pk
+
+    def test_submitted_edition_order_is_ignored(
+        self, client, users, publication, make_issue
+    ):
+        # Two editions in December: a submitted edition_order must not be
+        # trusted; the view assigns max+1 under the publication lock.
+        make_issue(year=2025, month=12, edition_order=1)
+        make_issue(year=2025, month=12, edition_order=2)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            # force="1" gets past the same-month "another edition?" prompt;
+            # the point here is only that edition_order="99" is ignored.
+            add_data(
+                year="2025", month="12", edition_order="99", force="1", pdf=pdf_upload()
+            ),
+        )
+        assert response.status_code == 302
+        newest = (
+            NewsletterIssue.objects.filter(year=2025, month=12)
+            .order_by("-edition_order")
+            .first()
+        )
+        assert newest.edition_order == 3
+
+    def test_non_pdf_upload_rejected_without_creating_issue(
+        self, client, users, publication
+    ):
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            add_data(pdf=pdf_upload(name="notes.txt", content=b"definitely not a pdf")),
+        )
+        assert response.status_code == 200
+        assert "newsletters/manage/issue_form.html" in template_names(response)
+        assert not NewsletterIssue.objects.exists()
+
+    def test_same_month_post_without_force_renders_prompt(
+        self, client, users, publication, make_issue
+    ):
+        existing = make_issue(year=2025, month=12, edition_order=1)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            add_data(year="2025", month="12", pdf=pdf_upload()),
+        )
+        assert response.status_code == 200
+        assert "newsletters/manage/issue_add_prompt.html" in template_names(response)
+        assert NewsletterIssue.objects.count() == 1
+        # The prompt offers the existing edition (with edit links) as context.
+        assert list(response.context["existing"]) == [existing]
+
+    def test_same_month_force_adds_second_edition(
+        self, client, users, publication, make_issue
+    ):
+        make_issue(year=2025, month=12, edition_order=1)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            add_data(year="2025", month="12", force="1", pdf=pdf_upload()),
+        )
+        assert response.status_code == 302
+        assert NewsletterIssue.objects.filter(year=2025, month=12).count() == 2
+        second = (
+            NewsletterIssue.objects.filter(year=2025, month=12)
+            .exclude(edition_order=1)
+            .get()
+        )
+        assert second.edition_order == 2
+
+    def test_get_params_render_prompt_without_force(
+        self, client, users, publication, make_issue
+    ):
+        make_issue(year=2025, month=12, edition_order=1)
+        client.force_login(users["editor"])
+        response = client.get(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            {"year": "2025", "month": "12"},
+        )
+        assert response.status_code == 200
+        assert "newsletters/manage/issue_add_prompt.html" in template_names(response)
+
+        forced = client.get(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            {"year": "2025", "month": "12", "force": "1"},
+        )
+        assert forced.status_code == 200
+        assert "newsletters/manage/issue_form.html" in template_names(forced)
+
+    def test_crafted_month_params_never_widen_the_lookup(
+        self, client, users, publication
+    ):
+        # Out-of-range year/month values fall through to a plain add form
+        # rather than querying (or crashing on) nonsense ranges.
+        client.force_login(users["editor"])
+        response = client.get(
+            reverse("newsletters:issue_add", args=[publication.pk]),
+            {"year": "99999", "month": "99"},
+        )
+        assert response.status_code == 200
+        assert "newsletters/manage/issue_form.html" in template_names(response)
+
+
+class TestIssueEdit:
+    def test_metadata_only_update_keeps_existing_pdf(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue(year=2025, month=12, headline="Old headline")
+        old_name = issue.pdf.name
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(issue, headline="New headline"),
+        )
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.headline == "New headline"
+        assert issue.pdf.name == old_name
+        assert issue.updated_by_id == users["editor"].pk
+        # A metadata-only edit must never retire anything.
+        assert not RetiredNewsletterPDF.objects.exists()
+
+    def test_replacement_swaps_pdf_and_retires_old_object_for_recovery(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue()
+        old_name = issue.pdf.name
+        storage = storages["newsletters"]
+        assert storage.exists(old_name)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(issue, pdf=pdf_upload(name="january.pdf")),
+        )
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.pdf.name != old_name
+        # The old object survives for the recovery window ...
+        assert storage.exists(old_name)
+        retired = RetiredNewsletterPDF.objects.get()
+        assert retired.object_name == old_name
+        assert retired.issue_id == issue.pk
+        # ... and the new object is in private storage.
+        assert storage.exists(issue.pdf.name)
+
+    def test_legacy_retained_object_is_never_retired(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue()
+        old_name = issue.pdf.name
+        NewsletterIssueSource.objects.create(
+            issue=issue, bucket="legacy-bucket", object_key=old_name
+        )
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(issue, pdf=pdf_upload(name="replacement.pdf")),
+        )
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.pdf.name != old_name
+        assert not RetiredNewsletterPDF.objects.exists()
+        assert storages["newsletters"].exists(old_name)
+
+    def test_object_shared_with_another_issue_is_never_retired(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue(year=2025, month=12)
+        twin = make_issue(year=2025, month=12, edition_order=2)
+        shared_name = issue.pdf.name
+        # Simulate the twin pointing at the same stored object (e.g. a
+        # half-migrated duplicate); retiring it would break the twin.
+        NewsletterIssue.objects.filter(pk=twin.pk).update(pdf=shared_name)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(issue, pdf=pdf_upload(name="replacement.pdf")),
+        )
+        assert response.status_code == 302
+        assert not RetiredNewsletterPDF.objects.exists()
+        assert storages["newsletters"].exists(shared_name)
+
+
+class TestPublishUnpublish:
+    def test_write_actions_are_post_only(self, client, users, publication, make_issue):
+        issue = make_issue()
+        client.force_login(users["editor"])
+        for name in ("issue_publish", "issue_unpublish", "issue_move"):
+            response = client.get(reverse(f"newsletters:{name}", args=[issue.pk]))
+            assert response.status_code == 405, name
+
+    def test_publish_stamps_actor_and_timestamp(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue()
+        assert issue.status == NewsletterIssue.STATUS_DRAFT
+        client.force_login(users["editor"])
+        response = client.post(reverse("newsletters:issue_publish", args=[issue.pk]))
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.status == NewsletterIssue.STATUS_PUBLISHED
+        assert issue.published_by_id == users["editor"].pk
+        assert issue.published_at is not None
+
+    def test_unpublish_reverts_to_draft(self, client, users, publication, make_issue):
+        issue = make_issue(status=NewsletterIssue.STATUS_PUBLISHED)
+        client.force_login(users["editor"])
+        response = client.post(reverse("newsletters:issue_unpublish", args=[issue.pk]))
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.status == NewsletterIssue.STATUS_DRAFT
+        assert issue.published_at is None
+
+    def test_publish_without_pdf_reports_error_and_stays_draft(
+        self, client, users, publication
+    ):
+        issue = NewsletterIssue.objects.create(
+            publication=publication, year=2025, month=10, pdf=""
+        )
+        client.force_login(users["editor"])
+        response = client.post(reverse("newsletters:issue_publish", args=[issue.pk]))
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert issue.status == NewsletterIssue.STATUS_DRAFT
+        # MESSAGE_TAGS remaps ERROR to "danger" (settings.py), so level_tag
+        # is the Bootstrap tag, not the Django level name.
+        errors = [
+            m for m in get_messages(response.wsgi_request) if m.level_tag == "danger"
+        ]
+        assert errors, "expected an error message for the failed publish"
+
+
+class TestIssueMove:
+    @pytest.fixture
+    def editions(self, make_issue):
+        first = make_issue(year=2025, month=12, edition_order=1)
+        second = make_issue(year=2025, month=12, edition_order=2)
+        third = make_issue(year=2025, month=12, edition_order=3)
+        return first, second, third
+
+    def _order_of(self, issue):
+        issue.refresh_from_db()
+        return issue.edition_order
+
+    def test_move_newer_swaps_adjacent_editions(self, client, users, editions):
+        first, second, third = editions
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[second.pk]),
+            {"direction": "newer"},
+        )
+        assert response.status_code == 302
+        assert self._order_of(second) == 3
+        assert self._order_of(third) == 2
+        assert self._order_of(first) == 1
+
+    def test_move_older_swaps_adjacent_editions(self, client, users, editions):
+        first, second, third = editions
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[third.pk]),
+            {"direction": "older"},
+        )
+        assert response.status_code == 302
+        assert self._order_of(third) == 2
+        assert self._order_of(second) == 3
+
+    def test_edge_move_leaves_orders_unchanged(
+        self, client, users, editions, make_issue
+    ):
+        _first, _second, third = editions
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[third.pk]),
+            {"direction": "newer"},
+        )
+        assert response.status_code == 302
+        assert self._order_of(third) == 3
+        infos = [
+            m for m in get_messages(response.wsgi_request) if m.level_tag == "info"
+        ]
+        assert infos, "expected an edge-of-month info message"
+
+    def test_invalid_direction_is_rejected(self, client, users, editions):
+        first, _second, _third = editions
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[first.pk]),
+            {"direction": "sideways"},
+        )
+        assert response.status_code == 302
+        assert self._order_of(first) == 1
+        errors = [
+            m for m in get_messages(response.wsgi_request) if m.level_tag == "danger"
+        ]
+        assert errors
+
+    def test_move_never_crosses_months(self, client, users, publication, make_issue):
+        december = make_issue(year=2025, month=12, edition_order=1)
+        january = make_issue(year=2026, month=1, edition_order=1)
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[december.pk]),
+            {"direction": "newer"},
+        )
+        assert response.status_code == 302
+        assert self._order_of(december) == 1
+        assert self._order_of(january) == 1
+
+
+class TestPurgeRetiredCommand:
+    """The purge command is the only code path that deletes retired objects."""
+
+    def retired_row(self, issue, days_ago, object_name=None):
+        """Create a retirement row (optionally with its own stored object)."""
+        storage = storages["newsletters"]
+        name = object_name or storage.save(
+            "retired.pdf", SimpleUploadedFile("old.pdf", PDF_BYTES)
+        )
+        row = RetiredNewsletterPDF.objects.create(issue=issue, object_name=name)
+        RetiredNewsletterPDF.objects.filter(pk=row.pk).update(
+            retired_at=timezone.now() - timedelta(days=days_ago)
+        )
+        return row, name
+
+    def test_dry_run_changes_nothing(self, capsys, publication, make_issue):
+        issue = make_issue()
+        row, name = self.retired_row(issue, days_ago=60)
+        call_command("purge_retired_newsletter_pdfs")
+        out = capsys.readouterr().out
+        assert "WOULD DELETE" in out
+        assert storages["newsletters"].exists(name)
+        assert RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()
+
+    def test_apply_deletes_expired_object_and_row(
+        self, capsys, publication, make_issue
+    ):
+        issue = make_issue()
+        row, name = self.retired_row(issue, days_ago=60)
+        call_command("purge_retired_newsletter_pdfs", apply=True)
+        out = capsys.readouterr().out
+        assert "DELETED" in out
+        assert not storages["newsletters"].exists(name)
+        assert not RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()
+
+    def test_rows_within_the_window_are_untouched(
+        self, capsys, publication, make_issue
+    ):
+        issue = make_issue()
+        row, name = self.retired_row(issue, days_ago=1)
+        call_command("purge_retired_newsletter_pdfs", apply=True)
+        out = capsys.readouterr().out
+        assert "DELETED" not in out
+        assert storages["newsletters"].exists(name)
+        assert RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()
+
+    def test_object_still_referenced_by_an_issue_is_skipped(
+        self, capsys, publication, make_issue
+    ):
+        issue = make_issue()
+        # Bypass the model's reference check to simulate a corrupt row: the
+        # object is a current issue's PDF and must never be deleted.
+        row, _ = self.retired_row(issue, days_ago=60, object_name=issue.pdf.name)
+        call_command("purge_retired_newsletter_pdfs", apply=True)
+        out = capsys.readouterr().out
+        assert "SKIP" in out
+        assert storages["newsletters"].exists(issue.pdf.name)
+        assert RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()
+
+    def test_negative_window_is_rejected(self, capsys, publication, make_issue):
+        issue = make_issue()
+        row, name = self.retired_row(issue, days_ago=60)
+        call_command("purge_retired_newsletter_pdfs", apply=True, older_than_days=-1)
+        err = capsys.readouterr().err
+        assert "negative" in err
+        assert storages["newsletters"].exists(name)
+        assert RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block title %}{% if editing %}Edit{% else %}Add{% endif %} issue — {{ publication.display_name }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:manage_issue_list' publication.pk %}">&laquo; {{ publication.display_name }} — issues</a>
+    </p>
+    <h1 class="mb-3">
+        {% if editing %}Edit issue{% else %}Add issue{% endif %}
+    </h1>
+
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+        {% endfor %}
+    {% endif %}
+
+    <div class="card">
+        <div class="card-body">
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                {# Carry an explicit "add another edition" confirmation through the POST. #}
+                {% if force and not editing %}
+                    <input type="hidden" name="force" value="1">
+                {% endif %}
+                {{ form.media }}
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+                {% endif %}
+                {% for field in form %}
+                    <div class="mb-3">
+                        <label for="{{ field.id_for_label }}" class="form-label fw-bold">
+                            {{ field.label }}
+                            {% if field.field.required %}<span class="text-danger">*</span>{% endif %}
+                        </label>
+                        {{ field }}
+                        {% if field.help_text %}
+                            <div class="form-text">{{ field.help_text }}</div>
+                        {% endif %}
+                        {% for error in field.errors %}
+                            <div class="text-danger small">{{ error }}</div>
+                        {% endfor %}
+                    </div>
+                {% endfor %}
+                {% if editing and issue.pdf %}
+                    <p class="text-muted small">
+                        Uploading a PDF here replaces the current one. The replaced
+                        copy is kept privately for a recovery window, then removed;
+                        nothing is deleted when you save without a new upload.
+                    </p>
+                {% endif %}
+                <button type="submit" class="btn btn-primary">
+                    {% if editing %}Save changes{% else %}Add as draft{% endif %}
+                </button>
+                <a href="{% url 'newsletters:manage_issue_list' publication.pk %}"
+                   class="btn btn-outline-secondary">Cancel</a>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
