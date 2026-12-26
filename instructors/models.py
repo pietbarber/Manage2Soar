@@ -179,7 +179,9 @@ class InstructionReport(models.Model):
     ``report_text`` is the instructor's HTML summary or essay, and
     ``simulator`` marks a simulator session. Per-lesson scores are stored as
     ``LessonScore`` rows (``lesson_scores``). Completing an assigned written
-    test also creates a report, with the test's creator as ``instructor``.
+    test also records its result here, with the test's creator as
+    ``instructor``: in a new report, or appended to ``report_text`` of the one
+    that instructor already has for the student that day.
     """
 
     student = models.ForeignKey(
