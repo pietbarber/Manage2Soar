@@ -259,6 +259,10 @@ def instruction_report_saved(sender, instance, **kwargs):
     Whenever an InstructionReport is created or updated, this
     signal fires and calls update_student_progress_snapshot()
     for the report's student to keep the snapshot in sync.
+
+    It runs before the report's lesson score rows are written, so code
+    that writes scores after saving the report must refresh the snapshot
+    again afterwards, as the instruction report form does (Issue #1257).
     """
     if not is_safe_to_run_signals():
         return
@@ -273,6 +277,10 @@ def ground_instruction_saved(sender, instance, **kwargs):
     Whenever a GroundInstruction session is created or updated,
     this signal fires and calls update_student_progress_snapshot()
     for the session's student to update the snapshot accordingly.
+
+    It runs before the session's lesson score rows are written, so code
+    that writes scores after saving the session must refresh the snapshot
+    again afterwards, as the ground instruction form does (Issue #1257).
     """
     if not is_safe_to_run_signals():
         return

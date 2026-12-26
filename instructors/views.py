@@ -64,6 +64,7 @@ from instructors.utils import (
     get_student_lesson_max_scores,
     has_logbook_instructor_context,
     send_instruction_report_email,
+    update_student_progress_snapshot,
 )
 from knowledgetest.forms import TestBuilderForm
 from knowledgetest.models import (
@@ -333,6 +334,12 @@ def fill_instruction_report(request, student_id, report_date):
                     LessonScore.objects.create(
                         report=report, lesson=lesson, score=score
                     )
+
+            # The report's post_save signal refreshed the progress snapshot
+            # before these score rows existed (and, on an edit, before the old
+            # ones were replaced). Refresh it again now that they are final
+            # (Issue #1257).
+            update_student_progress_snapshot(student)
 
             # Check if qualification data was included and process it
             qual_qualification_id = request.POST.get("qual_qualification")
@@ -962,6 +969,12 @@ def log_ground_instruction(request):
                         GroundLessonScore.objects.create(
                             session=session, lesson=lesson, score=sc
                         )
+
+                # The session's post_save signal refreshed the progress
+                # snapshot before these score rows existed; refresh it again
+                # now that they do (Issue #1257).
+                if student:
+                    update_student_progress_snapshot(student)
 
                 # Check if qualification data was included and process it
                 qual_qualification_id = request.POST.get("qual_qualification")
