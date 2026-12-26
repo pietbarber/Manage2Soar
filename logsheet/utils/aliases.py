@@ -1,3 +1,12 @@
+"""Towplane name aliases for the legacy-database import commands.
+
+``resolve_towplane`` maps a legacy towplane name and flight date to a
+``Towplane`` by N-number, using the hard-coded ``TOWPLANE_ALIASES`` table.
+It returns ``None`` when nothing matches, in most cases after printing a
+warning. The ``import_legacy_flights`` and ``import_towplane_closeouts``
+commands use it.
+"""
+
 # logsheet/utils/aliases.py
 # This file can be safely removed after we backfill from the legacy database.
 

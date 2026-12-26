@@ -1,3 +1,12 @@
+"""Management command: create sample logsheets for testing.
+
+Creates a logsheet for each of the ten days before today, skipping any date
+and airfield that already has one, with duty crew picked at random from
+the members holding each role and a default towplane picked at random. It
+creates no flights, and does nothing when there are no airfields, members
+or towplanes.
+"""
+
 import random
 from datetime import timedelta
 

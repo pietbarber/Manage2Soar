@@ -1,3 +1,13 @@
+"""Django admin registrations for the logsheet app.
+
+Most logsheet models are registered here. A save made here goes through
+the model's ``save`` and the receivers in ``logsheet.signals``.
+
+``TowplaneAdmin`` and ``GliderAdmin`` build the medium and small thumbnails
+when a photo is changed. ``MemberChargeAdmin`` refuses to change or delete a
+charge whose logsheet is finalized.
+"""
+
 from datetime import timedelta
 
 from django import forms

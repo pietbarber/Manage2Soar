@@ -1,3 +1,26 @@
+"""Signal receivers for ``MaintenanceIssue`` and ``Flight`` saves.
+
+Connected when ``LogsheetConfig.ready`` imports this module.
+
+A new ``MaintenanceIssue`` e-mails the aircraft's meisters straight away
+through ``utils.email.send_mail`` and gives them an in-app notification. A
+new towplane issue also goes to the tow pilots, by e-mail and notification:
+the e-mail goes to a mailing-list address when an active ``MailingList`` has
+exactly the tow-pilot audience as its subscribers and a site domain is
+configured, otherwise to each tow pilot individually. When an existing issue
+becomes resolved, the meisters get an in-app notification only.
+
+A ``Flight`` with a pilot and a different instructor, when it is created
+already landed or a later save takes it to landed, gives the instructor a
+notification pointing at the instructors dashboard. It is skipped when the
+instructor already has an undismissed notification containing that log date.
+
+Each ``pre_save`` receiver re-reads an existing row to remember its previous
+state, which costs one query per save. The receivers are written to catch
+their own exceptions, so a failed e-mail or notification is logged instead
+of raised.
+"""
+
 import logging
 
 from django.conf import settings

@@ -1,3 +1,17 @@
+"""Management command: backfill missing flight costs on finalized logsheets.
+
+For finalized logsheets dated after ``--after``, it fills ``tow_cost_actual``
+and ``rental_cost_actual`` from the flight's calculated costs where the
+stored value is empty or zero. Each field is filled independently, and a
+flight that already has a flight-charge ledger entry in ``billing`` is left
+alone. ``instruction_fee_actual`` is not touched and nothing is posted to
+``billing``.
+
+The whole run is one transaction. There is no dry-run option. The command
+raises ``CommandError`` for an unparseable date or when no finalized
+logsheet is found.
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Q

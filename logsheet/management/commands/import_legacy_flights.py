@@ -1,3 +1,23 @@
+"""Management command: import flights from the legacy PostgreSQL database.
+
+Reads ``flight_info2`` through ``settings.DATABASES["legacy"]``, optionally
+from ``--date`` onward, and upserts a ``Flight`` for each row. Members are
+matched by username, legacy username or first and last name; gliders and
+towplanes are matched through the alias tables here and in
+``logsheet.utils.aliases``. Names are also kept as text in the legacy name
+fields, and in the guest name fields when no member matches.
+
+Side effects to know about: it creates the ``import_bot`` member, used as
+``created_by`` on the logsheets it creates, if there is none; creates
+missing logsheets already finalized; falls back to the ``KFRR`` airfield
+for unknown field codes; and stores the legacy tow and flight costs in
+``tow_cost_actual`` and ``rental_cost_actual``. Flights are saved through
+the ORM, so the ``Flight`` receivers in ``logsheet.signals`` run for each
+row. Importing this module attaches a file handler that writes
+``import_legacy_flights.log`` in the current directory. There is no dry-run
+option.
+"""
+
 # logsheet/management/commands/import_legacy_flights.py
 
 import logging

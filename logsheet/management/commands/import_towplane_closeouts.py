@@ -1,3 +1,13 @@
+"""Management command: import towplane closeouts from the legacy database.
+
+Reads ``towplane_data`` through ``settings.DATABASES["legacy"]``, optionally
+from ``--date`` onward, and creates a ``TowplaneCloseout`` for each row
+whose logsheet already exists and whose towplane name resolves through
+``logsheet.utils.aliases``. An existing closeout for the same logsheet and
+towplane is left as it is. Rows without a logsheet or towplane, or with an
+implausible tach time, are skipped. There is no dry-run option.
+"""
+
 import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand

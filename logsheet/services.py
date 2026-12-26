@@ -1,3 +1,21 @@
+"""Logsheet finalization: freeze flight costs and post them to billing.
+
+``finalize_logsheet_financials`` is what the finalize actions in
+``logsheet.views`` call. In a single transaction it locks the logsheet, its
+flights and its guest-payment rows, fills in each flight's empty
+``*_actual`` cost fields, checks that every payable guest flight has a
+complete guest-payment row, sets ``finalized`` and writes a ``RevisionLog``
+entry. It returns ``False`` without changes when the logsheet is already
+finalized, and raises ``ValidationError``, which rolls back its writes, when
+a guest payment is missing or incomplete.
+
+When ``billing_app_enabled`` is set in ``SiteConfiguration`` it also calls
+``billing.services.post_flight_charges`` for each flight and
+``post_guest_payment_pending`` for each payable guest payment. The
+guest-payment check runs whether or not billing is enabled. The summary
+e-mail job is queued with ``transaction.on_commit``.
+"""
+
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError

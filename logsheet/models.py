@@ -1,3 +1,27 @@
+"""Models for flight operations: logsheets, flights, aircraft and upkeep.
+
+A ``Logsheet`` is one day of flying at one airfield. ``Flight`` rows, the
+closeout models, the day's towplane roster, payment rows, member charges and
+the revision log all point at it. The other models cover the aircraft and
+airfields, tow charge schemes, maintenance (issues, deadlines, meisters, oil
+additions), commercial ride tickets, flight split requests, and the outbox
+rows that the cron commands in ``logsheet.management.commands`` work through.
+
+``Flight`` calculates tow, rental and instruction costs in properties, from
+the tow charge schemes, glider rates and ``siteconfig`` billing rules as
+they stand at the time. The ``*_actual`` fields are stored amounts;
+``logsheet.services`` fills in the empty ones at finalization. This module
+does not post to ``billing``.
+
+Several ``save`` overrides do more than store the row. In particular, a
+``Logsheet`` save that takes ``finalized`` from false to true creates
+maintenance issues for oil changes and 100-hour inspections that are close
+or overdue, and in-app notifications for aircraft meisters. Saving a
+``Flight`` or a ``MaintenanceIssue`` also runs the receivers in
+``logsheet.signals``. Queryset ``update`` and ``bulk_create`` skip both the
+``save`` overrides and those receivers.
+"""
+
 # from .models import Towplane, Airfield  # Adjust import paths as needed
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal

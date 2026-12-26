@@ -1,3 +1,16 @@
+"""Cron command: send queued finalization summaries and split e-mails.
+
+Works through pending and failed ``FinalizationEmailOutbox`` rows, oldest
+first, and then the due ``FlightSplitEmailOutbox`` rows, up to ``--limit``
+of each. It stops starting new jobs shortly before ``max_execution_time``,
+and stops the finalization jobs earlier still when split e-mails are
+waiting. The sending is done in ``logsheet.utils.finalization_email`` and
+``logsheet.utils.split_email``.
+
+With ``--dry-run`` it logs how many jobs of each kind it would process and
+sends nothing.
+"""
+
 from datetime import timedelta
 from time import monotonic
 

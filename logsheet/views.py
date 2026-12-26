@@ -1,3 +1,37 @@
+"""Views for the logsheet app: daily operations, finances and equipment.
+
+The main areas are the logsheet list, creation and management pages with
+their flights (including the AJAX launch, landing and split endpoints); the
+closeout and towplane closeout pages; the finance page and its CSV export;
+member charges; commercial ride tickets; the personal charges and tow
+logbook pages; flight split requests; the stats dump export; maintenance
+issues and deadlines; towplane oil records; and the glider and towplane
+logbooks. The offline sync endpoints are in ``logsheet.api``.
+
+Finalization can be started from ``manage_logsheet`` and from
+``manage_logsheet_finances``. Both call
+``logsheet.services.finalize_logsheet_financials``, which does the writes
+and, when billing is enabled, the posting. Reverting a logsheet to editable
+is refused once it has flight-charge ledger entries.
+
+Other side effects worth knowing before editing:
+
+- Rendering the finance page of an unfinalized logsheet creates and
+  re-syncs its ``LogsheetGuestPayment`` rows and drops those with no
+  positive amount.
+- A split change on a finalized logsheet becomes a ``FlightSplitRequest``
+  with a queued e-mail instead of an edit. Accepting it calls
+  ``billing.services.correct_flight_charges``; that path takes the books
+  lock, then the billing period lock, then the request row, and the order
+  matters.
+- ``stats_dump_export_queue`` only creates a ``StatsDumpOutbox`` row; the
+  ``process_stats_dump_outbox`` command builds the file.
+- Saving a maintenance issue here triggers the e-mails and notifications in
+  ``logsheet.signals``.
+- ``Flight.save`` recomputes ``duration``, so a save with ``update_fields``
+  that changes a launch or landing time has to list ``duration`` too.
+"""
+
 # AJAX endpoint to update split fields for a flight
 import csv
 import logging

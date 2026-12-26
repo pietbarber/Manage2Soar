@@ -1,3 +1,13 @@
+"""Delete stats dump export files once their retention period has passed.
+
+``expire_stats_dump_exports`` runs at the start of the
+``process_stats_dump_outbox`` command. For each ready export older than
+``STATS_DUMP_RETENTION`` it deletes the stored file and marks the row
+expired. Rows with no file, or whose file name is not a private
+tenant-scoped name, are left alone. A failed delete is logged and tried
+again on the next run.
+"""
+
 import logging
 
 from django.db import transaction

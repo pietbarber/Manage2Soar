@@ -1,3 +1,8 @@
+"""Django application configuration for the logsheet app.
+
+``ready`` imports ``logsheet.signals`` so that its receivers are connected.
+"""
+
 import logging
 
 from django.apps import AppConfig
