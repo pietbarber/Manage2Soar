@@ -37,6 +37,7 @@ from cms.pdf_proxy import (
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.utils import is_active_member
+from newsletters.authorization import can_manage_newsletters
 from siteconfig.turnstile_crypto import TurnstileCredentialError, get_turnstile_secret
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.ip_utils import get_client_ip as _get_client_ip  # Issue #1110: shared helper
@@ -1287,16 +1288,23 @@ def edit_cms_page(request, page_id):
         form = CmsPageForm(instance=page)
         formset = DocumentFormSet(instance=page)
 
-    return render(
-        request,
-        "cms/edit_page.html",
-        {
-            "form": form,
-            "formset": formset,
-            "page": page,
-            "page_title": f"Edit Page: {page.title}",
-        },
-    )
+    context = {
+        "form": form,
+        "formset": formset,
+        "page": page,
+        "page_title": f"Edit Page: {page.title}",
+    }
+    # Newsletter management entry (issue #1235): shown only when this page
+    # anchors a publication AND the user passes the narrow newsletter
+    # check. Generic CMS edit rights (and legacy officer roles) grant
+    # nothing here, so directors who can edit the page must not see the link.
+    publication = getattr(page, "newsletter_publication", None)
+    if publication is not None and can_manage_newsletters(request.user, publication):
+        context["newsletter_management_url"] = reverse(
+            "newsletters:manage_issue_list", args=[publication.pk]
+        )
+
+    return render(request, "cms/edit_page.html", context)
 
 
 @active_member_required
