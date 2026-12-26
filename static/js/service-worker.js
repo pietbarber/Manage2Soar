@@ -12,6 +12,9 @@
  * Newsletter routes (/newsletters/) never enter Cache Storage (issue #1235):
  * their content is access-controlled and can be unpublished or revoked at any
  * time, so offline replay of a cached copy would undermine access controls.
+ * The same applies to newsletter cutover redirects: a legacy /cms/<slug>/ URL
+ * that 302s to /newsletters/ is never cached, because fetch() would otherwise
+ * store the final newsletter HTML under the legacy key.
  */
 
 // v21: bump forces activate-handler deletion of previously cached pages so
@@ -134,8 +137,15 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             fetch(request)
                 .then((response) => {
-                    // Cache successful responses for offline use
-                    if (response.ok) {
+                    // Cache successful responses for offline use -- but never
+                    // a redirected navigation (issue #1235): a legacy
+                    // /cms/<slug>/ cutover URL 302s to /newsletters/, and a
+                    // fetch() follows the redirect, so caching would retain
+                    // access-controlled newsletter HTML under the legacy key.
+                    // The redirect target is /newsletters/ and is excluded by
+                    // the isNewsletterRequest() check at the top of this
+                    // handler; the redirect itself is a transient 302.
+                    if (response.ok && !response.redirected) {
                         const responseClone = response.clone();
                         caches.open(CACHE_NAME).then((cache) => {
                             cache.put(request, responseClone);
