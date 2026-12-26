@@ -133,6 +133,9 @@ def same_month_dates(future_date):
     day, which made the monthly-count tests fail about one day a month
     (issue #1255). In that case use the day before instead; ``future_date`` is
     at least a week ahead, so that day is still in the future.
+
+    The pair always includes ``future_date`` and lies in its month and year,
+    so callers can query with ``future_date.year`` / ``future_date.month``.
     """
     next_day = future_date + timedelta(days=1)
     if next_day.month != future_date.month:
@@ -345,7 +348,7 @@ class TestGliderReservationModel:
         self, site_config, member, glider, future_date, same_month_dates
     ):
         """Test getting monthly reservation count for a member."""
-        # Create some reservations in the current month
+        # Create two reservations in future_date's month
         for reservation_date in same_month_dates:
             GliderReservation.objects.create(
                 member=member,
@@ -490,7 +493,7 @@ class TestGliderReservationModel:
         site_config.max_reservations_per_year = 10
         site_config.save()
 
-        # Create 2 reservations this month (at monthly limit)
+        # Create 2 reservations in future_date's month (at monthly limit)
         for reservation_date in same_month_dates:
             GliderReservation.objects.create(
                 member=member,
