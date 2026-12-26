@@ -1,3 +1,22 @@
+"""Forms and formsets for the logsheet pages, plus shared member queries.
+
+They cover flight entry, logsheet creation, duty crew, the closeout page
+(towplane closeouts, rental charges, oil), the towplane roster, maintenance
+issues, member charges and commercial tickets. No form here overrides
+``save``. ``FlightForm`` validates a commercial ride's ticket number against
+the ticket's state but does not change the ticket; ``logsheet.views`` links
+and redeems it.
+
+``FlightForm``, ``CreateLogsheetForm`` and ``LogsheetDutyCrewForm`` put
+advisory messages on ``self.warnings`` during ``clean``. These are not form
+errors and do not make the form invalid.
+
+``validate_glider_availability``, ``get_active_members`` and
+``get_active_members_with_role`` are plain functions that other modules
+import too (``logsheet.views``, ``logsheet.signals``). The two member
+queries filter on membership status and do not look at ``Member.is_active``.
+"""
+
 import logging
 from typing import Optional
 from uuid import uuid4

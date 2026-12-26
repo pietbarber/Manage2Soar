@@ -1,3 +1,15 @@
+"""Day-by-day tow logbook figures for one tow pilot.
+
+``get_tow_logbook_data`` counts a member's tows per logsheet since a start
+date, leaving out the virtual towplanes, and gives each day a tow-hours
+figure. Actual tach time from the towplane closeouts, less rental hours, is
+used only on a day when the member was the sole tow pilot recorded, no
+tow on that logsheet names a guest or legacy tow pilot and a closeout has
+tach readings. Otherwise the hours are an estimate of
+``TOW_LOGBOOK_ESTIMATED_TACH_PER_TOW`` per tow, and each row's
+``hours_source`` says which it was. Read-only.
+"""
+
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Count, Q

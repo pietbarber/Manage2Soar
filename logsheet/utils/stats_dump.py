@@ -1,3 +1,21 @@
+"""Build the stats dump CSV: one row for every flight in the database.
+
+``process_stats_dump_outbox_job`` takes one ``StatsDumpOutbox`` row, claims
+it under a row lock, writes the CSV to a temporary file, saves it to the
+private stats storage (``logsheet.stats_storage``) and marks the row ready.
+A failure while building or saving is logged and recorded on the row, with
+the error text, instead of being raised. The temporary file is removed
+either way.
+
+``iter_stats_dump_rows`` streams the rows. For a finalized logsheet it uses
+the stored ``*_actual`` costs, falling back to the calculated tow and rental
+costs where those are missing; for an unfinalized logsheet it uses
+calculated costs. It pre-loads the pricing rules once and sets them on
+private cache attributes to avoid queries per flight, so it depends on
+those attribute names in ``Flight`` and ``TowplaneChargeScheme``. Text
+cells pass through ``utils.csv.sanitize_csv_cell``.
+"""
+
 import csv
 import logging
 import os

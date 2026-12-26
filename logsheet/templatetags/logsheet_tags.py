@@ -1,3 +1,9 @@
+"""Template filters for the logsheet templates.
+
+``sanitize_html`` is the filter to use instead of ``|safe`` for
+member-written HTML such as towplane closeout notes.
+"""
+
 # logsheet/templatetags/logsheet_tags.py
 from datetime import timedelta
 

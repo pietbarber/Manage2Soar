@@ -1,3 +1,14 @@
+"""Cron command: build queued stats dump exports and expire old ones.
+
+Each run first deletes expired export files
+(``logsheet.utils.stats_dump_retention``), then marks ``StatsDumpOutbox``
+rows stuck in processing for longer than ``max_execution_time`` as failed,
+and then builds the CSV for up to ``--limit`` pending or failed rows that
+have had fewer than ``MAX_ATTEMPTS`` attempts, oldest first.
+
+With ``--dry-run`` it logs one line and returns before doing any of that.
+"""
+
 from datetime import timedelta
 
 from django.db.models import Q

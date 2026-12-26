@@ -1,3 +1,26 @@
+"""Cost-splitting arithmetic for flights shared between two members.
+
+``split_flight_costs`` divides tow, rental and instruction amounts between
+the pilot and the ``split_with`` member according to the split type, and
+``get_billing_allocations`` turns a flight's ``*_actual`` costs into the
+per-member allocation rows that ``billing.services`` posts. Commercial rides
+and guest-pilot flights get no allocations, and members whose share is zero
+are dropped.
+
+Each allocation's ``source_key`` is built from the flight, the member and
+the allocation version, and ``billing`` uses it for idempotency, so its
+format should not change once charges have been posted. An odd cent in an
+even split goes to the partner. Allocation amounts are rounded half-up to
+cents.
+
+``effective_rental_cost`` is the rental figure for display and export: the
+stored actual amount on a finalized logsheet when there is one, otherwise
+the calculated cost, in both cases capped by the glider's
+``max_rental_rate``.
+
+These functions only compute; they write nothing.
+"""
+
 from decimal import ROUND_HALF_UP, Decimal
 
 MONEY_QUANTUM = Decimal("0.01")

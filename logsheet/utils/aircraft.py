@@ -1,3 +1,9 @@
+"""Glider queryset used when entering flights.
+
+``get_available_gliders`` leaves out gliders that have an unresolved
+grounding issue. It does not filter on ``is_active`` or club ownership.
+"""
+
 from django.db.models import Exists, OuterRef
 
 from logsheet.models import Glider, MaintenanceIssue

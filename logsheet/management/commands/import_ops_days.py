@@ -1,3 +1,19 @@
+"""Management command: import duty crew from the legacy ``ops_days`` table.
+
+Reads ``ops_days`` through ``settings.DATABASES["legacy"]``, optionally from
+``--date`` onward. For each row whose airfield exists it finds the logsheet
+for that date and field, or creates one already finalized, and overwrites
+its duty officer, assistant duty officer, duty instructor, tow pilot and
+surge tow pilot with the members matched by legacy username or first and
+last name. A duty officer, assistant or instructor name that matches no
+member clears that role; the tow pilot and surge tow pilot come from the
+``towpilot``, ``am_towpilot`` and ``pm_towpilot`` columns. Rows for
+unknown airfields are skipped with a warning.
+
+It creates the ``import_bot`` member, the ``created_by`` of new logsheets,
+if there is none. There is no dry-run option.
+"""
+
 import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand

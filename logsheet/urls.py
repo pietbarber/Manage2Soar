@@ -1,3 +1,9 @@
+"""URL routes for the logsheet app (namespace ``logsheet``).
+
+Most routes go to ``logsheet.views``; the offline sync endpoints go to
+``logsheet.api``.
+"""
+
 from django.urls import path
 
 from . import api, views
