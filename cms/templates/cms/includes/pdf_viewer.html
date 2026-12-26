@@ -1,0 +1,91 @@
+{% comment %}
+Shared parameterized PDF viewer (extracted from cms/page.html, issue #1235).
+
+Context:
+  pdf_url      required; URL of the access-controlled PDF endpoint
+  download_url optional; link target for the fallback download (defaults to pdf_url)
+  container_id required; unique DOM id for this viewer instance's container
+  title        optional; used as the embed's title attribute
+  lazy         when truthy, the embed is created only when the enclosing
+               Bootstrap collapse (accordion) first shows; otherwise it is
+               created as soon as the DOM is ready
+
+The embed is created lazily so hidden/accordion viewers cost nothing until
+opened, and a 1000ms height check falls back to a download link when the
+browser cannot render PDFs inline. Script is scoped to this container only —
+no global selectors — so multiple instances can coexist on one page.
+Never point pdf_url at direct storage URLs: only access-controlled
+application endpoints may be embedded (issue #1235 revision decision).
+{% endcomment %}
+<div class="pdf-viewer">
+  <a href="{{ download_url|default:pdf_url }}" target="_blank" rel="noopener" title="Open PDF in new tab" style="display:inline-block;vertical-align:middle;margin-bottom:4px;">
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none" style="vertical-align:middle;">
+      <path d="M14 3H17V6" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M10 10L17 3" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M17 10V17H3V3H10" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span style="font-size:0.9em;">Open PDF in new tab</span>
+  </a>
+  <div id="{{ container_id }}"
+       data-pdf-url="{{ pdf_url }}"
+       data-lazy="{% if lazy %}1{% endif %}"
+       {% if title %}aria-label="{{ title }}"{% endif %}></div>
+  <div id="{{ container_id }}_fallback" style="display:none;">
+    <p>PDF viewer is not working. <a href="{{ download_url|default:pdf_url }}">Download PDF</a> or <a href="https://support.google.com/chrome/answer/6213030?hl=en">see instructions to enable PDF viewing</a>.</p>
+  </div>
+</div>
+<script>
+  (function () {
+    var container = document.getElementById('{{ container_id }}');
+    if (!container || container.dataset.viewerBound) {
+      return;
+    }
+    container.dataset.viewerBound = 'true';
+    var lazy = container.dataset.lazy === '1';
+    var fallbackId = '{{ container_id }}_fallback';
+
+    function createEmbed() {
+      if (container.dataset.loaded) {
+        return;
+      }
+      var embed = document.createElement('embed');
+      embed.id = '{{ container_id }}_embed';
+      embed.src = container.dataset.pdfUrl;
+      embed.type = 'application/pdf';
+      embed.width = '100%';
+      embed.height = '600px';
+      embed.title = '{{ title|escapejs }}';
+      container.appendChild(embed);
+      setTimeout(function () {
+        if (embed.offsetHeight < 100) {
+          var fallback = document.getElementById(fallbackId);
+          if (fallback) {
+            fallback.style.display = 'block';
+          }
+        }
+      }, 1000);
+      container.dataset.loaded = 'true';
+    }
+
+    if (!lazy) {
+      // Eager mode (current-issue and issue pages): embed as soon as the DOM
+      // is ready so the PDF is visible without any click.
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', createEmbed);
+      } else {
+        createEmbed();
+      }
+      return;
+    }
+
+    // Lazy mode (accordion pages): embed when the enclosing collapse first
+    // shows. If there is no accordion ancestor — or it is already expanded —
+    // embed immediately.
+    var collapse = container.closest('.accordion-collapse');
+    if (!collapse || collapse.classList.contains('show')) {
+      createEmbed();
+      return;
+    }
+    collapse.addEventListener('shown.bs.collapse', createEmbed);
+  })();
+</script>

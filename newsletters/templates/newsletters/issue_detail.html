@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }} — {{ issue.year }}-{{ issue.month|stringformat:"02d" }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:publication_landing' publication.pk %}">&laquo; {{ publication.display_name }}</a>
+    </p>
+
+    {% if is_draft_preview %}
+        <div class="alert alert-warning">
+            <strong>Draft preview</strong> — this issue has not been published yet. Only
+            newsletter editors and webmasters can see this notice.
+        </div>
+    {% endif %}
+
+    <h1 class="mb-1">
+        {{ issue.month_name }} {{ issue.year }}
+        {% if issue.edition_label %}<span class="text-muted">— {{ issue.edition_label }}</span>{% endif %}
+    </h1>
+    {% if issue.publication_day %}
+        <p class="text-muted mb-2">Published {{ issue.year }}-{{ issue.month|stringformat:"02d" }}-{{ issue.publication_day|stringformat:"02d" }}</p>
+    {% endif %}
+    {% if issue.headline %}
+        <h2 class="h4 mb-3">{{ issue.headline }}</h2>
+    {% endif %}
+
+    {# summary is sanitized on save (NewsletterIssue.save). #}
+    {% if issue.summary %}
+        <div class="mb-4">{{ issue.summary|safe }}</div>
+    {% endif %}
+
+    {# Viewer shown expanded on the issue page (issue #1235). The embed and
+       download link always point at the access-controlled PDF endpoint;
+       direct storage URLs are never rendered. #}
+    {% include 'cms/includes/pdf_viewer.html' with pdf_url=pdf_url download_url=pdf_url container_id="newsletterIssueViewer" title=issue.headline|default:publication.display_name %}
+</div>
+{% endblock %}

@@ -576,8 +576,8 @@ class TestTinyMCEPDFEmbed(DjangoPlaywrightTestCase):
 
         self.page.goto(f"{self.live_server_url}/cms/{page.slug}/")
         self.page.click("#heading1 button")
-        embed = self.page.wait_for_selector("#pdfEmbed_1", timeout=5000)
-        assert embed is not None, "PDF embed iframe (#pdfEmbed_1) should be present"
+        embed = self.page.wait_for_selector("#pdfContainer1_embed", timeout=5000)
+        assert embed is not None, "PDF embed (#pdfContainer1_embed) should be present"
         src = embed.get_attribute("src")
         assert src is not None, "PDF embed iframe should have a src attribute"
 

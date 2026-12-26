@@ -218,6 +218,15 @@ class NewsletterIssue(models.Model):
         label = f" {self.edition_label}" if self.edition_label else ""
         return f"{self.year}-{self.month:02d}{label} ({self.get_status_display()})"
 
+    @property
+    def month_name(self) -> str:
+        """English name of the issue's month (display helper for templates).
+
+        Month is validated to 1-12 by model validators, so this is always
+        safe for a ``full_clean()``ed instance.
+        """
+        return calendar.month_name[self.month]
+
     def save(self, *args, **kwargs):
         # Single authoritative sanitized copy (see NewsletterPublication.save).
         self.summary = sanitize_summary_html(self.summary)

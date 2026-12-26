@@ -153,71 +153,34 @@
     <h2>Documents</h2>
     <nav class="doc-nav">
       <ul>
-        {% for doc in pdf_documents %}
-          <li><a href="#heading{{ forloop.counter }}">{{ doc.title|default:doc.file.name }}</a></li>
+        {% for viewer in document_viewers %}
+          <li><a href="#heading{{ forloop.counter }}">{{ viewer.doc.title|default:viewer.doc.file.name }}</a></li>
         {% endfor %}
       </ul>
     </nav>
     <div class="accordion" id="pdfAccordion">
-      {% for doc in pdf_documents %}
+      {% for viewer in document_viewers %}
         <div class="accordion-item">
           <h2 class="accordion-header" id="heading{{ forloop.counter }}">
             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapse{{ forloop.counter }}" aria-expanded="false" aria-controls="collapse{{ forloop.counter }}">
               <div style="display:flex;flex-direction:column;align-items:flex-start;width:100%;">
-                <span><strong>{{ doc.title|default:"Untitled PDF" }}</strong></span>
+                <span><strong>{{ viewer.doc.title|default:"Untitled PDF" }}</strong></span>
                 <span style="font-size:0.95em;color:#555;">
-                  {% if doc.uploaded_by %}Uploaded by {{ doc.uploaded_by.get_full_name|default:doc.uploaded_by.username }}{% endif %}
-                  {% if doc.updated_at %}{% if doc.uploaded_by %} &bull; {% endif %}Last updated {{ doc.updated_at|date:"Y-m-d H:i" }}{% endif %}
-                  {% if doc.file_size_bytes is not None %} &bull; {{ doc.file_size_bytes|filesizeformat }}{% endif %}
+                  {% if viewer.doc.uploaded_by %}Uploaded by {{ viewer.doc.uploaded_by.get_full_name|default:viewer.doc.uploaded_by.username }}{% endif %}
+                  {% if viewer.doc.updated_at %}{% if viewer.doc.uploaded_by %} &bull; {% endif %}Last updated {{ viewer.doc.updated_at|date:"Y-m-d H:i" }}{% endif %}
+                  {% if viewer.doc.file_size_bytes is not None %} &bull; {{ viewer.doc.file_size_bytes|filesizeformat }}{% endif %}
                 </span>
               </div>
             </button>
           </h2>
           <div id="collapse{{ forloop.counter }}" class="accordion-collapse collapse" aria-labelledby="heading{{ forloop.counter }}" data-bs-parent="#pdfAccordion">
             <div class="accordion-body">
-              <a href="{% url 'cms:document_pdf' doc.pk %}" target="_blank" rel="noopener" title="Open PDF in new tab" style="display:inline-block;vertical-align:middle;margin-bottom:4px;">
-                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none" style="vertical-align:middle;">
-                  <path d="M14 3H17V6" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                  <path d="M10 10L17 3" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                  <path d="M17 10V17H3V3H10" stroke="#007bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                <span style="font-size:0.9em;">Open PDF in new tab</span>
-              </a>
-              <div id="pdfContainer{{ forloop.counter }}"></div>
-              <div id="pdfFallback_{{ forloop.counter }}" style="display:none;">
-                <p>PDF viewer is not working. <a href="{% url 'cms:document_pdf' doc.pk %}">Download PDF</a> or <a href="https://support.google.com/chrome/answer/6213030?hl=en">see instructions to enable PDF viewing</a>.</p>
-              </div>
+              {% include 'cms/includes/pdf_viewer.html' with pdf_url=viewer.pdf_url download_url=viewer.pdf_url container_id=viewer.container_id title=viewer.doc.title lazy=1 %}
             </div>
           </div>
         </div>
       {% endfor %}
     </div>
-    <script>
-      document.addEventListener('DOMContentLoaded', function() {
-        var accordions = document.querySelectorAll('.accordion-button');
-        accordions.forEach(function(btn, idx) {
-          btn.addEventListener('click', function() {
-            var num = idx + 1;
-            var container = document.getElementById('pdfContainer' + num);
-            if (!container.dataset.loaded) {
-              var embed = document.createElement('embed');
-              embed.id = 'pdfEmbed_' + num;
-              embed.src = btn.closest('.accordion-item').querySelector('a[target="_blank"]').href;
-              embed.type = 'application/pdf';
-              embed.width = '100%';
-              embed.height = '600px';
-              container.appendChild(embed);
-              setTimeout(function() {
-                if (embed.offsetHeight < 100) {
-                  document.getElementById('pdfFallback_' + num).style.display = 'block';
-                }
-              }, 1000);
-              container.dataset.loaded = 'true';
-            }
-          });
-        });
-      });
-    </script>
     <style>
       .doc-nav { margin-bottom: 1.5em; background: #f8f9fa; border: 1px solid #e0e0e0; border-radius: 4px; padding: 0.5em 1em; }
       .doc-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 1em; }

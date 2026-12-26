@@ -8,9 +8,15 @@
  * Note: Static assets (CSS, JS, images) are served from GCS with proper caching
  * headers, so we don't cache them here. We focus on HTML pages and the offline
  * fallback experience.
+ *
+ * Newsletter routes (/newsletters/) never enter Cache Storage (issue #1235):
+ * their content is access-controlled and can be unpublished or revoked at any
+ * time, so offline replay of a cached copy would undermine access controls.
  */
 
-const CACHE_NAME = 'manage2soar-v20';
+// v21: bump forces activate-handler deletion of previously cached pages so
+// any cached newsletter content (if one predates the exclusion) is dropped.
+const CACHE_NAME = 'manage2soar-v21';
 const OFFLINE_URL = '/offline/';
 
 // Pages to cache on install - these are served by Django, not GCS
@@ -91,6 +97,14 @@ self.addEventListener('fetch', (event) => {
     // These responses are attachment-style and should stream directly from
     // network without clone/cache side effects.
     if (isDownloadRequest(url.pathname)) {
+        return;
+    }
+
+    // Newsletter pages and PDFs (issue #1235) must never be cached: content
+    // is access-controlled and revocable, so Cache Storage must not retain
+    // any copy. Returning before respondWith() leaves the request to the
+    // network untouched.
+    if (isNewsletterRequest(url.pathname)) {
         return;
     }
 
@@ -271,6 +285,24 @@ function isDownloadRequest(pathname) {
         decodedPathname.startsWith('/logsheet/stats-dump/') ||
         (decodedPathname.startsWith('/logsheet/') &&
             decodedPathname.includes('/export/download/'))
+    );
+}
+
+// Check if request targets the newsletter app, which must bypass Cache
+// Storage entirely (issue #1235). Decodes defensively like
+// isDownloadRequest: a percent-encoded or malformed path may still route to
+// the newsletter views after normalization, so it bypasses too.
+function isNewsletterRequest(pathname) {
+    let decodedPathname;
+    try {
+        decodedPathname = decodeURIComponent(pathname);
+    } catch {
+        return true;
+    }
+
+    return (
+        decodedPathname.startsWith('/newsletters/') ||
+        decodedPathname === '/newsletters'
     );
 }
 
