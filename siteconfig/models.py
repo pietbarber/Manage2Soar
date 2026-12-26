@@ -11,15 +11,16 @@ trail (``MembershipStatusRoleMappingEvent``), per-status billing rules
 
 Things to know before changing it:
 
-- ``Member.membership_status`` and ``SiteConfiguration.new_member_status``
-  store a status's display name, not a foreign key. Renaming a
-  ``MembershipStatus`` through ``save`` therefore rewrites those two
-  columns (``SiteConfiguration.visiting_pilot_status`` also holds a
-  display name and is not among them), and ``MembershipStatus.delete``
-  refuses while members still have the status. Clearing
-  ``new_member_status`` is done by the ``post_delete`` receiver in
-  ``siteconfig.signals``. ``key`` is the stable identifier and cannot be
-  changed once saved.
+- ``Member.membership_status``, ``SiteConfiguration.new_member_status`` and
+  ``SiteConfiguration.visiting_pilot_status`` store a status's display
+  name, not a foreign key. Renaming a ``MembershipStatus`` through ``save``
+  therefore rewrites those three columns and clears the cached copies of
+  the configuration; a rename made with a queryset ``update`` does
+  neither. ``MembershipStatus.delete`` refuses while members still have
+  the status. Clearing ``new_member_status`` is done by the ``post_delete``
+  receiver in ``siteconfig.signals``; ``visiting_pilot_status`` is left
+  as it is when its status is deleted. ``key`` is the stable identifier
+  and cannot be changed once saved.
 - Saving a ``MembershipStatus`` with a changed name or ``is_active``, and
   saving or deleting a ``MembershipStatusRoleMapping``, schedules
   ``members.services.status_role_reconciliation.reconcile_status_members``
@@ -59,6 +60,8 @@ from tinymce.models import HTMLField
 
 from utils.favicon import generate_favicon_from_logo
 from utils.upload_entropy import upload_site_logo
+
+from .cache_contract import clear_site_configuration_caches
 
 MEMBER_PROFILE_POLICY_FIELDS = (
     "email",
@@ -1585,14 +1588,7 @@ class SiteConfiguration(models.Model):
 
         from utils.favicon import PWA_CLUB_ICON_NAME, generate_pwa_icon_from_logo
 
-        cache.delete_many(
-            [
-                "siteconfig_instance",
-                "siteconfig_deferred",
-                "siteconfig_webcam_enabled",
-                "duty_default_max_assignments_per_month",
-            ]
-        )
+        clear_site_configuration_caches()
 
         # Generate favicon + PWA icon if logo was uploaded/changed
         if self.club_logo and is_new_logo:
@@ -1677,16 +1673,7 @@ class SiteConfiguration(models.Model):
 
     def delete(self, *args, **kwargs) -> tuple[int, dict[str, int]]:
         """Override delete to clear cache."""
-        from django.core.cache import cache
-
-        cache.delete_many(
-            [
-                "siteconfig_instance",
-                "siteconfig_deferred",
-                "siteconfig_webcam_enabled",
-                "duty_default_max_assignments_per_month",
-            ]
-        )
+        clear_site_configuration_caches()
         return super().delete(*args, **kwargs)
 
     def __str__(self):
@@ -1823,15 +1810,28 @@ class MembershipStatus(models.Model):
             Member.objects.using(using).filter(membership_status=previous_name).update(
                 membership_status=self.name
             )
-            # SiteConfiguration.new_member_status stores this status's display
-            # name, so a rename must move the setting too — otherwise every
-            # approval after the rename would fail validation against the
-            # stale name (#1061 review). Uses .update() to bypass
+            # SiteConfiguration.new_member_status and visiting_pilot_status
+            # store this status's display name, so a rename must move the
+            # settings too. Otherwise every approval after the rename would
+            # fail validation against the stale name (#1061 review), and
+            # visiting pilots would be given a status name that no longer
+            # exists (#1309). Uses .update() to bypass
             # SiteConfiguration.save()/full_clean(); the new name is a valid
             # status by definition, so no re-validation is needed.
-            SiteConfiguration.objects.using(using).filter(
-                new_member_status=previous_name
-            ).update(new_member_status=self.name)
+            settings_moved = 0
+            for setting in ("new_member_status", "visiting_pilot_status"):
+                settings_moved += (
+                    SiteConfiguration.objects.using(using)
+                    .filter(**{setting: previous_name})
+                    .update(**{setting: self.name})
+                )
+            if settings_moved:
+                # .update() also bypasses the cache clearing in save(). Clear
+                # now for later reads in this transaction, and again on
+                # commit, because a request that reads the configuration
+                # before the commit caches the old name again.
+                clear_site_configuration_caches()
+                transaction.on_commit(clear_site_configuration_caches, using=using)
         from members.utils.membership import clear_active_membership_statuses_cache
 
         # Invalidate immediately so later writes in the same transaction see
