@@ -1,5 +1,8 @@
 """Template filters and tags for member names, phone numbers and role badges.
 
+``password_reset_lifetime`` gives the reset-link lifetime for the password
+reset pages and e-mails.
+
 The roles shown by ``render_duties`` come from ``get_member_role_metadata`` in
 ``members.utils.roles``. ``member_roles`` and the legend markup in
 ``duty_badge_legend`` carry their own hard-coded role lists, which have to be
@@ -17,9 +20,11 @@ expire, so a changed title can take up to an hour to show in the legend.
 # with name suffixes, and middle initials, and nicknames? 😂
 
 
+import math
 import re
 
 from django import template
+from django.conf import settings
 from django.utils.html import escape, format_html_join
 from django.utils.safestring import mark_safe
 
@@ -28,6 +33,24 @@ from members.utils.roles import get_member_role_metadata
 from siteconfig.models import SiteConfiguration, get_member_profile_field_policy
 
 register = template.Library()
+
+
+@register.simple_tag
+def password_reset_lifetime():
+    """How long a password-reset link stays valid, in words.
+
+    Read from ``PASSWORD_RESET_TIMEOUT``, the setting Django enforces, so the
+    wording on the reset pages and e-mails follows the setting. Whole days
+    are given in days from two days up ("3 days"); anything else is rounded
+    up to whole hours ("24 hours", "1 hour"), so a setting that is not a
+    whole number of hours is stated as up to an hour longer than it is.
+    """
+    seconds = settings.PASSWORD_RESET_TIMEOUT
+    days, remainder = divmod(seconds, 86400)
+    if days >= 2 and remainder == 0:
+        return f"{days} days"
+    hours = max(1, math.ceil(seconds / 3600))
+    return "1 hour" if hours == 1 else f"{hours} hours"
 
 
 @register.filter
