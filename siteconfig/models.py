@@ -1121,15 +1121,6 @@ class SiteConfiguration(models.Model):
         help_text="Comma-separated list of altitude values (in feet) for quick-select buttons on flight forms. Example: 300,1000,1500,2000,3000",
     )
 
-    # Notification dedupe: number of minutes to suppress duplicate redaction
-    # notifications for the same member URL. Editable by the Webmaster in the
-    # admin SiteConfiguration UI. If blank/zero, falls back to settings or
-    # application default.
-    redaction_notification_dedupe_minutes = models.PositiveIntegerField(
-        default=60,
-        help_text="Dedupe window (minutes) for member redaction notifications.",
-    )
-
     # Operational Calendar Configuration
     operations_start_period = models.CharField(
         max_length=100,
