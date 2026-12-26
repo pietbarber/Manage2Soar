@@ -99,7 +99,9 @@ from instructors.utils import (
     get_logbook_glider_time_summary,
     get_student_lesson_max_scores,
     has_logbook_instructor_context,
+    lock_student_progress_snapshot,
     send_instruction_report_email,
+    update_student_progress_snapshot,
 )
 from knowledgetest.forms import TestBuilderForm
 from knowledgetest.models import (
@@ -357,18 +359,32 @@ def fill_instruction_report(request, student_id, report_date):
         formset = LessonScoreSimpleFormSet(request.POST)
 
         if report_form.is_valid() and formset.is_valid():
-            # save the InstructionReport (new or existing)
-            report = report_form.save()
+            # The report, its scores and the snapshot refresh are one unit:
+            # if any of them fails, none is kept, so a retry starts clean.
+            # The lock is taken first so that two instructors recording the
+            # same student take turns (Issue #1257). The e-mail further down
+            # stays outside the transaction.
+            with transaction.atomic():
+                lock_student_progress_snapshot(student)
 
-            # clear & recreate the LessonScores
-            LessonScore.objects.filter(report=report).delete()
-            for form in formset.cleaned_data:
-                lesson = form.get("lesson")
-                score = form.get("score")
-                if lesson and score:
-                    LessonScore.objects.create(
-                        report=report, lesson=lesson, score=score
-                    )
+                # save the InstructionReport (new or existing)
+                report = report_form.save()
+
+                # clear & recreate the LessonScores
+                LessonScore.objects.filter(report=report).delete()
+                for form in formset.cleaned_data:
+                    lesson = form.get("lesson")
+                    score = form.get("score")
+                    if lesson and score:
+                        LessonScore.objects.create(
+                            report=report, lesson=lesson, score=score
+                        )
+
+                # The report's post_save signal refreshed the progress
+                # snapshot before these score rows existed (and, on an edit,
+                # before the old ones were replaced). Refresh it again now
+                # that they are final.
+                update_student_progress_snapshot(student)
 
             # Check if qualification data was included and process it
             qual_qualification_id = request.POST.get("qual_qualification")
@@ -988,16 +1004,30 @@ def log_ground_instruction(request):
                 session = form.save(commit=False)
                 session.instructor = request.user
                 session.student = student
-                session.save()
-                # Create scores for each submitted lesson
-                for entry in formset.cleaned_data:
-                    lid = entry.get("lesson")
-                    sc = entry.get("score")
-                    if lid and sc:
-                        lesson = TrainingLesson.objects.get(pk=lid)
-                        GroundLessonScore.objects.create(
-                            session=session, lesson=lesson, score=sc
-                        )
+                # The session, its scores and the snapshot refresh are one
+                # unit: if any of them fails, none is kept, so submitting the
+                # form again cannot record the session twice. The lock is
+                # taken first so that two instructors recording the same
+                # student take turns (Issue #1257).
+                with transaction.atomic():
+                    if student:
+                        lock_student_progress_snapshot(student)
+                    session.save()
+                    # Create scores for each submitted lesson
+                    for entry in formset.cleaned_data:
+                        lid = entry.get("lesson")
+                        sc = entry.get("score")
+                        if lid and sc:
+                            lesson = TrainingLesson.objects.get(pk=lid)
+                            GroundLessonScore.objects.create(
+                                session=session, lesson=lesson, score=sc
+                            )
+
+                    # The session's post_save signal refreshed the progress
+                    # snapshot before these score rows existed; refresh it
+                    # again now that they do.
+                    if student:
+                        update_student_progress_snapshot(student)
 
                 # Check if qualification data was included and process it
                 qual_qualification_id = request.POST.get("qual_qualification")

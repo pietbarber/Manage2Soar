@@ -140,18 +140,21 @@ def dismiss_stale_overdue_spr_notifications(sender, instance, **kwargs):
         ):
             return
 
-        overdue_notification_qs = Notification.objects.filter(
-            user=instructor,
-            dismissed=False,
-            message__contains=OVERDUE_SPR_NOTIFICATION_FRAGMENT,
-        )
-        if not overdue_notification_qs.exists():
-            return
+        # In a savepoint, like the notification write above: a database error
+        # swallowed here must not poison the transaction that saved the report.
+        with transaction.atomic():
+            overdue_notification_qs = Notification.objects.filter(
+                user=instructor,
+                dismissed=False,
+                message__contains=OVERDUE_SPR_NOTIFICATION_FRAGMENT,
+            )
+            if not overdue_notification_qs.exists():
+                return
 
-        if get_instructor_has_overdue_sprs(instructor):
-            return
+            if get_instructor_has_overdue_sprs(instructor):
+                return
 
-        overdue_notification_qs.update(dismissed=True)
+            overdue_notification_qs.update(dismissed=True)
     except Exception:
         logger.exception("dismiss_stale_overdue_spr_notifications failed")
         return
@@ -186,7 +189,11 @@ def notify_student_on_ground_instruction(sender, instance, created, **kwargs):
                 )
             except NoReverseMatch:
                 url = None
-        _create_notification_if_not_exists(student, message, url=url)
+        # In a savepoint: the ground instruction form saves the session inside
+        # a transaction, and a database error swallowed here would otherwise
+        # poison it and roll the session back on the next query.
+        with transaction.atomic():
+            _create_notification_if_not_exists(student, message, url=url)
     except Exception:
         logger.exception("notify_student_on_ground_instruction failed")
         # Avoid re-raising inside signal handlers
@@ -287,6 +294,11 @@ def instruction_report_saved(sender, instance, **kwargs):
     Whenever an InstructionReport is created or updated, this
     signal fires and calls update_student_progress_snapshot()
     for the report's student to keep the snapshot in sync.
+
+    It sees only the lesson score rows that exist when the report is
+    saved. Code that writes scores afterwards has to refresh the snapshot
+    again, as ``instructors.views.fill_instruction_report`` does
+    (Issue #1257); the admin inlines do not.
     """
     if not is_safe_to_run_signals():
         return
@@ -301,6 +313,11 @@ def ground_instruction_saved(sender, instance, **kwargs):
     Whenever a GroundInstruction session is created or updated,
     this signal fires and calls update_student_progress_snapshot()
     for the session's student to update the snapshot accordingly.
+
+    It sees only the lesson score rows that exist when the session is
+    saved. Code that writes scores afterwards has to refresh the snapshot
+    again, as ``instructors.views.log_ground_instruction`` does
+    (Issue #1257); the admin inlines do not.
     """
     if not is_safe_to_run_signals():
         return

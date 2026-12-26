@@ -56,6 +56,7 @@ def ground_instruction_saved(sender, instance, **kwargs):
   2. Aggregates lesson scores to compute solo and checkride progress
   3. Updates or creates a `StudentProgressSnapshot` record
 * **Why:** Avoids expensive dashboard queries by precomputing progress in a single table.
+* **Limit:** The signal fires when the report or session is saved, which is before its lesson score rows are written. The `fill_instruction_report` and `log_ground_instruction` views therefore call `update_student_progress_snapshot()` again after writing the scores (Issue #1257). Each view does the save, the scores and that second recompute in one transaction, so a failure in any of them leaves nothing saved. Scores saved elsewhere (for example in Django admin) are not picked up until the next recompute, and deletions do not trigger one; the `backfill_student_progress_snapshot` command recomputes the snapshots of all active members.
 
 ---
 
