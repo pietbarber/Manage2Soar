@@ -10,10 +10,14 @@ on a logsheet, where the logsheet is finalized; ``DutyAssignment`` rows are
 not consulted. A month is counted as 30 days.
 
 When anyone is found, the report is e-mailed to the members flagged
-``member_manager`` who have an active status and an e-mail address, or to a
-hard-coded fallback address when there are none, and a ``Notification`` is
-created for each of those members. With ``--dry-run`` the job logs the
-recipients and the members found and sends nothing.
+``member_manager`` who have an enabled account, an active membership status
+and an e-mail address, and a ``Notification`` is created for each of them.
+The command adds no other recipient and has no fallback address: when no
+member manager qualifies, the job writes a warning, sends nothing and still
+completes successfully. An error from the send, or a message the mail
+backend does not accept, fails the job and leaves no notification behind.
+With ``--dry-run`` the job sends nothing; it logs the same recipients, or the
+same warning, and the members found.
 
 ``duty_roster.views.duty_delinquents_detail`` has its own version of the duty
 check; a change to the rules here probably belongs there too.
@@ -22,6 +26,8 @@ check; a change to the rules here probably belongs there too.
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.management.base import CommandError
+from django.db import transaction
 from django.db.models import Count, Q
 from django.template.loader import render_to_string
 
@@ -167,29 +173,15 @@ class Command(BaseCronJobCommand):
         # Step 4: Generate and send report
         if not options.get("dry_run"):
             self._send_delinquency_report(duty_delinquents, lookback_months, today)
-            self.log_success("Duty delinquency report sent to Member Meister")
         else:
-            # Check member managers for dry-run logging
-            from members.utils.membership import get_active_membership_statuses
-
-            active_status_names = get_active_membership_statuses()
-
-            member_meisters = Member.objects.filter(
-                member_manager=True,
-                membership_status__in=active_status_names,
-                email__isnull=False,
-            ).exclude(email="")
-
-            if member_meisters.exists():
+            recipients = self._get_report_recipients()
+            if recipients:
                 self.log_info(
-                    f"Would send report to {member_meisters.count()} Member Manager(s): {', '.join([mm.full_display_name for mm in member_meisters])}"
+                    f"Would send report to {len(recipients)} Member Manager(s): "
+                    f"{', '.join(mm.full_display_name for mm in recipients)}"
                 )
             else:
-                self.log_warning(
-                    "No Member Managers found, would use fallback email: president@skylinesoaring.org"
-                )
-
-            self.log_info("Would send duty delinquency report to Member Meister")
+                self._warn_no_recipient()
             for delinquent in duty_delinquents:
                 member = delinquent["member"]
                 self.log_info(
@@ -250,30 +242,55 @@ class Command(BaseCronJobCommand):
         else:
             return "Unknown (no join date)"
 
-    def _send_delinquency_report(self, duty_delinquents, lookback_months, today):
-        """Send the duty delinquency report to appropriate personnel"""
+    NO_RECIPIENT_MESSAGE = (
+        "No Member Manager with an active membership status and an e-mail "
+        "address was found, so there is nobody to send the duty delinquency "
+        "report to. Flag a member who has an enabled account, an active "
+        "membership status and an e-mail address as Member Manager."
+    )
 
-        # Find Member Managers (use the proper member_manager boolean field)
-        # Use centralized helper for active membership status filtering
+    def _warn_no_recipient(self):
+        # Written at every verbosity, unlike log_warning: at --verbosity 0
+        # this line is all that tells such a run from one that sent the report.
+        self.stdout.write(self.style.WARNING(f"⚠️ {self.NO_RECIPIENT_MESSAGE}"))
+
+    def _get_report_recipients(self):
+        """Return the members who receive the report, in a stable order.
+
+        They are the members flagged ``member_manager`` with an enabled
+        account (``is_active``), an active membership status and a non-blank
+        e-mail address. The live run and ``--dry-run`` both use this, and the
+        command adds no recipient of its own.
+        """
         from members.utils.membership import get_active_membership_statuses
 
-        active_status_names = get_active_membership_statuses()
-
-        member_meisters = Member.objects.filter(
+        member_managers = Member.objects.filter(
             member_manager=True,
-            membership_status__in=active_status_names,
+            is_active=True,
+            membership_status__in=get_active_membership_statuses(),
             email__isnull=False,
-        ).exclude(email="")
+        ).order_by("pk")
+        return [mm for mm in member_managers if mm.email.strip()]
 
-        # Fallback to a configured email if no member meisters found
-        if not member_meisters.exists():
-            recipient_list = ["president@skylinesoaring.org"]  # Fallback
-            self.log_warning("No Member Managers found, using fallback email")
-        else:
-            recipient_list = [mm.email for mm in member_meisters]
-            self.log_info(
-                f"Found {member_meisters.count()} Member Manager(s): {', '.join([mm.full_display_name for mm in member_meisters])}"
-            )
+    def _send_delinquency_report(self, duty_delinquents, lookback_months, today):
+        """E-mail the report to the recipients and notify each of them in-app.
+
+        With no recipient, a warning is written and nothing is sent. A send
+        error propagates, and a message the backend does not accept raises
+        ``CommandError``; either one rolls the notifications back. The report
+        is one message to every recipient, so the success line means the mail
+        backend accepted that message: a server that refuses only some of the
+        addresses is not detected.
+        """
+        recipients = self._get_report_recipients()
+        if not recipients:
+            self._warn_no_recipient()
+            return
+
+        # Addresses are stripped and de-duplicated without regard to case
+        recipient_list = list(
+            {mm.email.strip().lower(): mm.email.strip() for mm in recipients}.values()
+        )
 
         # Build report content
         subject = f"Monthly Duty Delinquency Report - {len(duty_delinquents)} Member(s)"
@@ -335,9 +352,19 @@ class Command(BaseCronJobCommand):
         else:
             from_email = "noreply@manage2soar.com"
 
-        try:
-            # Send email report
-            send_mail(
+        # No try/except: an error here has to fail the job, so that the
+        # scheduler and the log do not record a failed send as sent. The send
+        # comes last inside the transaction: a failed send rolls the
+        # notifications back, and a failed notification stops the job before
+        # any mail has left, so the scheduler's retry cannot send a second copy.
+        with transaction.atomic():
+            for member_manager in recipients:
+                Notification.objects.create(
+                    user=member_manager,
+                    message=f"📊 Monthly duty delinquency report: {len(duty_delinquents)} member(s) need follow-up",
+                    url="/duty_roster/duty-delinquents/detail/",
+                )
+            sent = send_mail(
                 subject=subject,
                 message=text_message,
                 from_email=from_email,
@@ -345,18 +372,12 @@ class Command(BaseCronJobCommand):
                 html_message=html_message,
                 fail_silently=False,
             )
-
-            # Create in-app notifications for member meisters
-            for member_meister in member_meisters:
-                Notification.objects.create(
-                    user=member_meister,
-                    message=f"📊 Monthly duty delinquency report: {len(duty_delinquents)} member(s) need follow-up",
-                    url="/duty_roster/duty-delinquents/detail/",
+            if not sent:
+                raise CommandError(
+                    "The duty delinquency report was not accepted for delivery."
                 )
 
-            self.log_success(
-                f"Sent duty delinquency report to: {', '.join(recipient_list)}"
-            )
-
-        except Exception as e:
-            self.log_error(f"Failed to send duty delinquency report: {str(e)}")
+        self.log_success(
+            f"Duty delinquency report accepted for delivery to {len(recipients)} "
+            f"Member Manager(s): {', '.join(mm.full_display_name for mm in recipients)}"
+        )
