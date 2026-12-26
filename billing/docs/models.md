@@ -2,7 +2,7 @@
 
 ## Model Overview
 
-The billing app uses four core models that work together to provide a complete financial ledger system with immutability guarantees.
+The billing app uses five core member-billing models that work together to provide a complete financial ledger system with immutability guarantees.
 
 
 ```mermaid
@@ -299,10 +299,10 @@ entries = LedgerEntry.objects.filter(
 ).order_by('-effective_date')
 
 # Check reversal status
-if entry.reverses is None:
+if not hasattr(entry, "reversal"):
     print("Entry is not reversed")
 else:
-    print(f"Reversed by {entry.reverses}")
+    print(f"Reversed by {entry.reversal}")
 ```
 
 ---
@@ -544,14 +544,17 @@ The balance is computed as the sum of all signed amounts for a ledger:
 ```python
 from billing.services import get_balance
 
-def get_balance(ledger):
-    """Compute current balance from all entries.
+def get_balance(ledger, as_of=None):
+    """Compute the balance from all entries, or from those dated on or
+    before ``as_of`` when it is given.
 
     Returns Decimal with 2 decimal places.
     Positive = money owed to club
     Negative = overpayment/credit
     """
     entries = ledger.entries.all()
+    if as_of is not None:
+        entries = entries.filter(effective_date__lte=as_of)
 
     total = Decimal('0.00')
     for entry in entries:
@@ -560,7 +563,7 @@ def get_balance(ledger):
         else:
             total -= entry.amount  # Subtract payments
 
-    return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return total.quantize(MONEY_QUANTUM)  # Decimal('0.01')
 ```
 
 ## Correction Workflow Diagram

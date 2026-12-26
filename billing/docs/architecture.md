@@ -78,8 +78,8 @@ The service layer provides the core business logic for all billing operations:
 
 ```mermaid
 flowchart LR
-    FlightCompletion["Flight Completion (Logsheet)"] --> PeriodClosed["Billing Period Closed (Monthly)"]
-    PeriodClosed --> PostCharges["post_flight_charges() called"]
+    FlightCompletion["Flight Completion (Logsheet)"] --> LogsheetFinalized["Logsheet Finalized"]
+    LogsheetFinalized --> PostCharges["post_flight_charges() called"]
     PostCharges --> LedgerSnapshot["LedgerEntry created + FlightChargeSnapshot frozen"]
     LedgerSnapshot --> BalanceUpdate["Member Ledger Balance Updated"]
     BalanceUpdate --> Statement["Financial Statement Generated"]
@@ -118,6 +118,8 @@ Individual immutable financial transactions. Cannot be modified or deleted after
 - `payment` - Payments received
 - `credit` - Credits applied
 - `opening_balance` - Initial balance for new members
+- `guest_payment_pending` - Guest flight payment awaiting collection, held on the responsible member's ledger
+- `guest_remittance` - Remittance clearing a pending guest payment
 - `reversal` - Correction of previous entries
 
 **Effect Choices**:
@@ -147,23 +149,24 @@ Frozen allocation evidence for posted flight charges. Captures the exact charge 
 Automates monthly billing period closing with configurable policies:
 
 - **Manual Policy**: No automatic closing (default)
-- **Nth Weekday Policy**: Close on nth weekday of month at specific time
+- **Nth Weekday Policy**: Close on the nth weekday of the selected month
+- **Days Before Month End Policy**: Close a set number of days before the end of the selected month
 
 #### Configuration Example
 
 ```python
 # In siteconfig.models.SiteConfiguration
 billing_period_close_policy = "nth_weekday"
-billing_period_close_ordinal = 1      # 1st Monday, 2nd Tuesday, etc.
+billing_period_close_month_offset = 1 # 0 = billing month, 1 = following month
+billing_period_close_week_number = 1  # 1st through 5th occurrence
 billing_period_close_weekday = 0      # Monday (0=Mon, 6=Sun)
-billing_period_close_time_hour = 23   # Hour (23 = 11 PM)
-billing_period_close_time_minute = 59 # Minutes
+# Automatic closes always occur at 11:59 PM club time.
 ```
 
 ### 4. Permission System
 
 - **`require_manual_transaction_access(actor)`**: Service-layer guard in `billing/permissions.py`
-- **`treasurer_required(view_func)`**: View decorator defined in `billing/views.py`
+- **`treasurer_required(view_func)`**: View decorator defined in `billing/decorators.py`
 - **`billing_app_required(view_func)`**: App-enabled decorator defined in `billing/decorators.py`
 
 ### 5. URL Routes (`billing/urls.py`)
@@ -198,7 +201,7 @@ def delete(self, *args, **kwargs):
 
 ### Database-Level Protection
 
-- `billing_entry_immutability` migration installs triggers for additional enforcement
+- `0002_ledger_entry_immutability` migration installs triggers for additional enforcement
 - Foreign key relationships use `on_delete=models.PROTECT`
 
 ## Idempotency System
@@ -220,7 +223,7 @@ Flight charges can be corrected with version tracking:
 
 ```python
 # Original charges posted (version 1)
-posted = post_flight_charges(flight=flight, allocations=allocs_v1)
+posted = post_flight_charges(flight=flight, actor=admin, allocations=allocs_v1)
 
 # Later, corrections needed (version 2)
 reversals, new_entries = correct_flight_charges(
@@ -232,7 +235,7 @@ reversals, new_entries = correct_flight_charges(
 )
 
 # Original entries now have reversal references
-assert original.reverses is not None
+assert original.reversal is not None
 assert new_entries[0].correction_group == group_uuid
 ```
 
@@ -308,8 +311,9 @@ def enable_billing_app(db):
 |-----------|-------------|
 | 0001_initial | Initial schema |
 | 0002_ledger_entry_immutability | Entry immutability triggers |
-| 0003_billing_period_events | Audit trail for period changes |
+| 0003_ledgerentry_flight_flightchargesnapshot | Flight link and FlightChargeSnapshot |
 | 0004_snapshot_immutability | Snapshot integrity checks |
+| 0007_billingperiod_billingperiodevent | Billing periods and close/reopen audit trail |
 
 ## Related Documentation
 

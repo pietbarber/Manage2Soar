@@ -58,7 +58,7 @@ billing_app_enabled = True
 | `migrations/` | Database schema migrations |
 | `models.py` | Data models (Ledger, BillingPeriod, etc.) |
 | `periods.py` | Period close automation logic |
-| `permissions.py` | Permission decorators |
+| `permissions.py` | Billing access checks and audit-text helpers |
 | `services.py` | Core billing service layer |
 | `templates/` | HTML templates for billing views |
 | `tests/` | Test suite |

@@ -2,7 +2,7 @@
 
 ## Overview
 
-The billing app uses two decorators to gate access to financial operations. These decorators enforce both **application-level gating** (is billing enabled?) and **role-based authorization** (is the user a treasurer?).
+The billing app uses three decorators to gate access to financial operations. These decorators enforce both **application-level gating** (is billing enabled?) and **role-based authorization** (is the user a treasurer?).
 
 ---
 
@@ -65,14 +65,14 @@ def billing_app_required(view_func):
 
 **Location**: `billing/decorators.py`
 
-**Purpose**: Restricts access to treasurer-only billing views. Users must be either a superuser or have the `treasurer` flag set on their Member profile.
+**Purpose**: Restricts access to billing staff views. Access is decided by `billing.permissions.has_billing_access(user)`, shown under Implementation below.
 
 ```python
 from billing.decorators import treasurer_required
 
 @treasurer_required
 def ledger_list(request):
-    # Only accessible to superusers or treasurers
+    # Only accessible to users with billing access
     ...
 ```
 
@@ -80,9 +80,8 @@ def ledger_list(request):
 
 | Condition | Result |
 |-----------|--------|
-| User is authenticated + superuser | View executes normally |
-| User is authenticated + treasurer flag=True | View executes normally |
-| User is authenticated + not treasurer/not superuser | Returns 403 HttpResponseForbidden |
+| User is authenticated + `has_billing_access(user)` is true | View executes normally |
+| User is authenticated + `has_billing_access(user)` is false | Returns 403 HttpResponseForbidden |
 | User is not authenticated | Redirects to login page with return URL |
 
 **Implementation**:
@@ -92,12 +91,14 @@ from functools import wraps
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpResponseForbidden
 
+from billing.permissions import has_billing_access
+
 def treasurer_required(view_func):
     @wraps(view_func)
     def wrapper(request, *args, **kwargs):
         if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path())
-        if not (request.user.is_superuser or request.user.treasurer):
+        if not has_billing_access(request.user):
             return HttpResponseForbidden("Treasurer access is required.")
         return view_func(request, *args, **kwargs)
     return wrapper
@@ -153,7 +154,7 @@ Authentication check (is_authenticated?)
     ↓
 If not authenticated → redirect to login
     ↓
-If authenticated → role check (superuser or treasurer?)
+If authenticated → role check (`has_billing_access`)
     ↓
 If not authorized → 403 Forbidden
     ↓
@@ -193,7 +194,7 @@ pytest billing/tests/test_billing_disabled.py billing/tests/test_views.py -v
 ### Example Test Patterns
 
 ```python
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from siteconfig.models import SiteConfiguration
 
 class BillingAppRequiredTest(TestCase):
@@ -204,7 +205,6 @@ class BillingAppRequiredTest(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/")
 
-    @override_settings(BILLING_ENABLED=True)
     def test_enabled_billing_proceeds(self):
         """When billing is enabled, view executes."""
         SiteConfiguration.objects.update(billing_app_enabled=True)

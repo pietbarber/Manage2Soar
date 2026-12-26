@@ -77,11 +77,23 @@ Tracks towplane usage and fuel for each ops day.
 ## load_sample_logsheets
 - Loads sample logsheet data for development/testing.
 
-## tow_rate_import
-- Imports or updates tow rates for aircraft.
-
 ## update_flight_costs
-- Recalculates flight costs for all flights in the system.
+- Backfills missing or zero `tow_cost_actual` / `rental_cost_actual` on flights in finalized logsheets dated after `--after YYYY-MM-DD` (required). Flights that already have a billing flight charge are skipped.
+
+## process_finalization_email_outbox
+- Cron job command. Processes the finalization summary and flight split email outbox jobs. `--limit` sets the maximum records per outbox (default 100).
+
+## process_stats_dump_outbox
+- Cron job command. Processes pending and failed stats dump export outbox jobs. `--limit` sets the maximum records per run (default 20).
+
+## retire_public_stats_dumps
+- Inventories legacy public stats dumps and prints the result as JSON. With `--apply` it permanently retires them; stop the export workers first.
+
+## cleanup_virtual_towplane_closeouts
+- Cleans up stale closeouts for the virtual towplanes (SELF/WINCH/OTHER). `--dry-run` shows what would be deleted.
+
+## generate_equipment_thumbnails
+- Generates thumbnails for existing equipment photos. Options: `--dry-run`, `--force` (regenerate existing thumbnails), `--glider-id`, `--towplane-id`.
 
 ---
 
