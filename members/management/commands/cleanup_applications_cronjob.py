@@ -27,7 +27,12 @@ class Command(BaseCronJobCommand):
     cron_expression = "30 23 31 12 *"
 
     def execute_job(self, *args, **options):
-        """Clean up approved applications older than 365 days (1 year)."""
+        """Clean up approved applications older than 365 days (1 year).
+
+        With ``--dry-run`` the matching applications are reported and none
+        is deleted.
+        """
+        dry_run = options.get("dry_run", False)
         days_to_keep = 365
         cutoff_date = timezone.now() - timedelta(days=days_to_keep)
 
@@ -47,6 +52,19 @@ class Command(BaseCronJobCommand):
         logger.info(
             f"Annual cleanup: Found {count} approved applications to clean up (older than {days_to_keep} days)"
         )
+
+        if dry_run:
+            for app in old_applications:
+                days_old = (timezone.now() - app.reviewed_at).days
+                self.log_info(
+                    "[DRY RUN] Would delete approved application: "
+                    f"{app.full_name} (ID: {app.application_id}) ({days_old} days old)"
+                )
+            self.log_info(
+                f"[DRY RUN] Would delete {count} approved application(s) "
+                f"older than {days_to_keep} days"
+            )
+            return
 
         # Delete old applications
         deleted_count = 0
