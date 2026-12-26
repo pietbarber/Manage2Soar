@@ -326,7 +326,7 @@ function initTowSched(d) {
         },
         scales: {
           x: {
-            title: { display: true, text: "Julian Day (1–365)" }, ticks: { callback: (_, idx) => anchors[L[idx]] || "", maxRotation: 0, autoSkip: false },
+            title: { display: true, text: "Julian Day (1–366)" }, ticks: { callback: (_, idx) => anchors[L[idx]] || "", maxRotation: 0, autoSkip: false },
             grid: { color: (c) => anchors[L[c.index]] ? undefined : "rgba(0,0,0,0)" }
           },
           y: { beginAtZero: true, max: yMax, ticks: { precision: 0 }, title: { display: true, text: "Cumulative Flights" } }
@@ -829,7 +829,8 @@ function initTimeOps(d) {
               if (!items.length) return "";
               const day = items[0].parsed.x;
               // Convert Julian day to approximate date and include selected year context.
-              const date = new Date(referenceYear, 0, day);
+              // Day 366 exists only in a leap year, so it is dated in one.
+              const date = new Date(day === 366 ? 2024 : referenceYear, 0, day);
               const month = date.toLocaleDateString(undefined, { month: "short" });
               const dayOfMonth = date.getDate();
               return `Day ${day} (${yearLabel} • ≈${month} ${dayOfMonth})`;
@@ -847,7 +848,7 @@ function initTimeOps(d) {
           position: "bottom",
           title: { display: true, text: "Julian Day" },
           min: 1,
-          max: 365,
+          max: 366,
           ticks: {
             stepSize: 30,
             callback: function (value) {
