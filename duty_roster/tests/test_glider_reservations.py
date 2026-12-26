@@ -124,6 +124,22 @@ def future_date():
     return candidate
 
 
+@pytest.fixture
+def same_month_dates(future_date):
+    """Return two consecutive future dates that fall in one calendar month.
+
+    Monthly limits are counted per calendar month. ``future_date`` and the day
+    after it land in different months when ``future_date`` is a month's last
+    day, which made the monthly-count tests fail about one day a month
+    (issue #1255). In that case use the day before instead; ``future_date`` is
+    at least a week ahead, so that day is still in the future.
+    """
+    next_day = future_date + timedelta(days=1)
+    if next_day.month != future_date.month:
+        return [future_date - timedelta(days=1), future_date]
+    return [future_date, next_day]
+
+
 class TestGliderReservationModel:
     """Tests for the GliderReservation model."""
 
@@ -325,14 +341,16 @@ class TestGliderReservationModel:
         assert can_reserve is False
         assert "disabled" in message.lower()
 
-    def test_monthly_count(self, site_config, member, glider, future_date):
+    def test_monthly_count(
+        self, site_config, member, glider, future_date, same_month_dates
+    ):
         """Test getting monthly reservation count for a member."""
         # Create some reservations in the current month
-        for i in range(2):
+        for reservation_date in same_month_dates:
             GliderReservation.objects.create(
                 member=member,
                 glider=glider,
-                date=future_date + timedelta(days=i),
+                date=reservation_date,
                 reservation_type="solo",
                 time_preference="morning",
             )
@@ -343,7 +361,7 @@ class TestGliderReservationModel:
         assert count == 2
 
     def test_can_member_reserve_with_monthly_limit(
-        self, site_config, member, glider, future_date
+        self, site_config, member, glider, future_date, same_month_dates
     ):
         """Test monthly reservation limit enforcement."""
         site_config.max_reservations_per_month = 2
@@ -351,11 +369,11 @@ class TestGliderReservationModel:
         site_config.save()
 
         # Create reservations up to the monthly limit
-        for i in range(2):
+        for reservation_date in same_month_dates:
             GliderReservation.objects.create(
                 member=member,
                 glider=glider,
-                date=future_date + timedelta(days=i),
+                date=reservation_date,
                 reservation_type="solo",
                 time_preference="morning",
             )
@@ -465,7 +483,7 @@ class TestGliderReservationModel:
         assert can_reserve is True
 
     def test_both_yearly_and_monthly_limits(
-        self, site_config, member, glider, future_date
+        self, site_config, member, glider, future_date, same_month_dates
     ):
         """Test that both yearly and monthly limits are enforced."""
         site_config.max_reservations_per_month = 2
@@ -473,11 +491,11 @@ class TestGliderReservationModel:
         site_config.save()
 
         # Create 2 reservations this month (at monthly limit)
-        for i in range(2):
+        for reservation_date in same_month_dates:
             GliderReservation.objects.create(
                 member=member,
                 glider=glider,
-                date=future_date + timedelta(days=i),
+                date=reservation_date,
                 reservation_type="solo",
                 time_preference="morning",
             )
