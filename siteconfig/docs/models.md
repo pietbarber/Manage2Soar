@@ -115,7 +115,7 @@ erDiagram
     - `billing_rules_enabled`: Optional pricing-rule modifiers used only when `billing_app_enabled` is enabled.
     - `instructor_time_charges_enabled`, `billing_pricing_mode`, and related defaults/rules continue to define policy behavior once billing is enabled.
 - **Surge Thresholds:** Configurable thresholds for tow and instruction demand alerts (Issue #403). Both thresholds trigger AT or ABOVE the specified value (e.g., threshold=4 triggers at 4+ requests). This ensures consistent behavior across both threshold types.
-- **Instructor Surge Email:** `instructors_email` is notified when a duty instructor accepts 3 or more students on a single day (Issue #646). This is a separate mechanism from the ops-intent surge thresholds in terms of its trigger source — it fires from `InstructionSlot` acceptances, not ops-intent sign-up counts — but both paths share the same `DutyAssignment.surge_notified` suppression flag, so only the first mechanism to fire will send an email for a given assignment date.
+- **Instructor Surge Email:** `instructors_email` is notified when the accepted students for a duty day reach `instruction_surge_threshold` (default 4) and no surge instructor is assigned (Issue #646). This is a separate mechanism from the ops-intent surge thresholds in terms of its trigger source — it fires from `InstructionSlot` acceptances, not ops-intent sign-up counts — but both paths share the same `DutyAssignment.surge_notified` suppression flag, so only the first mechanism to fire will send an email for a given assignment date.
 - **Instruction Request Window (Issue #648):** `restrict_instruction_requests_window` (boolean, default False) enables a configurable advance-request limit. When enabled, `instruction_request_max_days_ahead` (integer, default 14) controls how many days in advance a student may submit an instruction request. The restriction is enforced both in the UI (the form is hidden and a notice with the open date is shown) and server-side (a POST is rejected with an error message). Clubs without this rule leave the toggle disabled.
 - **Visiting Pilot Features:** Complete workflow configuration, security token management, auto-approval settings, validation requirements
 - **Member Contact Privacy (Issue #1034):** `share_member_email_by_default`, `share_member_phone_by_default`, and `share_member_address_by_default` set the club-wide default for whether regular members can see each field on another member's profile. A member's own `contact_visibility` preference resolves independently for email, phone, and address: an omitted key is the effective `inherit` state using the corresponding site default, while `share` and `hide` override it.
@@ -152,6 +152,7 @@ erDiagram
   - `webmaster` - Club webmaster
   - `member_manager` - Membership managers
   - `rostermeister` - Roster managers
+  - `safety_officer` - Safety officers
   - `private_glider_owner` - Owners of active private (non-club) gliders
 
 ## ChargeableItem
@@ -193,7 +194,7 @@ erDiagram
 
 ### MembershipStatus
 - `get_active_statuses()`: Class method returning all active membership statuses
-- `get_membership_choices()`: Class method providing dynamic choices for Member model
+- `get_all_status_choices()` / `get_active_status_choices()`: Class methods providing dynamic choices (all statuses / active only)
 - `__str__()`: Returns the status name for admin display
 
 ### MailingList
@@ -348,11 +349,11 @@ if config and config.allow_towplane_rental:
 This feature allows clubs to opt-in to towplane rental functionality for non-towing purposes (sightseeing flights, flight reviews, aircraft retrieval) while maintaining a clean interface for clubs that don't allow such usage.
 
 ### Issue #353 - Mailing List Management
-The `MailingList` model (added in migration 0018) provides configurable mailing list definitions for external email systems:
+The `MailingList` model (added in migration 0017) provides configurable mailing list definitions for external email systems:
 
 **Model Design:**
 - `MailingList`: Stores list name, description, active status, and criteria
-- `MailingListCriterion`: TextChoices enum with 12 available criteria types
+- `MailingListCriterion`: TextChoices enum with 13 available criteria types
 - `criteria`: JSONField storing list of criterion codes
 
 **Subscriber Selection Logic:**
@@ -363,7 +364,7 @@ The `MailingList` model (added in migration 0018) provides configurable mailing 
 
 **Available Criteria:**
 - Role-based: instructor, towpilot, duty_officer, assistant_duty_officer
-- Board/management: director, secretary, treasurer, webmaster, member_manager, rostermeister
+- Board/management: director, secretary, treasurer, webmaster, member_manager, rostermeister, safety_officer
 - Special: active_member (base criterion), private_glider_owner
 
 **Admin Interface:**
@@ -377,14 +378,10 @@ The `email_lists` API endpoint (`members/api.py`) dynamically generates mailing 
 ```python
 # API response format
 {
-    "lists": {
-        "instructors": {
-            "description": "All active club instructors",
-            "count": 12,
-            "emails": ["instructor1@example.com", ...]
-        },
-        ...
-    }
+    "lists": {"instructors": ["instructor1@example.com", ...], ...},
+    "whitelist": ["member1@example.com", ...],
+    "bypass_lists": ["treasurer", ...],
+    "forwarding_aliases": {"admin": "external@example.com", ...}
 }
 ```
 

@@ -12,7 +12,7 @@ The siteconfig app provides centralized configuration management for club-specif
 - **Club branding**: Name, logo, abbreviation, and domain configuration
 - **Role title customization**: Configurable titles for various club positions
 - **Scheduling controls**: Enable/disable scheduling for different role types
-- **Notification settings**: Redaction notification deduplication controls
+- **Notification settings**: Legacy redaction-notification dedupe field (retained for compatibility; currently unused)
 
 ### Configurable Membership Statuses (Issue #169)
 The siteconfig app now supports **configurable membership statuses** that can be managed through the Django admin interface:
@@ -90,9 +90,9 @@ The app also includes the `MembershipStatus` model which allows clubs to define 
 ## Redaction notification dedupe
 
 - `redaction_notification_dedupe_minutes` (PositiveIntegerField)
-  - Number of minutes to suppress duplicate redaction notifications for the same member URL.
+  - Legacy setting: formerly the number of minutes to suppress duplicate redaction notifications for the same member URL.
   - Default: `60` (minutes).
-  - Behavior: when a member toggles redaction on/off, the system notifies roster managers; this field controls a time-window to avoid spamming the same recipient with repeated notifications for the same member URL.
+  - Behavior: retained for compatibility. The full-contact redaction toggle has been retired (see `members/docs/redaction.md`) and no application code reads this value (it remains editable in the admin).
 
 ## Scheduling toggles
 

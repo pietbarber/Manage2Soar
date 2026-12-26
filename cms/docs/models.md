@@ -236,4 +236,4 @@ def can_edit_page(user, page):
 - [README.md](README.md)
 - [index.md](index.md)
 - [SiteConfig Models](../../siteconfig/docs/models.md) - Multi-club configuration integration for VisitorContact
-- [Issue #273 Implementation](../../resolved-issues/issue-273-tinymce-pdf-embedding-cms.md) - Complete CMS editing enhancement details
+- [Issue #273 Implementation](../../docs/resolved-issues/issue-273-tinymce-pdf-embedding-cms.md) - Complete CMS editing enhancement details

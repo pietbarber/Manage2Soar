@@ -7,21 +7,21 @@ This document describes the views defined in `members/views.py`, `members/views_
 ### `member_list`
 - **Purpose:** Displays a paginated list of all members with filtering and search.
 - **Template:** `members/member_list.html`
-- **Access:** Public
+- **Access:** Active members only
 
-### `member_view` / `member_detail`
+### `member_view`
 - **Purpose:** Shows detailed profile information for a specific member.
-- **Template:** `members/member_detail.html`
-- **Access:** Public
+- **Template:** `members/member_view.html`
+- **Access:** Active members only
 
 ### `biography_view`
 - **Purpose:** Shows and allows editing of a member's biography.
-- **Template:** `members/biography_view.html`
-- **Access:** Public viewing, authenticated editing
+- **Template:** `members/biography.html`
+- **Access:** Active members only; editing is limited to the member's own biography (or a superuser)
 
 ### `home`
 - **Purpose:** Member dashboard/homepage with personalized content.
-- **Template:** `members/home.html`
+- **Template:** `home.html` (legacy view; the site root is served by `cms.views.homepage`)
 - **Access:** Authenticated members only
 
 ### `set_password`
@@ -35,8 +35,8 @@ This document describes the views defined in `members/views.py`, `members/views_
 
 ### `badge_board`
 - **Purpose:** Displays all badges and member achievements.
-- **Template:** `members/badge_board.html`
-- **Access:** Public
+- **Template:** `members/badges.html`
+- **Access:** Active members only
 
 ## Membership Application Views (`members/views_applications.py`)
 
@@ -74,18 +74,14 @@ This document describes the views defined in `members/views.py`, `members/views_
 - **Access:** Staff with member_manager permissions
 - **Features:**
   - Complete application details display
-  - Review actions (approve, reject, waitlist, withdraw)
+  - Review actions (approve, approve as existing member, save corrections, waitlist, request additional information, reject, save notes)
   - Member account creation for approved applications
   - Administrative notes and status management
 
 ### `membership_waitlist`
-- **Purpose:** Public view of current membership waitlist status.
+- **Purpose:** View and manage the membership waiting list.
 - **Template:** `members/membership_waitlist.html`
-- **Access:** Public
-- **Features:**
-  - Anonymous waitlist position display
-  - General club membership information
-  - No personal information exposed
+- **Access:** Members with membership-application view access; reordering requires modify access
 
 ## Safety Officer Views (`members/views_safety_reports.py`)
 

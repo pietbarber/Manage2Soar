@@ -4,7 +4,7 @@ This document describes the unit tests for the `members` app.
 
 ## Overview
 - Tests cover member creation, authentication, profile editing, badge assignment, and group logic.
-- Tests are located in `members/tests.py`.
+- Tests are located in the `members/tests/` package.
 
 ## Test Coverage
 - Member creation and profile logic
@@ -22,7 +22,7 @@ This document describes the unit tests for the `members` app.
   - Management command cleanup operations
 
 ## Redaction tests
-- The redaction feature (toggle visibility and notification creation) is covered by tests in `members/tests/` including `test_toggle_redaction.py` and `test_notifications_on_toggle.py`.
+- The retired full-contact redaction endpoint is covered by `test_toggle_redaction.py` and `test_notifications_on_toggle.py` in `members/tests/`, which verify that it no longer changes privacy preferences or creates notifications.
 
 ## Safety Officer Dashboard tests (Issue #622)
 - Tests are located in `members/tests/test_safety_dashboard.py`.

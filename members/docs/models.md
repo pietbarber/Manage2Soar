@@ -236,14 +236,14 @@ See also: [Redaction of Personal Contact Information](redaction.md)
 ### `MembershipApplication`
 - Stores membership applications from non-logged-in users (Issue #245).
 - Comprehensive application form with personal info, aviation experience, and club history.
-- Status tracking: pending, under review, waitlisted, approved, rejected, withdrawn.
+- Status tracking: pending, under review, additional information needed, approved, waitlisted, rejected, withdrawn.
 - Links to `Member` account upon approval via `member_account` field.
 - Includes waitlist management with position tracking.
 - Administrative notes and review tracking for membership managers.
 
 ### `Biography`
 - Stores member biographies, including rich text and upload path logic.
-- Linked to `Member` via a foreign key.
+- Linked to `Member` via a one-to-one field.
 
 ### `Badge`
 - Represents a badge that can be earned by a member.
