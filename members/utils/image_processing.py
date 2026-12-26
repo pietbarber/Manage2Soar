@@ -15,6 +15,7 @@ text with a fixed message.
 name, resizes without cropping.
 """
 
+import errno
 import logging
 import struct
 from io import BytesIO
@@ -35,20 +36,40 @@ THUMBNAIL_SMALL = 64  # For navbar, small bubbles
 THUMBNAIL_MEDIUM = 200  # For member profile view, cards
 
 
-# What Pillow raises for image data it cannot open or decode. TypeError and
-# IndexError are here because its decoders raise them for some malformed
-# files (a TIFF whose strip offset has the wrong type, for one). Other errors
-# raised while decoding, such as memory exhaustion, are left to propagate.
+# What Pillow raises for image data it cannot open or decode. TypeError,
+# IndexError, OverflowError and RuntimeError are here because its decoders
+# raise them for some malformed files (a TIFF whose strip offset has the
+# wrong type or is out of range, a corrupt AVIF). Other errors raised while
+# decoding, such as memory exhaustion, are left to propagate, and so are the
+# two exceptions in _is_not_about_the_image.
 IMAGE_DATA_ERRORS = (
     OSError,  # includes UnidentifiedImageError and truncated files
     SyntaxError,
     ValueError,
     TypeError,
     IndexError,
+    OverflowError,
+    RuntimeError,  # includes NotImplementedError
     EOFError,
     struct.error,
     Image.DecompressionBombError,
 )
+
+
+def _is_not_about_the_image(error):
+    """Whether an error caught as ``IMAGE_DATA_ERRORS`` should propagate.
+
+    Two kinds do. A ``RecursionError`` is a ``RuntimeError`` but a fault in
+    the program. An ``OSError`` that carries an ``errno`` came from the
+    operating system (``EIO`` from a failed read of the temporary upload,
+    for example); Pillow's own errors for an unidentified or truncated file
+    carry none. ``EINVAL`` is the exception: a corrupt offset inside an image
+    held in a temporary file makes the decoder's seek fail with it, so that
+    one is bad image data.
+    """
+    if isinstance(error, RecursionError):
+        return True
+    return isinstance(error, OSError) and error.errno not in (None, errno.EINVAL)
 
 
 class InvalidImageError(ValueError):
@@ -156,16 +177,23 @@ def generate_profile_thumbnails(uploaded_file):
         InvalidImageError: If the file cannot be opened or decoded as an image
         ImageRejectedError: If the aspect ratio is outside the allowed range
 
-    Both are ``ValueError`` subclasses. Any other error is not caught here.
+    Both are ``ValueError`` subclasses. Any other error is not caught here,
+    including an ``OSError`` from rewinding the file and one that reports an
+    operating-system failure such as a failed read (see
+    ``_is_not_about_the_image``), which is a storage fault and not a bad
+    image.
     """
+    # Seek to beginning in case file was already read. A failure here is not
+    # about the image data, so it is outside the decoder's error handling.
+    if hasattr(uploaded_file, "seek"):
+        uploaded_file.seek(0)
     try:
-        # Seek to beginning in case file was already read
-        if hasattr(uploaded_file, "seek"):
-            uploaded_file.seek(0)
         img = Image.open(uploaded_file)
         # Always convert to RGB and save as JPEG for consistency
         img = img.convert("RGB")
     except IMAGE_DATA_ERRORS as e:
+        if _is_not_about_the_image(e):
+            raise
         raise InvalidImageError(f"Invalid image file: {e}") from e
 
     # Check aspect ratio

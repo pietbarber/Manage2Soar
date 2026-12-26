@@ -180,12 +180,16 @@ class TestGenerateProfileThumbnails:
 
         assert isinstance(exc_info.value, ValueError)
 
-    @pytest.mark.parametrize("error", [TypeError, IndexError])
+    @pytest.mark.parametrize(
+        "error",
+        [TypeError, IndexError, RuntimeError, OverflowError, NotImplementedError],
+    )
     def test_decoder_errors_pillow_uses_for_malformed_files_are_invalid_image(
         self, monkeypatch, error
     ):
         """Pillow raises these while decoding some malformed files, such as
-        a TIFF whose strip offset has the wrong type."""
+        a TIFF whose strip offset has the wrong type or a corrupt AVIF
+        (``RuntimeError``)."""
         from members.utils.image_processing import InvalidImageError
 
         def fail(self, *args, **kwargs):
@@ -208,6 +212,77 @@ class TestGenerateProfileThumbnails:
 
         with pytest.raises(AttributeError, match="unexpected bug"):
             generate_profile_thumbnails(create_test_image(400, 400))
+
+    def test_storage_error_while_decoding_is_not_reported_as_invalid_image(
+        self, monkeypatch
+    ):
+        """An OSError that names an operating-system error (here a failed
+        read) is an infrastructure fault, not a bad upload."""
+        import errno
+
+        def fail(self, *args, **kwargs):
+            raise OSError(errno.EIO, "Input/output error")
+
+        monkeypatch.setattr(Image.Image, "convert", fail)
+
+        with pytest.raises(OSError) as exc_info:
+            generate_profile_thumbnails(create_test_image(400, 400))
+
+        assert exc_info.value.errno == errno.EIO
+        assert not isinstance(exc_info.value, ValueError)
+
+    def test_invalid_offset_inside_the_image_is_still_an_invalid_image(
+        self, monkeypatch
+    ):
+        """A corrupt offset in an image held in a temporary file makes the
+        decoder's seek fail with EINVAL. That is bad image data."""
+        import errno
+
+        from members.utils.image_processing import InvalidImageError
+
+        def fail(self, *args, **kwargs):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        monkeypatch.setattr(Image.Image, "convert", fail)
+
+        with pytest.raises(InvalidImageError):
+            generate_profile_thumbnails(create_test_image(400, 400))
+
+    def test_recursion_error_is_not_reported_as_invalid_image(self, monkeypatch):
+        """RecursionError is a RuntimeError, but not one about the image."""
+
+        def fail(self, *args, **kwargs):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(Image.Image, "convert", fail)
+
+        with pytest.raises(RecursionError):
+            generate_profile_thumbnails(create_test_image(400, 400))
+
+    def test_failed_seek_is_not_reported_as_invalid_image(self):
+        """Rewinding the upload is not decoding; its failure is not about
+        the image, with or without an errno."""
+
+        class Unseekable(BytesIO):
+            def seek(self, *args, **kwargs):
+                raise OSError("underlying stream is gone")
+
+        with pytest.raises(OSError, match="underlying stream is gone") as exc_info:
+            generate_profile_thumbnails(Unseekable(b"irrelevant"))
+
+        assert not isinstance(exc_info.value, ValueError)
+
+    def test_truncated_jpeg_is_still_an_invalid_image(self):
+        """Pillow's own OSError for a truncated file carries no errno."""
+        from members.utils.image_processing import InvalidImageError
+
+        whole = create_test_image(600, 600).getvalue()
+
+        with pytest.raises(InvalidImageError) as exc_info:
+            generate_profile_thumbnails(BytesIO(whole[: len(whole) // 2]))
+
+        assert isinstance(exc_info.value.__cause__, OSError)
+        assert exc_info.value.__cause__.errno is None
 
     def test_handles_file_seek(self):
         """Should handle files that have already been read."""
