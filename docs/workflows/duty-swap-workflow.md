@@ -3,6 +3,10 @@
 > Note (Issue #1): Duty swap is now treated as part of the main duty roster workflow.
 > This document remains as detailed historical/reference material.
 > Primary workflow: [05-duty-roster-workflow.md](05-duty-roster-workflow.md).
+>
+> The process flow diagram below shows the original design. The implementation differs from it, notably:
+> a pure cover offer is accepted automatically, reminders follow a fixed day schedule, and there is no
+> automatic emergency escalation (see "Reminders" under Key Features).
 
 ## Overview
 This workflow handles the process where duty crew members (instructors, tow pilots, duty officers, assistant duty officers) need to find replacements for their scheduled duties when conflicts arise.
@@ -171,7 +175,7 @@ When Bob responds to Alice's request, he chooses:
 - **Swap**: "I'll take your Saturday if you take my [proposed date]"
 - **Cover**: "I'll just take your Saturday, no swap needed"
 
-Note: Alice accepts or declines based on Bob's offer, but Bob decides what type of help to offer.
+Note: Bob decides what type of help to offer. A cover offer is accepted automatically and fulfils the request; only swap offers wait for Alice's decision.
 
 ### 3. Blackout Date Checking
 When someone offers a **swap** (not a cover), the system checks if the proposed swap date falls within Alice's blackout dates:
@@ -179,13 +183,13 @@ When someone offers a **swap** (not a cover), the system checks if the proposed 
 - **Alice can still accept**: But she's warned before committing
 - **Cover offers**: No blackout check needed (Alice isn't taking a date)
 
-### 4. Time-based Escalation
-- **Normal** (>48 hours): Request stays open, normal priority
-- **Warning** (24-48 hours): Reminder email sent to eligible members
-- **Emergency** (<24 hours): Auto-escalate, notify Duty Officer
+### 4. Reminders
+- Reminder emails go to the originally notified members (the direct-request target, or all eligible members for a general request), the requester and active rostermeisters 14, 7, 3 and 1 days before the duty date (`remind_open_swap_requests`, scheduled daily in `k8s-cronjobs.yaml`)
+- There is no automatic emergency escalation or Duty Officer notification
+- The requester can flag a request as urgent; the box is pre-ticked when the duty date is two days away or less
 
 ### 5. Resolution Paths
-- Requester accepts an offer → swap/cover completed
+- Requester accepts a swap offer (or a cover offer is accepted automatically) → swap/cover completed
 - Requester cancels request → **all originally notified members** get "all clear" email (whether they made an offer or not)
 - Nightly system job expires stale requests (`open` with duty date in the past) → request marked `expired`, pending offers marked `auto_declined`, and expiry notifications sent
 - No offers by deadline → Duty Officer decides based on role:
@@ -247,7 +251,7 @@ From `SiteConfiguration`:
   - **Swap**: Bob will take Saturday if Alice takes [proposed date]
   - **Cover**: Bob will just take Saturday, no swap needed
 - **Blackout warning** (if swap date is in Alice's blackout period): "\u26a0\ufe0f Warning: This date is in your blackout period"
-- Link to review and accept/decline
+- Link to review and accept/decline (sent for swap offers; a cover offer is accepted automatically)
 
 ### Request Declined by Member
 **To:** Requester (Alice)
@@ -275,13 +279,13 @@ From `SiteConfiguration`:
 - Encouragement to help with future requests
 
 ### Request Cancelled
-**To:** All offerers
+**To:** All originally notified members (the direct-request target, or all eligible members for a general request)
 **Content:**
 - Alice cancelled the request
 - No longer needs help
 - Thank you for offering
 
-### Emergency Escalation
+### Emergency Escalation (designed, not implemented)
 **To:** Duty Officer
 **Content:**
 - Critical: No coverage for [Role] on [Date]
@@ -339,14 +343,13 @@ When DO gets emergency notification, should they have UI to:
 - `DutySwapOffer`: Offer to help with a request
 - `DutyAssignment`: The actual duty assignments
 
-### New Components Needed
-- Views for creating/managing requests
-- Views for making/accepting offers
-- Templates for all UIs
+### Implemented Components
+- Views for creating/managing requests and making/accepting offers: `duty_roster/views_swap.py`
+- Templates: `duty_roster/templates/duty_roster/swap/`
 - Email templates for notifications
-- URL routing
-- Management command for time-based escalation (CronJob)
-- Tests for complete workflow
+- URL routing: `duty_roster/urls.py`
+- Management commands (CronJobs): `expire_past_swap_requests`, `remind_open_swap_requests`
+- Tests for the workflow
 
 ### UI Access Points
 - **Calendar day modal**: "Request Swap" button when viewing your own duty

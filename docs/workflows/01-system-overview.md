@@ -111,7 +111,7 @@ flowchart LR
 | `logsheet` | Flight operations, glider fleet | Flight, Logsheet, Glider | members |
 | `duty_roster` | Duty scheduling | DutyAssignment, MemberBlackout | members |
 | `instructors` | Training management | TrainingLesson, SyllabusDocument | members |
-| `knowledgetest` | Written examinations | TestSession, Question | members |
+| `knowledgetest` | Written examinations | WrittenTestAttempt, Question | members |
 | `analytics` | Read-only reporting | *(no models)* | logsheet, members |
 | `notifications` | Communication system | Notification | members |
 | `cms` | Content management | Page, HomePageContent | members |
@@ -130,15 +130,14 @@ flowchart LR
 erDiagram
     Member ||--o{ DutyAssignment : assigned
     Member ||--o{ Flight : pilots
-    Member ||--o{ TrainingLesson : instructs
-    Member ||--o{ TestSession : takes
+    Member ||--o{ InstructionReport : instructs
+    Member ||--o{ WrittenTestAttempt : takes
     Member ||--o{ Notification : receives
 
     Logsheet ||--o{ Flight : contains
     Glider ||--o{ Flight : flown
 
-    TrainingLesson ||--o{ Flight : validates
-    SyllabusDocument ||--o{ TrainingLesson : guides
+    TrainingPhase ||--o{ TrainingLesson : groups
 ```
 
 ## Process Integration Flow

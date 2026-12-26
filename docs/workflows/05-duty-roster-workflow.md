@@ -74,7 +74,7 @@ flowchart TD
 - **Views**: `duty_roster/views.py` - Roster management interface
 - **Generator**: `duty_roster/roster_generator.py` - Automated assignment logic
 - **Optimized Scheduler**: `duty_roster/ortools_scheduler.py` - Constraint-based optimized duty selection
-- **Utils**: `duty_roster/utils.py` - Scheduling algorithms and validation
+- **Utils**: `duty_roster/utils/` - Role resolution, e-mail, ICS and delinquency helpers
 - **Management**: `duty_roster/management/commands/` - Automated roster generation
 
 ### **Roster Generation Process**
@@ -192,7 +192,7 @@ erDiagram
         string name
         boolean duty_officer
         boolean instructor
-        boolean tow_pilot
+        boolean towpilot
         boolean is_active
     }
 
@@ -209,53 +209,60 @@ erDiagram
         boolean is_scheduled
         boolean is_confirmed
         text notes
-        datetime created_at
     }
 
     MemberBlackout {
         int id PK
         int member_id FK
-        date start_date
-        date end_date
-        text reason
-        datetime submitted_at
+        date date
+        string note
     }
 
     DutyPreference {
         int id PK
         int member_id FK
-        string preferred_role
-        int preference_weight
-        text notes
+        string preferred_day
+        boolean dont_schedule
+        boolean scheduling_suspended
+        int instructor_percent
+        int duty_officer_percent
+        int ado_percent
+        int towpilot_percent
+        int commercial_pilot_percent
+        decimal max_assignments_per_month
+        boolean allow_weekend_double
     }
 
     DutySwapRequest {
         int id PK
-        int requesting_member_id FK
-        int target_member_id FK
-        date duty_date
-        string requested_role
-        text reason
+        int requester_id FK
+        int direct_request_to_id FK
+        date original_date
+        string role
+        string request_type
+        boolean is_emergency
+        text notes
         string status
         datetime created_at
     }
 
     OpsIntent {
         int id PK
-        date ops_date
-        string weather_forecast
-        boolean operations_planned
-        text special_notes
-        datetime decision_time
+        int member_id FK
+        date date
+        json available_as
+        int glider_id FK
+        text notes
+        datetime created_at
     }
 
     Member ||--o{ DutyAssignment : duty_officer
     Member ||--o{ DutyAssignment : instructor
     Member ||--o{ DutyAssignment : tow_pilot
     Member ||--o{ MemberBlackout : unavailable
-    Member ||--o{ DutyPreference : prefers
+    Member ||--o| DutyPreference : prefers
     Member ||--o{ DutySwapRequest : requests
-    DutyAssignment ||--o{ DutySwapRequest : involves
+    Member ||--o{ OpsIntent : plans
 ```
 
 ## Key Integration Points
