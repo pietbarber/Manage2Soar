@@ -1,3 +1,5 @@
+"""Django admin registration for ``Notification``."""
+
 from django.contrib import admin
 
 from utils.admin_helpers import AdminHelperMixin
