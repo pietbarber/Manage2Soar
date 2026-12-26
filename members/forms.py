@@ -216,7 +216,9 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
             html_email = loader.render_to_string(html_email_template_name, context)
             email_message.attach_alternative(html_email, "text/html")
 
-        email_message.send()
+        # The number of messages the backend accepted (1 or 0). Django's
+        # PasswordResetForm.save() ignores it; send_password_reset reads it.
+        return email_message.send()
 
 
 class PasswordResetConfirmForm(AuthSetPasswordForm):

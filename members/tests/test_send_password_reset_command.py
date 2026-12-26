@@ -165,13 +165,13 @@ def test_sending_a_link_does_not_change_the_password(site_config):
 
 @pytest.mark.django_db
 def test_link_keeps_the_scheme_and_port_of_the_site_address(site_config):
-    site_config.canonical_url = "http://club.example.org:8443"
+    site_config.canonical_url = "https://club.example.org:8443"
     site_config.save()
     _member("piet", "piet@example.com")
 
     _run("piet@example.com")
 
-    assert "http://club.example.org:8443/reset/" in mail.outbox[0].body
+    assert "https://club.example.org:8443/reset/" in mail.outbox[0].body
 
 
 @pytest.mark.django_db
@@ -311,6 +311,41 @@ def test_send_failure_is_reported_and_the_rest_are_still_sent(site_config, monke
     assert "one@example.com" not in result.error
 
 
+@pytest.mark.django_db
+def test_a_message_the_backend_did_not_accept_is_not_reported_as_sent(
+    site_config, monkeypatch
+):
+    """A backend can return 0 without raising; that is not a sent message."""
+    _member("one", "one@example.com")
+    _member("two", "two@example.com")
+    _member("three", "three@example.com")
+    calls = []
+
+    def send(self, *args, **kwargs):
+        calls.append(self.to[0])
+        if len(calls) == 2:
+            return 0
+        mail.outbox.append(self)
+        return 1
+
+    monkeypatch.setattr("members.forms.EmailMultiAlternatives.send", send)
+
+    result = _run("one@example.com", "two@example.com", "three@example.com")
+
+    assert calls == ["one@example.com", "two@example.com", "three@example.com"]
+    assert "Sent a password reset link to one@example.com" in result.stdout
+    assert "Sent a password reset link to two@example.com" not in result.stdout
+    assert "Sent a password reset link to three@example.com" in result.stdout
+    assert (
+        "Not sent to two@example.com: the e-mail backend did not accept the message"
+        in result.stderr
+    )
+    assert "2 sent, 1 not sent" in result.stdout
+    assert result.error is not None
+    assert "two@example.com" in result.error
+    assert "one@example.com" not in result.error
+
+
 # ---------------------------------------------------------------------------
 # What the operator is told before anything is sent
 # ---------------------------------------------------------------------------
@@ -341,37 +376,93 @@ def _use_local_site_address(site_config, settings, url="http://127.0.0.1:8001"):
 # --- a backend that does not deliver ---------------------------------------
 
 
+NON_DELIVERING_BACKENDS = [
+    LOCMEM_BACKEND,
+    "django.core.mail.backends.console.EmailBackend",
+    "django.core.mail.backends.dummy.EmailBackend",
+    "django.core.mail.backends.filebased.EmailBackend",
+]
+TEST_INSTANCE_FLAG = "--allow-non-delivering-backend"
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "backend",
-    [
-        LOCMEM_BACKEND,
-        "django.core.mail.backends.console.EmailBackend",
-        "django.core.mail.backends.dummy.EmailBackend",
-        "django.core.mail.backends.filebased.EmailBackend",
-    ],
-)
-def test_non_delivering_backend_is_never_reported_as_sent(
+@pytest.mark.parametrize("backend", NON_DELIVERING_BACKENDS)
+def test_refuses_a_non_delivering_backend_before_building_any_link(
+    site_config, settings, tmp_path, capsys, monkeypatch, backend
+):
+    """The console and file backends would write live reset links out."""
+    settings.EMAIL_BACKEND = backend
+    settings.EMAIL_FILE_PATH = str(tmp_path)
+    _member("piet", "piet@example.com")
+    built = []
+    monkeypatch.setattr(
+        "members.forms.DirectRecipientPasswordResetForm.send_mail",
+        lambda self, *args, **kwargs: built.append(args),
+    )
+
+    result = _run("piet@example.com")
+
+    assert result.error is not None
+    assert result.error.startswith("Nothing was sent")
+    assert "does not deliver" in result.error
+    assert "--dry-run" in result.error
+    assert TEST_INSTANCE_FLAG in result.error
+    assert built == []
+    assert mail.outbox == []
+    assert list(tmp_path.iterdir()) == []
+    everything = result.stdout + result.stderr + "".join(capsys.readouterr())
+    assert "/reset/" not in everything
+    assert "piet@example.com" not in everything
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("backend", NON_DELIVERING_BACKENDS)
+def test_test_instance_flag_hands_messages_to_a_non_delivering_backend(
     site_config, settings, tmp_path, backend
 ):
     settings.EMAIL_BACKEND = backend
     settings.EMAIL_FILE_PATH = str(tmp_path)
     _member("piet", "piet@example.com")
 
-    _member("gone", "gone@example.com", is_active=False)
-
-    result = _run("piet@example.com", "gone@example.com")
+    result = _run(TEST_INSTANCE_FLAG, "piet@example.com")
 
     assert "does not deliver" in result.stderr
     assert "Sent a password reset link" not in result.stdout
     assert "Not delivered" in result.stdout
     assert "piet@example.com" in result.stdout
     assert "1 passed to the e-mail backend but not delivered" in result.stdout
-    # Not a success: nobody received anything, so the exit status says so.
+    # The operator asked for exactly this, so it is not an error.
+    assert result.error is None
+
+
+@pytest.mark.django_db
+def test_test_instance_flag_still_reports_addresses_it_skipped(site_config, settings):
+    settings.EMAIL_BACKEND = LOCMEM_BACKEND
+    _member("piet", "piet@example.com")
+    _member("gone", "gone@example.com", is_active=False)
+
+    result = _run(TEST_INSTANCE_FLAG, "piet@example.com", "gone@example.com")
+
+    assert len(mail.outbox) == 1
+    assert "1 passed to the e-mail backend but not delivered" in result.stdout
     assert result.error is not None
-    assert result.error.startswith("Nothing was delivered")
-    assert "No password reset link was sent" not in result.error
     assert "gone@example.com (the account is inactive)" in result.error
+    assert "piet@example.com" not in result.error
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_test_instance_flag_is_refused_on_a_backend_that_delivers(site_config, dry_run):
+    """The flag is for test instances; it must not become a habit elsewhere."""
+    _member("piet", "piet@example.com")
+    extra = ["--dry-run"] if dry_run else []
+
+    result = _run(TEST_INSTANCE_FLAG, *extra, "piet@example.com")
+
+    assert mail.outbox == []
+    assert result.error is not None
+    assert TEST_INSTANCE_FLAG in result.error
+    assert "delivers mail" in result.error
 
 
 @pytest.mark.django_db
@@ -418,12 +509,57 @@ def test_local_links_are_allowed_when_nothing_is_delivered(site_config, settings
     settings.EMAIL_BACKEND = LOCMEM_BACKEND
     _member("piet", "piet@example.com")
 
-    result = _run("piet@example.com")
+    result = _run(TEST_INSTANCE_FLAG, "piet@example.com")
 
     assert len(mail.outbox) == 1
     assert "only work on this machine" in result.stderr
+    assert result.error is None
+
+
+# --- links that are not https ----------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("extra", [[], ["--allow-dev-mode"]])
+def test_refuses_to_mail_links_that_are_not_https(site_config, extra):
+    site_config.canonical_url = "http://club.example.org"
+    site_config.save()
+    _member("piet", "piet@example.com")
+
+    result = _run(*extra, "piet@example.com")
+
+    assert mail.outbox == []
     assert result.error is not None
-    assert result.error.startswith("Nothing was delivered")
+    assert result.error.startswith("Nothing was sent")
+    assert "http://club.example.org" in result.error
+    assert "https" in result.error
+
+
+@pytest.mark.django_db
+def test_dry_run_warns_about_links_that_are_not_https(site_config):
+    site_config.canonical_url = "http://club.example.org"
+    site_config.save()
+    _member("piet", "piet@example.com")
+
+    result = _run("--dry-run", "piet@example.com")
+
+    assert result.error is None
+    assert "not https" in result.stderr
+    assert "Would send a password reset link to piet@example.com" in result.stdout
+
+
+@pytest.mark.django_db
+def test_http_links_are_allowed_on_a_test_instance(site_config, settings):
+    site_config.canonical_url = "http://staging.example.org:8001"
+    site_config.save()
+    settings.EMAIL_BACKEND = LOCMEM_BACKEND
+    _member("piet", "piet@example.com")
+
+    result = _run(TEST_INSTANCE_FLAG, "piet@example.com")
+
+    assert result.error is None
+    assert "not https" in result.stderr
+    assert "http://staging.example.org:8001/reset/" in mail.outbox[0].body
 
 
 @pytest.mark.django_db
@@ -503,12 +639,11 @@ def test_dev_mode_is_only_a_warning_when_nothing_is_delivered(site_config, setti
     settings.EMAIL_BACKEND = LOCMEM_BACKEND
     _member("piet", "piet@example.com")
 
-    result = _run("piet@example.com")
+    result = _run(TEST_INSTANCE_FLAG, "piet@example.com")
 
     assert len(mail.outbox) == 1
     assert "EMAIL_DEV_MODE" in result.stderr
-    assert result.error is not None
-    assert result.error.startswith("Nothing was delivered")
+    assert result.error is None
 
 
 # ---------------------------------------------------------------------------

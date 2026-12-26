@@ -23,11 +23,23 @@ addresses. Because an operator can reach many members at once, the command
 refuses to send while dev mode is on unless ``--allow-dev-mode`` is given.
 
 Before sending anything it prints the address the links will point to and the
-e-mail backend in use, and it refuses to mail links that only work on this
-machine. Both refusals apply only when mail would really be delivered:
-``--dry-run``, and runs on a backend that does not deliver mail, warn instead.
-On such a backend a real run reports no message as sent and exits with an
-error, since no member received anything.
+e-mail backend in use. A real run is then refused, before any reset link is
+built, when:
+
+- the e-mail backend does not deliver mail (console, file, in-memory, dummy).
+  The console and file backends would write working reset links to the
+  terminal or to disk. ``--dry-run`` checks addresses and accounts without
+  building a link. ``--allow-non-delivering-backend`` is the opt-in for a
+  test instance: messages are handed to the backend and reported as not
+  delivered. The flag is refused on a backend that delivers.
+- the links would not be ``https://``, or would only work on this machine;
+- dev mode is on and ``--allow-dev-mode`` was not given.
+
+The last two apply only when mail would really be delivered: ``--dry-run``
+and ``--allow-non-delivering-backend`` runs warn instead.
+
+"Sent" means the e-mail backend accepted the message, not that it reached the
+member's inbox. A message the backend does not accept is reported as not sent.
 """
 
 import logging
@@ -88,9 +100,17 @@ class _SingleMemberResetForm(DirectRecipientPasswordResetForm):
     def __init__(self, member, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._member = member
+        # Messages the e-mail backend accepted. PasswordResetForm.save()
+        # discards what send_mail returns, so it is collected here.
+        self.accepted = 0
 
     def get_users(self, email):
         return [self._member]
+
+    def send_mail(self, *args, **kwargs):
+        accepted = super().send_mail(*args, **kwargs)
+        self.accepted += accepted or 0
+        return accepted
 
 
 class Command(BaseCommand):
@@ -120,13 +140,29 @@ class Command(BaseCommand):
                 "redirected: they go to the members' own addresses."
             ),
         )
+        parser.add_argument(
+            "--allow-non-delivering-backend",
+            action="store_true",
+            help=(
+                "For test instances only: hand the messages to an e-mail "
+                "backend that does not deliver mail (console, file, "
+                "in-memory, dummy). The console and file backends write each "
+                "message, with its working reset link, to the terminal or to "
+                "disk. Refused on a backend that delivers. To check addresses "
+                "and accounts without building links, use --dry-run instead."
+            ),
+        )
 
     def handle(self, *args, **options):
         dry_run = options["dry_run"]
         canonical_url = get_canonical_url()
         canonical = urlparse(canonical_url)
         delivers = self._check_environment(
-            canonical_url, canonical, dry_run, options["allow_dev_mode"]
+            canonical_url,
+            canonical,
+            dry_run,
+            options["allow_dev_mode"],
+            options["allow_non_delivering_backend"],
         )
 
         emails = []
@@ -162,15 +198,6 @@ class Command(BaseCommand):
 
         summary = f"{sent} {self._verb(dry_run, delivers)}, {len(not_sent)} not sent."
         details = "; ".join(f"{email} ({reason})" for email, reason in not_sent)
-        if not delivers and not dry_run:
-            # Messages were handed to a backend that delivers nothing. That is
-            # not what the operator asked for, so it is not a successful run.
-            self.stdout.write(self.style.WARNING(summary))
-            skipped = f" Not passed to it: {details}" if not_sent else ""
-            raise CommandError(
-                "Nothing was delivered: the e-mail backend "
-                f"{settings.EMAIL_BACKEND} does not deliver mail.{skipped}"
-            )
         if not_sent:
             self.stdout.write(self.style.WARNING(summary))
             raise CommandError(f"No password reset link was sent to: {details}")
@@ -227,6 +254,16 @@ class Command(BaseCommand):
             )
             return False
 
+        if not form.accepted:
+            # The backend returned 0 without raising: nothing went out.
+            logger.error(
+                "send_password_reset: the e-mail backend did not accept the "
+                "message for member %s",
+                member.pk,
+            )
+            self._skip(not_sent, email, "the e-mail backend did not accept the message")
+            return False
+
         if delivers:
             self.stdout.write(f"Sent a password reset link to {email}")
         else:
@@ -266,15 +303,21 @@ class Command(BaseCommand):
         self.stderr.write(f"Not sent to {email}: {reason}")
         not_sent.append((email, reason))
 
-    def _check_environment(self, canonical_url, canonical, dry_run, allow_dev_mode):
+    def _check_environment(
+        self, canonical_url, canonical, dry_run, allow_dev_mode, allow_non_delivering
+    ):
         """Report where links point and how mail is sent; refuse unsafe sends.
 
-        Returns True if the e-mail backend delivers mail. Always refuses when
-        the site address is not an http(s) URL with a host, since no link can
-        be built. Otherwise a real run is refused when mail would be delivered
-        and either the links only work on this machine or dev mode is on
-        without ``--allow-dev-mode``; ``--dry-run``, and runs on a backend
-        that delivers nothing, turn those two refusals into warnings.
+        Returns True if the e-mail backend delivers mail. Runs before any
+        reset link is built. Always refuses when the site address is not an
+        http(s) URL with a host, since no link can be built, and when
+        ``--allow-non-delivering-backend`` is given on a backend that
+        delivers. A real run on a backend that does not deliver is refused
+        unless that flag is given. When mail would be delivered, a real run
+        is also refused if the links only work on this machine, are not
+        https, or dev mode is on without ``--allow-dev-mode``; ``--dry-run``
+        and ``--allow-non-delivering-backend`` runs turn those three
+        refusals into warnings.
         """
         backend = settings.EMAIL_BACKEND
         delivers = not backend.startswith(NON_DELIVERING_BACKENDS)
@@ -290,11 +333,42 @@ class Command(BaseCommand):
         self.stdout.write(f"Links will point to: {canonical_url}")
         self.stdout.write(f"E-mail backend: {backend}")
 
+        if allow_non_delivering and delivers:
+            raise CommandError(
+                "Nothing was sent: --allow-non-delivering-backend is for test "
+                f"instances, but the e-mail backend {backend} delivers mail. "
+                "Run the command again without the flag."
+            )
+        if not delivers and not dry_run and not allow_non_delivering:
+            # Refused here, before a link exists: the console and file
+            # backends would write working reset links to the terminal or to
+            # disk, where they can outlive the operator's session.
+            raise CommandError(
+                f"Nothing was sent: the e-mail backend {backend} does not "
+                "deliver mail, so no member would receive a link. Use "
+                "--dry-run to check the addresses and accounts. On a test "
+                "instance, --allow-non-delivering-backend hands the messages "
+                "to that backend anyway; the console and file backends then "
+                "write working reset links to the terminal or to disk."
+            )
+
         if _is_loopback_host(canonical.hostname or ""):
             message = (
                 f"links to {canonical_url} only work on this machine. Set the "
                 "canonical URL in the site configuration (or SITE_URL) before "
                 "e-mailing members."
+            )
+            if would_deliver:
+                raise CommandError(f"Nothing was sent: {message}")
+            self.stderr.write(self.style.WARNING(f"Warning: {message}"))
+        elif canonical.scheme != "https":
+            # A browser that has not visited the site before sends the reset
+            # token over plain HTTP before any redirect to HTTPS can happen.
+            message = (
+                f"links to {canonical_url} are not https, so the reset link "
+                "would travel unencrypted. Set an https:// canonical URL in "
+                "the site configuration (or SITE_URL) before e-mailing "
+                "members."
             )
             if would_deliver:
                 raise CommandError(f"Nothing was sent: {message}")
