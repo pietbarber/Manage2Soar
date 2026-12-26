@@ -115,3 +115,164 @@ def test_commercial_ride_rejects_refunded_ticket(logsheet, active_member):
             commercial_pilot=active_member,
             revenue_amount="120.00",
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #1259: saving a ride must not take a ticket from another flight.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ride_pilot(django_user_model):
+    return django_user_model.objects.create_user(
+        username="ride-pilot", password="x", membership_status="Full Member"
+    )
+
+
+@pytest.mark.django_db
+def test_saving_a_ride_does_not_take_a_ticket_reserved_by_another_pending_flight(
+    logsheet, commercial_flight, ride_pilot
+):
+    other_flight = Flight.objects.create(logsheet=logsheet, flight_type="intro")
+    ticket = CommercialTicket.objects.create(
+        ticket_number="T-1259-A", flight=commercial_flight
+    )
+
+    with pytest.raises(ValidationError, match="already linked to a different flight"):
+        CommercialRide.objects.create(
+            flight=other_flight, ticket=ticket, commercial_pilot=ride_pilot
+        )
+
+    ticket.refresh_from_db()
+    assert ticket.flight == commercial_flight
+    assert ticket.status == CommercialTicket.Status.AVAILABLE
+    assert not CommercialRide.objects.exists()
+
+
+@pytest.mark.django_db
+def test_saving_a_ride_for_a_launched_flight_does_not_redeem_a_ticket_reserved_elsewhere(
+    logsheet, commercial_flight, ride_pilot
+):
+    launched = Flight.objects.create(
+        logsheet=logsheet, flight_type="intro", launch_time=timezone.now().time()
+    )
+    ticket = CommercialTicket.objects.create(
+        ticket_number="T-1259-B", flight=commercial_flight
+    )
+
+    with pytest.raises(ValidationError, match="already linked to a different flight"):
+        CommercialRide.objects.create(
+            flight=launched, ticket=ticket, commercial_pilot=ride_pilot
+        )
+
+    ticket.refresh_from_db()
+    assert ticket.flight == commercial_flight
+    assert ticket.status == CommercialTicket.Status.AVAILABLE
+    assert ticket.redeemed_at is None
+
+
+@pytest.mark.django_db
+def test_ticket_is_left_unchanged_when_the_ride_fails_validation(
+    logsheet, commercial_flight
+):
+    # No commercial pilot: the ride itself is invalid, after the ticket step.
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-C")
+
+    with pytest.raises(ValidationError, match="commercial_pilot"):
+        CommercialRide(flight=commercial_flight, ticket=ticket).save()
+
+    ticket.refresh_from_db()
+    assert ticket.flight is None
+    assert ticket.status == CommercialTicket.Status.AVAILABLE
+
+
+@pytest.mark.django_db
+def test_ticket_is_not_redeemed_when_a_launched_ride_fails_validation(logsheet):
+    launched = Flight.objects.create(
+        logsheet=logsheet, flight_type="intro", launch_time=timezone.now().time()
+    )
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-D")
+
+    with pytest.raises(ValidationError, match="commercial_pilot"):
+        CommercialRide(flight=launched, ticket=ticket).save()
+
+    ticket.refresh_from_db()
+    assert ticket.flight is None
+    assert ticket.status == CommercialTicket.Status.AVAILABLE
+    assert ticket.redeemed_at is None
+
+
+@pytest.mark.django_db
+def test_saving_again_after_a_failed_save_links_the_ticket(
+    commercial_flight, ride_pilot
+):
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-E")
+    ride = CommercialRide(flight=commercial_flight, ticket=ticket)
+    with pytest.raises(ValidationError, match="commercial_pilot"):
+        ride.save()
+
+    ride.commercial_pilot = ride_pilot
+    ride.save()
+
+    ticket.refresh_from_db()
+    assert ticket.flight == commercial_flight
+    assert ticket.status == CommercialTicket.Status.AVAILABLE
+    assert CommercialRide.objects.filter(pk=ride.pk).exists()
+
+
+@pytest.mark.django_db
+def test_saving_again_after_a_failed_save_redeems_the_ticket(logsheet, ride_pilot):
+    launched = Flight.objects.create(
+        logsheet=logsheet, flight_type="intro", launch_time=timezone.now().time()
+    )
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-F")
+    ride = CommercialRide(flight=launched, ticket=ticket)
+    with pytest.raises(ValidationError, match="commercial_pilot"):
+        ride.save()
+
+    ride.commercial_pilot = ride_pilot
+    ride.save()
+
+    ticket.refresh_from_db()
+    assert ticket.flight == launched
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.redeemed_at is not None
+
+
+@pytest.mark.django_db
+def test_a_ticket_reserved_since_it_was_loaded_is_not_taken(
+    logsheet, commercial_flight, ride_pilot
+):
+    other_flight = Flight.objects.create(logsheet=logsheet, flight_type="intro")
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-G")
+    # Reserved through another instance: `ticket` still shows it unlinked.
+    CommercialTicket.objects.filter(pk=ticket.pk).update(flight=commercial_flight)
+
+    with pytest.raises(ValidationError, match="already linked to a different flight"):
+        CommercialRide.objects.create(
+            flight=other_flight, ticket=ticket, commercial_pilot=ride_pilot
+        )
+
+    ticket.refresh_from_db()
+    assert ticket.flight == commercial_flight
+    assert not CommercialRide.objects.exists()
+
+
+@pytest.mark.django_db
+def test_a_ticket_refunded_since_it_was_loaded_is_not_linked(
+    commercial_flight, ride_pilot
+):
+    ticket = CommercialTicket.objects.create(ticket_number="T-1259-H")
+    CommercialTicket.objects.filter(pk=ticket.pk).update(
+        status=CommercialTicket.Status.REFUNDED, refunded_at=timezone.now()
+    )
+
+    with pytest.raises(ValidationError):
+        CommercialRide.objects.create(
+            flight=commercial_flight, ticket=ticket, commercial_pilot=ride_pilot
+        )
+
+    ticket.refresh_from_db()
+    assert ticket.flight is None
+    assert ticket.status == CommercialTicket.Status.REFUNDED
+    assert not CommercialRide.objects.exists()

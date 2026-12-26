@@ -30,7 +30,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import IntegrityError, models
+from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Length
 from django.utils import timezone
 from tinymce.models import HTMLField
@@ -1066,9 +1066,11 @@ class CommercialRide(models.Model):
     def clean(self):
         """Validate that the ticket can be used for this flight.
 
-        ``save`` updates an available ticket before it validates, so the
-        checks on available tickets only take effect when validation runs
+        ``save`` links or redeems an available ticket before it calls this,
+        so the checks on available tickets take effect when validation runs
         without ``save``, for example from a form or the Django admin.
+        ``save`` makes the different-flight check itself, against the stored
+        ticket, before it changes the ticket.
 
         Raises:
             ValidationError: If the ticket is refunded, is already linked to
@@ -1114,26 +1116,66 @@ class CommercialRide(models.Model):
     def save(self, *args, **kwargs):
         """Update the ticket for this flight, then validate and save.
 
-        If the ticket is still available it is first pointed at this flight,
-        replacing any link to another flight: linked if the flight has not
-        launched, redeemed if it has. The ride is then validated and saved.
-        The ticket is saved before the ride is validated, so a ride that
-        fails validation can leave the ticket changed unless the caller wraps
-        the save in a transaction.
+        The ticket's stored status, flight and timestamps are read again
+        under a row lock, replacing those values on the ``ticket`` instance,
+        so the decision does not rest on a copy loaded earlier. An available
+        ticket that is linked to a different flight is then refused.
+        Otherwise an available ticket is pointed at this flight: linked if
+        the flight has not launched, redeemed if it has. The ride is then
+        validated and saved.
+
+        All of this runs in one transaction. If anything in it fails, the
+        stored ticket is left as it was and the ``ticket`` instance is put
+        back to the stored values, so the same ride can be corrected and
+        saved again.
+
+        Raises:
+            ValidationError: If the ticket is linked to a different flight,
+                or the ride or the ticket fails validation.
         """
-        if self.ticket.status == CommercialTicket.Status.AVAILABLE:
-            if self.flight.launch_time is None:
-                if self.ticket.flight_id != self.flight_id:
-                    self.ticket.flight = self.flight
-                    self.ticket.save()
-            else:
-                self.ticket.transition_to(
-                    CommercialTicket.Status.REDEEMED,
-                    flight=self.flight,
-                    allow_admin_override=True,
-                )
-        self.full_clean()
-        super().save(*args, **kwargs)
+        ticket = self.ticket
+        state_fields = ("status", "flight_id", "redeemed_at", "refunded_at")
+        stored = None
+        try:
+            with transaction.atomic():
+                if ticket.pk is not None:
+                    ticket.refresh_from_db(
+                        fields=["status", "flight", "redeemed_at", "refunded_at"],
+                        from_queryset=CommercialTicket.objects.select_for_update(),
+                    )
+                    stored = {name: getattr(ticket, name) for name in state_fields}
+
+                # clean() makes this check too, but only after the block
+                # below has pointed the ticket at this flight, when it can
+                # no longer fail.
+                if (
+                    ticket.status == CommercialTicket.Status.AVAILABLE
+                    and ticket.flight_id not in {None, self.flight_id}
+                ):
+                    raise ValidationError(
+                        {"ticket": "Ticket is already linked to a different flight."}
+                    )
+
+                if ticket.status == CommercialTicket.Status.AVAILABLE:
+                    if self.flight.launch_time is None:
+                        if ticket.flight_id != self.flight_id:
+                            ticket.flight = self.flight
+                            ticket.save()
+                    else:
+                        ticket.transition_to(
+                            CommercialTicket.Status.REDEEMED,
+                            flight=self.flight,
+                            allow_admin_override=True,
+                        )
+                self.full_clean()
+                super().save(*args, **kwargs)
+        except Exception:
+            # The transaction has rolled the ticket row back; make the
+            # instance agree with it again.
+            if stored is not None:
+                for name, value in stored.items():
+                    setattr(ticket, name, value)
+            raise
 
     def __str__(self):
         return f"Commercial ride {self.ticket.ticket_number} ({self.flight_id})"
