@@ -109,3 +109,22 @@ def upload_cms_banner(instance, filename):
     name, ext = os.path.splitext(filename)
     token = secrets.token_urlsafe(6)
     return f"cms/banners/{name}-{token}{ext}"
+
+
+def upload_newsletter_pdf(instance, filename):
+    """Upload path for newsletter issue PDFs (issue #1235).
+
+    Newsletter PDFs are stored in a dedicated private storage alias; this
+    path only determines the object name within it. Keying by publication pk
+    (not the mutable anchor-page slug or issue metadata) keeps permanent
+    per-issue URLs independent of the storage layout. The random token keeps
+    object names unique under ``file_overwrite=False``.
+    """
+    name, ext = os.path.splitext(os.path.basename(filename))
+    token = secrets.token_urlsafe(6)
+    year = getattr(instance, "year", 0) or 0
+    month = getattr(instance, "month", 0) or 0
+    return (
+        f"newsletters/issues/{instance.publication_id}/"
+        f"{year:04d}-{month:02d}/{name}-{token}{ext}"
+    )

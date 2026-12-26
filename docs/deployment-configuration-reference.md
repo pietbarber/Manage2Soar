@@ -98,6 +98,7 @@ use local filesystem storage regardless of these GCS variables.
 |---|---|---|---|---|
 | `GS_BUCKET_NAME` | `gke_gcs_bucket` | not used | empty means local storage in base settings | Main bucket for static and media files. |
 | `GS_IMPORT_EXPORT_BUCKET_NAME` | `gke_gcs_import_export_bucket` | not used | unset | Private bucket for temporary member import/export files. |
+| `GS_NEWSLETTER_BUCKET_NAME` | `gke_gcs_newsletter_bucket` | not used | unset | Dedicated private bucket for newsletter PDFs (issue #1235). Required in GCS mode; the app fails closed (check `newsletters.E001`) when it is unset or equal to `GS_BUCKET_NAME` (`newsletters.E002`). Provision it with `playbooks/gcp-storage.yml` and give it **no** lifecycle rules — newsletter PDFs are a permanent archive. |
 | `GS_PROJECT_ID` | `gke_gcs_project_id` | not used | unset | Optional GCP project identifier for storage. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | set when `gke_gcp_sa_key_file` is configured | not used | unset | Path to mounted service-account JSON credentials. Prefer workload identity where available. |
 | `GS_DEFAULT_ACL` | `gke_gcs_default_acl` | not used | `private` in GKE role; `publicRead` in base settings fallback | Keep user-uploaded media private. The role default is safer than the application fallback. |
@@ -109,6 +110,7 @@ use local filesystem storage regardless of these GCS variables.
 | `STATIC_ROOT` | not emitted by GKE | `m2s_django_static_root` | `/var/www/m2s/static` | Local collectstatic destination. |
 | `MEDIA_ROOT` | not emitted by GKE | `m2s_django_media_root` | `/var/www/m2s/media` | Local media filesystem root. |
 | `IMPORT_EXPORT_TMP_DIR` | optional extra env | `m2s_import_export_tmp_dir` | `/tmp/m2s-import-export-tmp` in dev; role path in production | Private temporary storage for member import/export files. Keep it outside public media. |
+| `NEWSLETTER_STORAGE_ROOT` | not used | `m2s_newsletter_storage_root` | OS temp dir in dev; `/opt/m2s/newsletters` in production | Private local storage for newsletter PDFs (issue #1235). The m2s-app role provisions it 0700 and validates it never overlaps a served path; the storage backend revalidates at startup and fails closed. |
 | `TINYMCE_JS_URL` | optional extra env | optional extra env | derived from `STATIC_URL` | TinyMCE JavaScript URL override. |
 
 ### Email and external services
@@ -285,26 +287,35 @@ changing deployment variables:
 5. **Keep import/export storage private.** `IMPORT_EXPORT_TMP_DIR` must be
    outside the public media root and must match the directory provisioned by
    the single-host role.
-6. **Do not expose user media.** Keep `GS_DEFAULT_ACL=private`; public static
+6. **Newsletter PDFs are never public.** In GCS mode a dedicated private
+   bucket (`GS_NEWSLETTER_BUCKET_NAME`) must exist before deploying: run
+   `playbooks/gcp-storage.yml`, which creates it with uniform bucket-level
+   access, public-access prevention enforced, and `objectAdmin` for the app
+   service account — and deliberately applies no lifecycle rules, because
+   newsletter PDFs are a permanent archive. In single-host mode
+   `NEWSLETTER_STORAGE_ROOT` must be the role-provisioned 0700 directory.
+   Either way the application fails closed on misconfiguration; disabling or
+   misconfiguring newsletter storage is not a way to weaken access controls.
+7. **Do not expose user media.** Keep `GS_DEFAULT_ACL=private`; public static
    assets should be separated from private uploads rather than making the
    shared bucket public.
-7. **Generated `CLUB_NAME` and `MAIL_DOMAIN` are metadata today.** The GKE
+8. **Generated `CLUB_NAME` and `MAIL_DOMAIN` are metadata today.** The GKE
    Secret template emits them, but the current Django settings modules do not
    read either variable. Treat them as reserved compatibility values, not as a
    substitute for `club_name`, `mail_domain`, or database-backed site config.
-8. **Secret changes need a rollout.** Kubernetes secrets are consumed through
+9. **Secret changes need a rollout.** Kubernetes secrets are consumed through
    `envFrom`; update the Secret and restart/roll out the workloads so all pods
    receive the new values.
-9. **Single-host SMTP timeout follows its deployment environment.** Both
+10. **Single-host SMTP timeout follows its deployment environment.** Both
    settings modules consume `EMAIL_TIMEOUT`; the single-host Ansible role and
    GKE Secret template default it to 20 seconds. Override the deployment
    variable when a slower SMTP service needs a longer timeout.
-10. **Single-host HTTPS override variables are misleading.** The single-host
+11. **Single-host HTTPS override variables are misleading.** The single-host
     module ignores `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, and
     `CSRF_COOKIE_SECURE` from `m2s_extra_env_vars`; use `SSL_ENABLED`/the NGINX
     proxy settings instead, or add explicit support before documenting those
     overrides.
-11. **Generated single-host `.env` values use literal KEY=VALUE parsing.**
+12. **Generated single-host `.env` values use literal KEY=VALUE parsing.**
     The shared loader preserves quotes, backslashes, and dollar signs as literal
     characters in every management and systemd entry point. Values containing
     newlines are unsupported.
