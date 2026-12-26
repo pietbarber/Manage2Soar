@@ -1,3 +1,5 @@
+"""URL routes for the ``notifications`` app, included at ``notifications/``."""
+
 from django.urls import path
 
 from . import views

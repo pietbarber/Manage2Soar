@@ -1,3 +1,11 @@
+"""The ``Notification`` model and its member-facing display query.
+
+Other apps create ``Notification`` rows directly. This app stores them,
+shows them to the member (``context_processors`` and ``views``) and purges
+old ones (the ``cleanup_old_notifications`` command). Both display paths
+get their rows from ``NotificationQuerySet.for_display``.
+"""
+
 from datetime import timedelta
 
 from django.conf import settings

@@ -1,3 +1,11 @@
+"""Views for listing and dismissing a member's own notifications.
+
+Both views are wrapped in ``members.decorators.active_member_required``.
+Dismissal is POST-only, is limited to the requesting user's own
+notifications, and redirects back to the referring page when that is on
+the request's host, otherwise to ``/``.
+"""
+
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST

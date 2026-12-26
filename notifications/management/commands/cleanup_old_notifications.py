@@ -1,3 +1,15 @@
+"""Management command that deletes old notifications.
+
+Deletes every ``Notification`` whose ``created_at`` is more than ``--days``
+days ago (default 60), dismissed or not. This is separate from the
+member-facing display window, ``DISPLAY_WINDOW_DAYS`` in
+``notifications.models``, which hides rows without deleting them.
+
+Built on ``BaseCronJobCommand``, which supplies the job lock and the
+``--dry-run`` and ``--force`` options; with ``--dry-run`` the command
+deletes no notifications and reports how many it would delete.
+"""
+
 from datetime import timedelta
 
 from django.db.models import Case, Count, IntegerField, When
