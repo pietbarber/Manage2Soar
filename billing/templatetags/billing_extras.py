@@ -1,3 +1,9 @@
+"""Template filters for billing pages: ``money`` and ``member_name``.
+
+Besides the billing templates, the logsheet app's personal charges summary
+template loads this library.
+"""
+
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django import template

@@ -1,3 +1,18 @@
+"""Treasurer views for member billing: ledgers, statements, billing periods.
+
+Every view here requires the billing app to be enabled and
+``has_billing_access``. The views validate forms and hand writes to
+``billing.services`` and ``billing.periods``, showing any ``ValidationError``
+to the user as a message or form error.
+
+Reversing an entry from here dates the reversal on the original entry's
+effective date, and a guest remittance is dated with the club's current date.
+
+``treasurer_required`` is defined in this module; ``billing.decorators`` has
+one of the same name that ``billing.ledger_views`` uses. Club books views are
+in ``billing.ledger_views`` and obligations in ``billing.obligation_views``.
+"""
+
 import csv
 from datetime import date
 from functools import wraps

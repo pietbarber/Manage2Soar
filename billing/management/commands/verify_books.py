@@ -1,3 +1,10 @@
+"""Report integrity problems in the club books.
+
+Writes each problem returned by ``billing.ledger_services.verify_books`` to
+stderr and raises ``CommandError`` when there are any, so the command exits
+with a non-zero status.
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 
 from billing.ledger_services import verify_books

@@ -1,3 +1,14 @@
+"""View decorators that gate billing pages.
+
+``billing_app_required`` and ``club_accounting_required`` read the
+``SiteConfiguration`` switches and redirect with a message when the feature
+is off. They do not look at the user. ``treasurer_required`` sends anonymous
+users to the login page and answers 403 unless ``has_billing_access`` passes.
+
+``billing.ledger_views`` stacks all three. ``billing.views`` defines its own
+``treasurer_required`` rather than importing the one here.
+"""
+
 from functools import wraps
 
 from django.contrib import messages

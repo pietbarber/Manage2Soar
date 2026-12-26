@@ -1,3 +1,15 @@
+"""Forms for the treasurer's member-ledger pages in ``billing.views``.
+
+They cover manual charges, payments, credits and initial balances, opening
+balance overrides, reversals and guest payment remittances. These forms only
+validate input; the views pass the cleaned data to ``billing.services``, which
+does the posting.
+
+``ManualEntryForm`` keeps its club-books account field only when it is built
+with ``club_books=True``. Forms for the club books themselves are in
+``billing.ledger_forms``.
+"""
+
 from datetime import date
 from decimal import Decimal
 

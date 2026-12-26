@@ -1,3 +1,5 @@
+"""Django application configuration for the billing app."""
+
 from django.apps import AppConfig
 
 
