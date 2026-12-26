@@ -192,7 +192,7 @@ When someone offers a **swap** (not a cover), the system checks if the proposed 
 - Requester accepts a swap offer (or a cover offer is accepted automatically) → swap/cover completed
 - Requester cancels request → **all originally notified members** get "all clear" email (whether they made an offer or not)
 - Nightly system job expires stale requests (`open` with duty date in the past) → request marked `expired`, pending offers marked `auto_declined`, and expiry notifications sent
-- No offers by deadline → Duty Officer decides based on role:
+- No offers as the duty date approaches → nothing happens automatically and nobody is notified beyond the scheduled reminders; the requester has to contact the Duty Officer (or a rostermeister, if the requester is the Duty Officer), who decides based on role:
   - **Critical roles (Tow Pilot, Duty Officer)**: Operations MUST be cancelled
     - No tow pilot = can't fly
     - No duty officer = no one in charge
@@ -297,7 +297,7 @@ From `SiteConfiguration`:
 - **If Instructor/ADO**: Options available (proceed without role, find someone, or cancel)
 - Link to duty assignment editor
 
-### Operations Cancelled
+### Operations Cancelled (designed, not implemented)
 **To:** All active members
 **Content:**
 - Operations cancelled for [Date]
@@ -308,7 +308,7 @@ From `SiteConfiguration`:
 - **Optional roles**: Instructor, ADO (ops can proceed without, but better to have)
 - Contact Duty Officer with questions
 
-### Operations Proceeding Without Role
+### Operations Proceeding Without Role (designed, not implemented)
 **To:** All active members
 **Content:**
 - Operations happening on [Date]
@@ -328,7 +328,7 @@ If Bob "covers" Alice with no swap expected, should we:
 - Just update calendar with no accounting?
 
 ### Q3: Emergency Escalation - DO UI
-When DO gets emergency notification, should they have UI to:
+If emergency escalation is implemented, when the DO gets the notification should they have UI to:
 - Manually assign someone (requires their permission)?
 - Or just email/call and manually update the calendar in admin?
 
