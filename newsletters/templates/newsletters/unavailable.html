@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }} — unavailable{% endblock %}
+
+{% block content %}
+{# Rendered when a publication is disabled (issue #1235). Disabling is an
+   availability control, not an error page and never an authorization
+   bypass: this reveals no issue data and no storage details. #}
+<div class="container my-4">
+    <h1>{{ publication.display_name }}</h1>
+    <div class="alert alert-secondary mt-3">
+        This newsletter is temporarily unavailable. Please check back later, or
+        visit the
+        <a href="{{ publication.page.get_absolute_url }}">newsletter page</a>.
+    </div>
+</div>
+{% endblock %}

@@ -219,6 +219,61 @@ class TestServiceWorkerView:
         )
         assert json.loads(result.stdout) == [True, True, True, False]
 
+    def test_service_worker_bypasses_newsletter_routes(self):
+        """Newsletter routes must bypass Cache Storage (issue #1235).
+
+        Reads the source file directly: the served endpoint prefers
+        STATIC_ROOT (collectstatic output), which may lag the source in a
+        local checkout; the view serves the file contents verbatim apart
+        from the cache-name injection covered by the other tests here.
+        """
+        content = (
+            Path(__file__).resolve().parents[1] / "static/js/service-worker.js"
+        ).read_text()
+
+        # The fetch handler must consult the newsletter matcher before any
+        # caching branch runs.
+        assert "function isNewsletterRequest(pathname)" in content
+        assert "isNewsletterRequest(url.pathname)" in content
+        fetch_handler = content[content.index("addEventListener('fetch'") :]
+        assert fetch_handler.index(
+            "isNewsletterRequest(url.pathname)"
+        ) < fetch_handler.index("request.mode === 'navigate'")
+
+    def test_newsletter_bypass_matches_encoded_and_malformed_paths(self):
+        """The newsletter matcher decodes defensively like the download one."""
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("Node.js is required to exercise the service-worker matcher")
+
+        service_worker = (
+            Path(__file__).resolve().parents[1] / "static/js/service-worker.js"
+        ).read_text()
+        match = re.search(
+            r"^function isNewsletterRequest\(pathname\) \{.*?^\}",
+            service_worker,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        assert match is not None
+
+        paths = [
+            "/newsletters/",
+            "/newsletters/issue/42/pdf/",
+            "/newsletter%73/issue/42/",  # percent-encoded "s"
+            "/newsletters/%E0%A4%A",  # malformed encoding
+            "/newsletters",  # exact app root (redirect target)
+            "/logsheet/manage/123/edit-flight/456/",  # untouched logsheet offline
+            "/",
+        ]
+        script = (
+            f"{match.group(0)}\n"
+            f"console.log(JSON.stringify({json.dumps(paths)}.map(isNewsletterRequest)));"
+        )
+        result = subprocess.run(
+            [node, "-e", script], capture_output=True, check=True, text=True
+        )
+        assert json.loads(result.stdout) == [True, True, True, True, True, False, False]
+
 
 @pytest.mark.django_db
 class TestOfflineView:

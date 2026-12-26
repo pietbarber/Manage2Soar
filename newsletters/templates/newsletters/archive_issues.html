@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }} — Archive {{ archive_title }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:archive_index' publication.pk %}">&laquo; Archive</a>
+        &middot;
+        <a href="{% url 'newsletters:publication_landing' publication.pk %}">{{ publication.display_name }}</a>
+    </p>
+    <h1 class="mb-3">{{ archive_title }}</h1>
+
+    {# Link-only listing: archive pages never embed PDF viewers (issue #1235). #}
+    {% if issues %}
+        <ul class="list-unstyled">
+            {% for issue in issues %}
+                <li class="mb-2">
+                    <a href="{% url 'newsletters:issue_detail' issue.pk %}">
+                        {{ issue.month_name }} {{ issue.year }}
+                        {% if issue.edition_label %}— {{ issue.edition_label }}{% endif %}
+                    </a>
+                    {% if issue.headline %}
+                        <span class="text-muted">— {{ issue.headline }}</span>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="text-muted">No issues were published in {{ archive_title }}.</p>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <h1 class="mb-3">{{ publication.display_name }}</h1>
+
+    {# intro_content is sanitized on save (NewsletterPublication.save). #}
+    {% if publication.intro_content %}
+        <div class="mb-4">{{ publication.intro_content|safe }}</div>
+    {% endif %}
+
+    <h2>Current issue</h2>
+    {% if current_issue %}
+        <div class="card mb-4">
+            <div class="card-body">
+                <p class="mb-1 text-muted">
+                    {{ current_issue.month_name }} {{ current_issue.year }}
+                    {% if current_issue.edition_label %} &bull; {{ current_issue.edition_label }}{% endif %}
+                </p>
+                {% if current_issue.headline %}
+                    <h3 class="h5 mb-2">{{ current_issue.headline }}</h3>
+                {% endif %}
+                <p class="mb-3">
+                    <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">Read this issue</a>
+                </p>
+                {# Viewer shown expanded on the current-issue page (issue #1235). #}
+                {% include 'cms/includes/pdf_viewer.html' with pdf_url=current_pdf_url download_url=current_pdf_url container_id="newsletterCurrentViewer" title=publication.display_name %}
+            </div>
+        </div>
+    {% else %}
+        <p class="text-muted">No issues have been published yet.</p>
+    {% endif %}
+
+    <h2>Archive</h2>
+    {% if years %}
+        <ul class="list-unstyled">
+            {% for entry in years %}
+                <li class="mb-1">
+                    <a href="{% url 'newsletters:archive_year' publication.pk entry.year %}">{{ entry.year }}</a>
+                    <span class="text-muted">({{ entry.count }} issue{{ entry.count|pluralize }})</span>
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="text-muted">No archived issues yet.</p>
+    {% endif %}
+    <p>
+        <a href="{% url 'newsletters:archive_index' publication.pk %}">Browse the full archive</a>
+    </p>
+</div>
+{% endblock %}

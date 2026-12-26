@@ -201,6 +201,9 @@ urlpatterns = [
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
     path("oauth/", include("social_django.urls", namespace="social")),
     path("cms/", include("cms.urls")),
+    # Newsletter reader routes (issue #1235); the cms catch-all only
+    # matches slugs under /cms/, so these paths cannot collide with it.
+    path("newsletters/", include("newsletters.urls")),
     path(
         "password-reset/",
         members_views.CustomPasswordResetView.as_view(
