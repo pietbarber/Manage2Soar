@@ -1,3 +1,11 @@
+"""Generate the favicon and PWA icon from the club logo.
+
+Called from ``SiteConfiguration.save()`` in ``siteconfig.models``. The
+functions only convert between file-like objects; the caller does the
+storage I/O. ``PWA_CLUB_ICON_NAME`` is the storage name shared with
+``manage2soar.urls``, which looks the icon up to build its URL.
+"""
+
 from PIL import Image
 
 # Filename under MEDIA_ROOT used for the club-branded PWA / Apple touch icon.

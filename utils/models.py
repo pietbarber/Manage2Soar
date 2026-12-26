@@ -1,3 +1,10 @@
+"""Models owned by the ``utils`` app.
+
+``CronJobLock`` is the lock row that
+``utils.management.commands.base_cronjob.BaseCronJobCommand`` uses as a
+per-job lock for scheduled jobs; that module describes its limits.
+"""
+
 from datetime import timedelta
 
 from django.db import models

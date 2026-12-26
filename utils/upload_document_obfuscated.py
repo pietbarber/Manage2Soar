@@ -1,3 +1,13 @@
+"""``upload_to`` helper for restricted CMS documents.
+
+``cms.models.upload_document_to`` calls ``upload_document_obfuscated`` for
+a document attached to a page that is not public. The stored name keeps a
+sanitized form of the original file name and adds a random token, so it
+does not hide the original name. A file name containing "script" anywhere
+has its base name replaced by ``file``, and an extension containing
+"script" is dropped.
+"""
+
 import os
 import re
 import secrets

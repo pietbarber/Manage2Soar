@@ -1,3 +1,29 @@
+"""Base class for scheduled management commands, with a database job lock.
+
+A scheduled command subclasses ``BaseCronJobCommand``, sets ``job_name``
+and implements ``execute_job``; ``handle`` does the rest. Before running
+the job it deletes expired ``CronJobLock`` rows and then creates one for
+``job_name``, relying on that column's unique constraint so that only one
+process holds the lock for a job. The lock is released when the job
+returns or raises, and it expires after ``max_execution_time`` if it is
+never released. Expiry does not stop a running job, so a job that outlasts
+``max_execution_time`` can overlap with a later run.
+
+Things to know before changing it:
+
+- If another process holds an unexpired lock, ``handle`` returns without
+  running the job and without raising (the message is printed at verbosity
+  1 or higher). An error while deleting expired locks, or while reading or
+  replacing an existing lock row, is printed and handled the same way; any
+  other error from creating the lock row propagates out of ``handle``.
+- ``--dry-run`` skips the lock but still calls ``execute_job``; each
+  subclass has to honour the flag itself (``options["dry_run"]`` or
+  ``self.dry_run``). Expired lock rows are still deleted on a dry run.
+- ``--force`` runs the job without acquiring a lock.
+- A subclass that overrides ``add_arguments`` has to call ``super()`` to
+  keep ``--force`` and ``--dry-run``.
+"""
+
 import os
 import socket
 import sys
@@ -234,7 +260,8 @@ class BaseCronJobCommand(BaseCommand):
         """
         Override this method in subclasses to implement the actual job logic.
 
-        This method will only be called if the distributed lock was successfully acquired.
+        It is called once the distributed lock has been acquired, and also
+        without a lock under ``--dry-run`` or ``--force``.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement execute_job() method"

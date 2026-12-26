@@ -1,3 +1,5 @@
+"""App configuration for the ``utils`` app."""
+
 from django.apps import AppConfig
 
 
