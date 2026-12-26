@@ -278,7 +278,7 @@ This document describes all models in `logsheet/models.py`.
 - Represents a single flight log entry, including pilots, aircraft, launch method, times, and costs.
 
 ## RevisionLog
-- Tracks audit entries when a finalized logsheet is reactivated/unlocked for edits.
+- Audit entries written when a logsheet is finalized and when a finalized logsheet is returned to a revised (editable) state.
 
 ## FinalizationEmailOutbox
 - Durable queue record for post-finalization summary email delivery.
@@ -327,7 +327,8 @@ This document describes all models in `logsheet/models.py`.
 ## TowplaneCloseout
 - Records the closeout summary for a towplane.
 - **New in Issue 123**: Includes `rental_hours_chargeable` field and `rental_charged_to` field to track non-towing towplane usage (sightseeing, flight reviews, retrieval flights).
-- **Rental Cost Calculation**: The `rental_cost` property automatically calculates charges based on `rental_hours_chargeable * towplane.hourly_rental_rate`.
+- **Per-renter charges**: Rental usage is recorded as `TowplaneRentalCharge` rows (`member`, `hours`, `notes`), so several members can share a closeout's rental. The `rental_hours_chargeable` / `rental_charged_to` columns are kept as a fallback for older data.
+- **Rental Cost Calculation**: The `rental_cost` property multiplies the total rental hours (the sum of the `TowplaneRentalCharge` rows, or `rental_hours_chargeable` for older data) by `towplane.hourly_rental_rate`.
 - **Site Configuration**: Rental fields are only shown when `SiteConfiguration.allow_towplane_rental` is enabled.
 
 ## LogsheetTowplane

@@ -39,8 +39,8 @@ When closing out a logsheet that includes non-towing towplane usage:
    - Start Tach
    - End Tach  
    - Fuel Added
-4. **New**: Enter **Rental Hours (Non-Towing)** - the number of hours to be charged as rental
-5. **New**: Select **Charged To** - the member responsible for paying the rental costs
+4. Under **Non-Towing Rental Charges**, click **Add Renter** for each member to be charged
+5. For each row, select **Member charged** and enter **Hours (non-towing)** - that member's share of the rental hours
 6. Add notes describing the rental usage (e.g., "Flight review", "Sightseeing flight")
 
 ### UI Improvements
@@ -51,8 +51,8 @@ When closing out a logsheet that includes non-towing towplane usage:
 
 ### Important Notes
 - **Rental Hours ≠ Total Tach Time**: Only enter the hours that should be charged as rental
-- **Mixed Usage**: If a towplane did both towing and rental on the same day, only enter the rental portion in the "Rental Hours" field
-- **Member Selection**: The "Charged To" member must be selected for rental charges to appear in financial calculations
+- **Mixed Usage**: If a towplane did both towing and rental on the same day, only enter the rental portion in the "Hours (non-towing)" fields
+- **Member Selection**: Every row with hours or notes needs a "Member charged"; the closeout form will not save otherwise. Each member can appear only once per towplane
 
 ## Financial Integration
 
@@ -137,15 +137,15 @@ The financial summary now includes:
 
 ### Database Fields
 - **Towplane.hourly_rental_rate**: Decimal field for hourly rental rate
-- **TowplaneCloseout.rental_hours_chargeable**: Decimal field for billable rental hours
-- **TowplaneCloseout.charged_to**: Foreign key to Member responsible for payment
+- **TowplaneRentalCharge** (`closeout`, `member`, `hours`, `notes`): one row per member charged
+- **TowplaneCloseout.rental_hours_chargeable** / **rental_charged_to**: legacy single-renter columns, used only as a fallback for older data
 
 ### Calculations
-- **TowplaneCloseout.rental_cost**: Property that calculates `rental_hours_chargeable × towplane.hourly_rental_rate`
+- **TowplaneCloseout.rental_cost**: Property that calculates total rental hours (the sum of the `TowplaneRentalCharge` rows) × `towplane.hourly_rental_rate`
 - Financial views automatically include towplane rental costs in member billing
 
 ### Forms and Templates
-- TowplaneCloseoutForm includes rental fields with helpful labels
+- TowplaneRentalChargeFormSet provides the per-renter rental rows with helpful labels
 - Manual towplane addition via "Add Towplane" button interface
 - Bootstrap5 styling for all form elements (`form-select` class)
 - Closeout templates display rental information with clean card-based layout

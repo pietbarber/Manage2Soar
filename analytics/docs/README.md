@@ -24,9 +24,9 @@ The **Analytics** app provides read-only, presentation-grade charts for club ope
 
 ## Pages & Permissions
 
-- `analytics.views.dashboard` (decorated with `@active_member_required`)
+- `analytics.views.dashboard` (decorated with `@user_passes_test(_is_active_member)`, a local check in `analytics/views.py`)
   - Superusers bypass membership checks.
-  - Non-superusers must have allowed membership statuses (from `members.decorators`).
+  - Non-superusers must have allowed membership statuses (from `members.utils.membership.get_active_membership_statuses`).
 
 ---
 
@@ -46,7 +46,7 @@ The **Analytics** app provides read-only, presentation-grade charts for club ope
 - `/analytics/?start=2016&end=2024&all=1`
 - `/analytics/?util_start=2025-07-01&util_end=2025-08-22`
 
-> If a parameter is omitted, a sensible default is applied by the view (e.g., current year / recent period).
+> If a parameter is omitted, a sensible default is applied by the view (annual charts: the last 15 years; date-range charts: year-to-date).
 
 ---
 
@@ -114,7 +114,7 @@ All charts include **PNG | SVG | CSV** export:
 
 ## Implementation Notes
 
-- **Template:** `templates/analytics/dashboard.html`
+- **Template:** `analytics/templates/analytics/dashboard.html`
 - **Query helpers:** `analytics/queries.py` (all aggregation lives here)
 - **Frontend:**
   - **JS:** `static/analytics/charts.js` (single initializer, exported helpers)

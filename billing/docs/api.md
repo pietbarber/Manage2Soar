@@ -22,7 +22,7 @@ This document summarizes the primary service-layer APIs in billing/services.py a
 
 ### Flight charge APIs
 
-- post_flight_charges(flight, actor, effective_date, allocations, reason)
+- post_flight_charges(flight, actor, allocations, effective_date, correction_group) (the last two are optional)
 - correct_flight_charges(flight, actor, effective_date, allocations, reason)
 
 ## Period APIs (billing/periods.py)

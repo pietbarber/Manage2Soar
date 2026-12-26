@@ -27,8 +27,12 @@ This document describes all forms in `logsheet/forms.py`.
 
 ## TowplaneCloseoutForm
 - ModelForm for closing out a towplane.
-- **Conditional Fields**: Rental fields only appear when `allow_towplane_rental` is enabled
+- Fields: `towplane`, `start_tach`, `end_tach`, `fuel_added`, `notes`.
 - **Clean UI**: Towplane selector hidden in closeout edit context (shown in card header)
+
+## TowplaneRentalChargeForm and TowplaneRentalChargeFormSet
+- One row per renter on a towplane closeout: `member`, `hours`, `notes`.
+- **Conditional Fields**: Rental rows only appear when `allow_towplane_rental` is enabled
 - **Member Filtering**: Rental charge assignment limited to active members
 
 ## LogsheetTowplaneForm and LogsheetTowplaneFormSet

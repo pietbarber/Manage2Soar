@@ -4,7 +4,7 @@ Presentation-grade, read-only charts for club operations. Built on existing data
 
 - **Route:** `/analytics/`
 - **Access:** any authenticated member (admins bypass membership checks)
-- **Docs:** see [docs/index.md](docs/index.md)
+- **Docs:** see [docs/README.md](docs/README.md)
 
 ---
 
@@ -31,13 +31,13 @@ Export buttons (top-right of each card) download **PNG/SVG/CSV**.
 | :--: | :--: |
 | ![Utilization](docs/img/utilization.png) | ![Duration](docs/img/duration.png) |
 
-More charts and details in the [docs](docs/index.md).
+More charts and details in the [docs](docs/README.md).
 
 ---
 
 ## Docs
 
-- [Overview & parameters](docs/index.md)
+- [Overview & parameters](docs/README.md)
 - [Management](docs/management.md) — *(none yet)*
 - [Models](docs/models.md) — *(none; reads existing apps)*
 - [Signals](docs/signals.md) — *(none)*
@@ -50,7 +50,7 @@ More charts and details in the [docs](docs/index.md).
 ```
 analytics/
 ├─ docs/
-│  ├─ index.md
+│  ├─ README.md
 │  ├─ management.md
 │  ├─ models.md
 │  ├─ signals.md
@@ -75,6 +75,6 @@ analytics/
 
 ## Notes
 
-- Charts read a single `analytics_data` JSON blob (see `docs/index.md` for schema).
+- Charts read a single `analytics_data` JSON blob (see `docs/README.md` for schema).
 - Styling lives in `static/analytics/analytics.css`.
 - If charts feel slow in-season, consider nightly pre-aggregation.

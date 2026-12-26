@@ -5,7 +5,7 @@ This document describes all signals in `logsheet/signals.py`.
 ---
 
 ## notify_meisters_on_issue
-- Signal handler to notify rostermeisters when a new maintenance issue is created.
+- Signal handler that notifies the aircraft meisters assigned to the affected aircraft (email and in-app notification) when a maintenance issue is created; towplane issues also notify tow pilots. When an issue is resolved, the meisters get an in-app notification.
 
 ---
 

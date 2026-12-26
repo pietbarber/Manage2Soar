@@ -18,7 +18,7 @@ The **Logsheet** app manages all flight operations, aircraft, maintenance, and f
 
 ## Pages & Permissions
 
-- `logsheet.views.index` (dashboard, all members)
+- `logsheet.views.list_logsheets` (URL name `index`; dashboard, all members)
 - `logsheet.views.create_logsheet` (DO/ADO, create new logsheet)
 - `logsheet.views.manage_logsheet` (DO/ADO, manage daily logsheet)
 - `logsheet.views.edit_flight` (DO/ADO, edit flight entries)
@@ -33,11 +33,11 @@ The **Logsheet** app manages all flight operations, aircraft, maintenance, and f
 
 - `/logsheet/` – dashboard
 - `/logsheet/create/` – create new logsheet
-- `/logsheet/<pk>/` – manage/view a specific logsheet
-- `/logsheet/<logsheet_pk>/flight/<flight_pk>/edit/` – edit a flight
+- `/logsheet/manage/<pk>/` – manage/view a specific logsheet
+- `/logsheet/manage/<logsheet_pk>/edit-flight/<flight_pk>/` – edit a flight
 - `/logsheet/maintenance/` – list maintenance issues
-- `/logsheet/maintenance/add/` – report new issue
-- `/logsheet/closeout/<pk>/` – logsheet closeout
+- `/logsheet/maintenance/add-issue/` – report new issue
+- `/logsheet/manage/<pk>/closeout/` – logsheet closeout
 
 > Most views require login; edit actions require DO/ADO or admin permissions.
 
@@ -59,10 +59,10 @@ See [models.md](models.md) for full details and database schema.
 
 ## Implementation Notes
 
-- **Templates:** `templates/logsheet/` (dashboard, forms, closeout, maintenance)
+- **Templates:** `logsheet/templates/logsheet/` (dashboard, forms, closeout, maintenance)
 - **Models:** `logsheet/models.py` (see database schema in models.md)
 - **Forms:** `logsheet/forms.py` (flight, logsheet, closeout, maintenance)
-- **Signals:** `logsheet/signals.py` (notifies rostermeisters on new issues)
+- **Signals:** `logsheet/signals.py` (notifies assigned aircraft meisters, and tow pilots for towplane issues, on new maintenance issues; notifies instructors of pending post-flight reports)
 - **Admin:** all core models are editable via Django admin
 - **Permissions:** edit actions require DO/ADO or admin; all can view
 - **Data Flows:** tightly integrated with analytics, members, and notifications

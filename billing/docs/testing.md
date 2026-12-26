@@ -5,9 +5,16 @@
 Current billing tests live in billing/tests:
 
 - test_billing_disabled.py
+- test_books_concurrency.py
+- test_club_books_views.py
+- test_general_ledger.py
 - test_ledger.py
 - test_manual_transactions.py
+- test_member_books.py
+- test_money_and_names.py
+- test_obligations.py
 - test_periods.py
+- test_treasurer_capabilities.py
 - test_views.py
 
 ## Targeted test runs

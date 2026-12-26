@@ -99,32 +99,35 @@ Displays a single member's full ledger with a form for posting manual charges/pa
 **POST Data** (from `ManualEntryForm`):
 | Field | Type | Description |
 |-------|------|-------------|
-| `kind` | choice | manual_charge / payment / credit / opening_balance |
-| `effect` | choice | debit / credit |
+| `kind` | choice | manual_charge / payment / credit / initial_debit / initial_credit |
 | `amount` | Decimal | Positive amount |
 | `effective_date` | date | Transaction date |
 | `description` | string | Entry description |
 | `reason` | string | Audit justification |
+| `book_account` | choice | Club books account (only when club books are live) |
 
 **Response**: Renders `billing/ledger_detail.html` with context:
 ```python
 {
     "member": <Member>,
     "ledger": <Ledger> or None,
-    "entries": <QuerySet of LedgerEntry>,  # Ordered by -effective_date, -id
+    "statement_rows": <list>,  # From get_statement_rows(), newest first
     "form": ManualEntryForm,
+    "has_opening_balance": bool,
+    "override_form": OpeningBalanceOverrideForm,
     "balance": Decimal,  # Computed via get_balance()
+    "remittance_form": GuestRemittanceForm or None,  # Only when club books are live
 }
 ```
 
 **Flow**:
 1. Fetches member and their ledger (if any)
-2. Loads entries with `select_related('created_by')`
+2. Builds the statement rows with `get_statement_rows(ledger)`
 3. On POST, validates form and dispatches to appropriate service function:
    - `manual_charge` → `post_manual_charge()`
    - `payment` → `post_manual_payment()`
    - `credit` → `post_manual_credit()`
-   - Other → `post_opening_balance()`
+   - `initial_debit` / `initial_credit` → `post_opening_balance()` (the kind sets the debit/credit effect)
 
 ---
 
@@ -221,12 +224,12 @@ Form for posting manual ledger entries from `ledger_detail` view.
 **Fields**:
 | Field | Type | Widget | Required | Description |
 |-------|------|--------|----------|-------------|
-| `kind` | ChoiceField | Select | Yes | Charge type (manual_charge, payment, credit, opening_balance) |
-| `effect` | ChoiceField | Select | Yes | Effect (debit or credit) |
+| `kind` | ChoiceField | Select | Yes | Charge type (manual_charge, payment, credit, initial_debit, initial_credit); the initial kinds are offered only while the ledger is empty |
 | `amount` | DecimalField | Number input | Yes | Positive amount |
 | `effective_date` | DateField | Date input | Yes | Transaction date |
 | `description` | CharField | Text input | Yes | Display description |
-| `reason` | CharField | Textarea | No | Audit justification |
+| `reason` | CharField | Textarea | Yes | Audit justification |
+| `book_account` | ModelChoiceField | Select | No | Club books account (only when club books are live) |
 
 ### `ReverseEntryForm`
 
