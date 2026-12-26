@@ -22,9 +22,12 @@ controls what is shown, not what is stored.
   changes nothing.
 - Dismissal of visible notifications works as before; dismissed notifications
   remain hidden.
-- The existing stale overdue-SPR suppression (hiding an overdue-SPR reminder
-  when the instructor no longer has overdue SPRs) applies on top of the window
-  in the page-top display.
+- Stale overdue-SPR suppression (hiding an overdue-SPR reminder when
+  `instructors.utils.get_instructor_has_overdue_sprs` reports that the
+  instructor has none) applies on top of the window in both
+  display paths (Issue #1295). Both call
+  `notifications.services.get_display_notifications`, which starts from
+  `for_display` and leaves those reminders out. It changes no records either.
 
 ## Display vs. retention
 
