@@ -167,7 +167,7 @@ def test_requests_for_other_dates_and_closed_requests_are_untouched(
 def test_day_recreated_in_same_transaction_keeps_request_open(
     alice, assignment, swap_request, django_capture_on_commit_callbacks
 ):
-    """Roster publishing clears a date range and recreates it in one transaction."""
+    """A day deleted and recreated in one transaction keeps its requests."""
     duty_date = assignment.date
 
     with django_capture_on_commit_callbacks(execute=True):
@@ -407,7 +407,7 @@ def test_failure_declining_offers_does_not_undo_closing_requests(
 def test_proposed_day_recreated_in_same_transaction_keeps_offer_pending(
     bob, proposed_assignment, swap_offer, django_capture_on_commit_callbacks
 ):
-    """Roster publishing clears a date range and recreates it in one transaction."""
+    """A day deleted and recreated in one transaction keeps its requests."""
     proposed_date = proposed_assignment.date
 
     with django_capture_on_commit_callbacks(execute=True):

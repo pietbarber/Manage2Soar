@@ -26,7 +26,7 @@ This document describes the main view functions in `duty_roster/views.py` and th
 - **calendar_tow_signup/dutyofficer_signup/instructor_signup/ado_signup(request, year, month, day)**: Signup views for various roles on a given day.
 - **calendar_cancel_ops_day(request, year, month, day)**: Cancels an ops day and notifies members.
 - **calendar_cancel_ops_modal(request, year, month, day)**: Modal dialog for confirming ops day cancellation.
-- **propose_roster(request)**: Rostermeister-only view to propose/generate a new roster.
+- **propose_roster(request)**: Rostermeister-only view to propose/generate a new roster. Publishing updates the days that stay in the roster in place, so instruction requests on them are kept, and deletes the days in the draft's date range that the draft leaves out. If members have active instruction requests or confirmed glider reservations on a day that would be deleted, the view publishes nothing and asks for confirmation first; on confirmation those bookings are cancelled and each member is notified by e-mail and in the app (`duty_roster/roster_publish.py`). The confirmation covers the bookings that were listed: if another is made on one of those days before the publisher confirms, the view asks again. A day that stays in the roster becomes a scheduled, confirmed day even if it was created as an ad-hoc day. A publish or remove-dates request with no draft in the session is refused, since publishing would otherwise remove every day in the range.
 
 ## Helper Functions
 

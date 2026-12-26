@@ -553,7 +553,7 @@ def _close_open_swap_requests_if_day_removed(removed_date):
     """Cancel open swap requests for a date that no longer has a duty day.
 
     Runs after commit so that a day deleted and recreated in one transaction
-    (roster publishing clears and rebuilds its date range) keeps its requests.
+    keeps its requests.
     """
     DutyAssignment = apps.get_model("duty_roster", "DutyAssignment")
     DutySwapRequest = apps.get_model("duty_roster", "DutySwapRequest")
