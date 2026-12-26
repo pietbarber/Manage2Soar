@@ -74,6 +74,9 @@ ansible-vault edit group_vars/gcp_app/vault.yml
 ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
   playbooks/gcp-app-deploy.yml --tags secrets
+
+# 3. Restart the deployment so pods pick up the new secrets
+kubectl rollout restart deployment/django-app-ssc -n tenant-ssc
 ```
 
 ## 📋 Runbook Structure

@@ -93,7 +93,7 @@ carries `updated_by` Member PKs) and should not be used for cross-tenant import.
 NS=tenant-masa   # <-- the tenant you mean
 POD=$(kubectl get pods -n "$NS" -o name \
   | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' \
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' \
   | head -1 | sed -E 's#^pods?/##')
 ```
 
@@ -149,7 +149,7 @@ The import script is **safe-by-default**. It:
 ```bash
 NS=tenant-masa   # <-- target tenant
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 # The deployed image does not always ship the repo's loaddata/ tree, so copy it in:
 kubectl cp "loaddata/knowledge-test-demo" "$NS/$POD:/tmp/kseed" -c django
@@ -212,7 +212,7 @@ references both templates and questions).
 ```bash
 NS=tenant-masa
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from knowledgetest.models import (
@@ -220,10 +220,10 @@ from knowledgetest.models import (
     Question, QuestionCategory,
 )
 # Order matters: through-table first, then templates, then questions, then categories.
-WrittenTestTemplateQuestion.objects.delete()
-WrittenTestTemplate.objects.delete()
-Question.objects.delete()
-QuestionCategory.objects.delete()
+WrittenTestTemplateQuestion.objects.all().delete()
+WrittenTestTemplate.objects.all().delete()
+Question.objects.all().delete()
+QuestionCategory.objects.all().delete()
 print("rolled back")
 '
 ```

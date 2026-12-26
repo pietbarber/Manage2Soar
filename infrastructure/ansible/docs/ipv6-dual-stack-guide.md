@@ -115,7 +115,7 @@ ansible-playbook -i inventory/gcp_app.yml \
   -e @group_vars/gcp_app/vars.yml \
   -e @group_vars/gcp_app/vault.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-gke-deploy.yml
+  playbooks/gcp-app-deploy.yml
 ```
 
 The deployment will:
@@ -333,7 +333,7 @@ To disable IPv6 and revert to IPv4-only:
 2. Redeploy:
    ```bash
    ansible-playbook -i inventory/gcp_app.yml \
-     playbooks/gcp-gke-deploy.yml
+     playbooks/gcp-app-deploy.yml
    ```
 
 3. Optionally release the IPv6 address:

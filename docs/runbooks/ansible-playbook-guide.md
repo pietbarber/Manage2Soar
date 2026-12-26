@@ -29,11 +29,11 @@ Other vault locations are **symlinks** to this master file:
 | Playbook | Purpose | Frequency | Tags |
 |----------|---------|-----------|------|
 | [gcp-app-deploy.yml](#gcp-app-deployyml) | Deploy Django app to GKE | Weekly | `secrets`, `build`, `deploy` |
-| [gcp-database.yml](#gcp-databaseyml) | Provision/configure PostgreSQL | Monthly | `gcp-provision`, `postgresql`, `ssl` |
+| [gcp-database.yml](#gcp-databaseyml) | Provision/configure PostgreSQL | Monthly | `gcp-provision`, `postgresql`, `firewall` |
 | [gcp-cluster-provision.yml](#gcp-cluster-provisionyml) | Create GKE cluster | Once | `cluster`, `network` |
-| [gcp-storage.yml](#gcp-storageyml) | Setup GCS buckets for media | Once | `storage`, `permissions` |
-| [gcp-backup-storage.yml](#gcp-backup-storageyml) | Setup backup GCS buckets | Once | `backup`, `lifecycle` |
-| [mail-server.yml](#mail-serveryml) | Configure email server | Monthly | `postfix`, `ssl` |
+| [gcp-storage.yml](#gcp-storageyml) | Setup GCS buckets for media | Once | `bucket`, `cors`, `permissions`, `lifecycle` |
+| [gcp-backup-storage.yml](#gcp-backup-storageyml) | Setup backup GCS buckets | Once | *(none)* |
+| [mail-server.yml](#mail-serveryml) | Configure email server | Monthly | `postfix`, `dkim`, `rspamd` |
 | [single-host.yml](#single-hostyml) | Deploy all-in-one server | Varies | `nginx`, `postgresql`, `app` |
 
 ## 🎯 Quick Start Commands
@@ -535,7 +535,7 @@ ansible-playbook -i inventory/gcp_app.yml \
 
 **What happens**:
 1. Updates Kubernetes secrets from vault
-2. Restarts pods to pick up new secrets
+2. Does **not** restart pods; restart the deployment afterwards (`kubectl rollout restart deployment/<deployment> -n <namespace>`) so pods pick up the new secrets
 
 #### Deploy Specific Tenant
 
@@ -555,8 +555,8 @@ ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
   playbooks/gcp-app-deploy.yml \
   -e gke_create_superuser=true \
-  -e gke_superuser_username=admin \
-  -e gke_superuser_email=admin@example.com
+  -e django_superuser_username=admin \
+  -e django_superuser_email=admin@example.com
 ```
 
 **When to use**: Initial setup, admin account locked out
@@ -567,10 +567,10 @@ ansible-playbook -i inventory/gcp_app.yml \
 |----------|---------|-------------|
 | `gke_build_image` | `true` | Build Docker image |
 | `gke_push_image` | `true` | Push to GCR |
-| `gke_deploy_tenant` | `all` | Deploy specific tenant or all |
-| `gke_image_tag` | `latest` | Docker image tag |
+| `gke_deploy_tenant` | *(unset: all active tenants)* | Deploy specific tenant or all |
+| `gke_image_tag` | *(auto-generated)* | Docker image tag |
 | `gke_create_superuser` | `false` | Create Django superuser |
-| `gke_run_migrations` | `true` | Run database migrations |
+| `gke_run_migrations` | `false` (role default; the multi-tenant play sets `true`) | Run database migrations |
 
 ### Troubleshooting
 
@@ -581,10 +581,10 @@ ansible-playbook -i inventory/gcp_app.yml \
 docker ps
 
 # Check GCR authentication
-docker push gcr.io/manage2soar/django-app:test
+docker push gcr.io/manage2soar/manage2soar:test
 
 # Check image exists locally
-docker images | grep django-app
+docker images | grep manage2soar
 ```
 
 #### Deployment Fails
@@ -613,8 +613,7 @@ kubectl get secret manage2soar-env-ssc -n tenant-ssc -o yaml
 # Force secret update
 ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-app-deploy.yml --tags secrets \
-  -e force_update=true
+  playbooks/gcp-app-deploy.yml --tags secrets
 ```
 
 ---
@@ -627,7 +626,7 @@ ansible-playbook -i inventory/gcp_app.yml \
 ### Features
 
 - GCP VM provisioning (optional)
-- PostgreSQL 16 installation and configuration
+- PostgreSQL 17 installation and configuration
 - Multi-tenant database setup
 - SSL/TLS configuration
 - Firewall rules
@@ -665,7 +664,7 @@ ansible-playbook -i inventory/gcp_database.yml \
 
 **What happens**:
 1. Creates GCP VM instance
-2. Installs PostgreSQL 16
+2. Installs PostgreSQL 17
 3. Configures multi-tenant databases
 4. Sets up SSL certificates
 5. Configures firewall rules
@@ -698,10 +697,10 @@ ansible-playbook -i inventory/gcp_database.yml \
 ```bash
 ansible-playbook -i inventory/gcp_database.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-database.yml --tags ssl
+  playbooks/gcp-database.yml --tags postgresql
 ```
 
-**When to use**: Certificate expiration, SSL issues
+**When to use**: Initial SSL setup or SSL setting changes (SSL is configured by the `postgresql` role, which has no separate `ssl` tag; an existing certificate file is kept)
 
 ### Password Management (IaC Approach)
 
@@ -726,7 +725,8 @@ vault_postgresql_password_masa: "another_secure_password"
 ```bash
 ansible-playbook -i inventory/gcp_database.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-database.yml --tags postgresql
+  playbooks/gcp-database.yml --tags postgresql \
+  -e "postgresql_update_existing_passwords=true"
 ```
 
 4. Update application secrets:
@@ -741,11 +741,11 @@ ansible-playbook -i inventory/gcp_app.yml \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `postgresql_version` | `16` | PostgreSQL major version |
-| `postgresql_max_connections` | `200` | Max client connections |
+| `postgresql_version` | `17` | PostgreSQL major version |
+| `postgresql_max_connections` | `100` | Max client connections |
 | `postgresql_shared_buffers` | `256MB` | Memory for caching |
-| `postgresql_ssl` | `true` | Enable SSL/TLS |
-| `database_tenants` | `[ssc, masa]` | Tenant list |
+| `postgresql_ssl_enabled` | `true` in `gcp_database.vars.yml.example` | Enable SSL/TLS |
+| `postgresql_tenants` | `[]` | Tenant list |
 
 ### Troubleshooting
 
@@ -770,7 +770,7 @@ gcloud compute firewall-rules list --filter="name~'m2s-database'"
 
 **Solution**:
 1. Verify password in vault matches K8s secret
-2. Re-run database playbook with `--tags postgresql`
+2. Re-run database playbook with `--tags postgresql` and `-e "postgresql_update_existing_passwords=true"` (the passwords of existing users are not changed otherwise)
 3. Re-run app deploy with `--tags secrets`
 4. Restart application pods
 
@@ -786,7 +786,8 @@ kubectl get secret manage2soar-env-ssc -n tenant-ssc \
 # Apply IaC fix
 ansible-playbook -i inventory/gcp_database.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-database.yml --tags postgresql
+  playbooks/gcp-database.yml --tags postgresql \
+  -e "postgresql_update_existing_passwords=true"
 
 ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
@@ -858,7 +859,7 @@ kubectl api-resources | grep gateway
 ### Usage
 
 ```bash
-ansible-playbook -i inventory/gcp_storage.yml \
+ansible-playbook -i inventory/gcp_app.yml \
   playbooks/gcp-storage.yml
 ```
 
@@ -884,8 +885,7 @@ ansible-playbook -i inventory/gcp_storage.yml \
 ### Usage
 
 ```bash
-ansible-playbook -i inventory/gcp_backup_storage.yml \
-  playbooks/gcp-backup-storage.yml
+ansible-playbook playbooks/gcp-backup-storage.yml
 ```
 
 **When to use**:
@@ -910,7 +910,7 @@ ansible-playbook -i inventory/gcp_backup_storage.yml \
 ### Usage
 
 ```bash
-ansible-playbook -i inventory/mail_server.yml \
+ansible-playbook -i inventory/hosts.yml \
   --vault-password-file ~/.ansible_vault_pass \
   playbooks/mail-server.yml
 ```

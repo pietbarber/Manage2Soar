@@ -402,7 +402,7 @@ Each tenant receives:
 | Service | `django-app-<prefix>` | `django-app-ssc` |
 | Secret | `manage2soar-env-<prefix>` | `manage2soar-env-ssc` |
 | Database | `m2s_<prefix>` | `m2s_ssc` |
-| CronJobs | Prefixed per tenant | `send-reminders-ssc` |
+| CronJobs | `django-app-<prefix>-<job>` | `django-app-ssc-notify-aging-logsheets` |
 
 ## Image Tagging Strategies
 
@@ -491,7 +491,7 @@ ansible-playbook ... --skip-tags docker
 | `gke_collect_static` | `true` | Run collectstatic |
 | `gke_deploy_cronjobs` | `true` | Deploy CronJobs |
 | `gke_wait_for_rollout` | `true` | Wait for rollout |
-| `gke_rollout_timeout` | `300` | Rollout timeout (seconds) |
+| `gke_rollout_timeout` | `900` | Rollout timeout (seconds) |
 
 ### Email Configuration
 

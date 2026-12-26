@@ -279,7 +279,7 @@ gcloud compute health-checks update http <health-check-name> \
   --global --request-path=/health/
 ```
 
-**Future Enhancement**: Consider adding post-Gateway task to update health check paths automatically.
+**Note**: The role applies a `HealthCheckPolicy` (`k8s-healthcheckpolicy.yml.j2`) that sets the health check path to `/health/`; the manual command above is needed only if that policy is missing.
 
 ### Gateway SSL Certificate References
 

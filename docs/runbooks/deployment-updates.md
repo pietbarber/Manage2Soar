@@ -326,7 +326,7 @@ sequenceDiagram
 Edit the Ansible deployment role to adjust rolling update strategy:
 
 ```yaml
-# infrastructure/ansible/roles/gke-deploy/templates/deployment.yaml.j2
+# infrastructure/ansible/roles/gke-deploy/templates/k8s-deployment.yml.j2
 spec:
   replicas: {{ gke_replicas }}
   strategy:
@@ -338,7 +338,10 @@ spec:
 
 Then apply via Ansible:
 ```bash
-ansible-playbook infrastructure/ansible/gke-deploy.yml
+cd infrastructure/ansible
+ansible-playbook -i inventory/gcp_app.yml \
+  --vault-password-file ~/.ansible_vault_pass \
+  playbooks/gcp-app-deploy.yml
 ```
 
 ### Verification
@@ -396,11 +399,10 @@ ansible-playbook -i inventory/gcp_app.yml \
 # Clear Docker cache
 docker system prune -a --volumes
 
-# Build with no-cache
+# Rebuild and deploy
 ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
-  playbooks/gcp-app-deploy.yml \
-  -e docker_no_cache=true
+  playbooks/gcp-app-deploy.yml
 ```
 
 ---
@@ -422,7 +424,7 @@ kubectl exec -n tenant-masa deployment/django-app-masa -- \
 
 ### Collect Static Files
 
-**Automated**: Happens during image build.
+**Automated**: Run by the Ansible deploy once the Deployment has been applied (`gke_collect_static`, default `true`), not during the image build.
 
 **Manual**:
 ```bash
@@ -438,8 +440,8 @@ ansible-playbook -i inventory/gcp_app.yml \
   --vault-password-file ~/.ansible_vault_pass \
   playbooks/gcp-app-deploy.yml \
   -e gke_create_superuser=true \
-  -e gke_superuser_username=admin \
-  -e gke_superuser_email=admin@example.com
+  -e django_superuser_username=admin \
+  -e django_superuser_email=admin@example.com
 
 # Manual
 kubectl exec -it -n tenant-ssc deployment/django-app-ssc -- \
@@ -573,7 +575,7 @@ For deployment issues:
 - [Ansible Playbook Guide](ansible-playbook-guide.md)
 - [GKE Deployment Guide](../../infrastructure/ansible/docs/gke-deployment-guide.md)
 - [GKE Post-Deployment](../../infrastructure/ansible/docs/gke-post-deployment.md)
-- Database Operations Runbook (planned for future)
+- [Database Operations](database-operations.md)
 - Kubernetes Command Cheat Sheet (planned for future)
 
 ---

@@ -13,8 +13,8 @@
 ### When to Use
 - ✅ All production GKE deployments
 - ✅ Kubernetes secret `gcp-sa-key` in tenant namespaces
-- ✅ Ansible playbook `gke-deploy.yml` (configured in `gcp_app/vars.yml`)
-- ✅ Environment variable: `GOOGLE_APPLICATION_CREDENTIALS=/var/secrets/google/key.json`
+- ✅ Ansible playbook `gcp-app-deploy.yml` (configured in `gcp_app/vars.yml`)
+- ✅ Environment variable: `GOOGLE_APPLICATION_CREDENTIALS=/app/gcp-credentials.json`
 
 ### Verification
 ```bash
@@ -52,7 +52,7 @@ python3 -c "import json; key = json.load(open('manage2soar-django-key.json')); p
 Check which service account is configured:
 ```bash
 kubectl exec -n tenant-ssc deployment/django-app-ssc -- \
-  python -c "import json; print(json.load(open('/var/secrets/google/key.json'))['client_email'])"
+  python -c "import json; print(json.load(open('/app/gcp-credentials.json'))['client_email'])"
 ```
 
 **Expected:** `manage2soar-django@manage2soar.iam.gserviceaccount.com`  
@@ -73,7 +73,7 @@ gcloud iam service-accounts keys create manage2soar-django-key.json \
 # Update Kubernetes secret
 kubectl delete secret gcp-sa-key -n tenant-ssc
 kubectl create secret generic gcp-sa-key -n tenant-ssc \
-  --from-file=key.json=manage2soar-django-key.json
+  --from-file=gcp-credentials.json=manage2soar-django-key.json
 
 # Restart pods to pick up new secret
 kubectl rollout restart deployment/django-app-ssc -n tenant-ssc
@@ -88,10 +88,10 @@ The correct service account key is configured in:
 - **Variable:** `gke_gcp_sa_key_file`
 - **Deployment role:** `infrastructure/ansible/roles/gke-deploy/`
 
-When running `ansible-playbook playbooks/gke-deploy.yml`, the role will:
+When running `ansible-playbook playbooks/gcp-app-deploy.yml`, the role will:
 1. Read `manage2soar-django-key.json` from project root
 2. Create Kubernetes secret `gcp-sa-key` in each tenant namespace
-3. Mount secret to `/var/secrets/google/key.json` in pods
+3. Mount secret to `/app/gcp-credentials.json` in pods
 4. Set `GOOGLE_APPLICATION_CREDENTIALS` environment variable
 
 This is the IaC-first approach - always update the Ansible configuration and re-run the playbook rather than manually patching Kubernetes resources.

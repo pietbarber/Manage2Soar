@@ -106,7 +106,7 @@ loaddata/club-qualifications-demo/
 NS=tenant-masa   # <-- the tenant you mean
 POD=$(kubectl get pods -n "$NS" -o name \
   | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' \
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' \
   | head -1 | sed -E 's#^pods?/##')
 ```
 
@@ -165,7 +165,7 @@ The import script is **safe-by-default**. It:
 ```bash
 NS=tenant-masa   # <-- target tenant
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 # The deployed image does not always ship the repo's loaddata/ tree, so copy it in:
 kubectl cp "loaddata/club-qualifications-demo" "$NS/$POD:/tmp/cseed" -c django
@@ -223,12 +223,12 @@ NOTE: --force upserts by primary key and does NOT delete extra rows.
 ```bash
 NS=tenant-masa
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 | sed -E 's#^pods?/##')
+  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from instructors.models import ClubQualificationType
-n = ClubQualificationType.objects.delete()[0]
-print(f"deleted {n} qualification types")
+n = ClubQualificationType.objects.all().delete()[0]
+print(f"deleted {n} rows (qualification types and anything that cascades from them)")
 '
 ```
 

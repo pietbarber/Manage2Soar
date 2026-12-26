@@ -145,7 +145,7 @@ seed into the target pod first, then run it from the copied location:
 ```bash
 NS=tenant-<newclub>
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-      | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 \
+      | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 \
       | sed -E 's#^pods?/##')
 
 kubectl cp "loaddata/badges-demo" "$NS/$POD:/tmp/bseed" -c django
