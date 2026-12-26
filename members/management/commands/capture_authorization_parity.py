@@ -1,3 +1,12 @@
+"""Write an authorization and mailing-list recipient snapshot to a file.
+
+The snapshot comes from ``members.parity.build_authorization_snapshot`` and is
+written as JSON to the ``output`` path. The command creates missing parent
+directories and refuses to overwrite an existing file. Mailing-list recipients
+are stored as hashes unless ``--include-emails`` is given.
+``compare_authorization_parity`` compares two such files.
+"""
+
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError

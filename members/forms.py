@@ -1,3 +1,18 @@
+"""Forms for member profiles, passwords and safety reports.
+
+``MemberProfilePhotoForm.save`` replaces an uploaded photo with the output of
+``generate_profile_thumbnails`` (a resized original plus medium and small
+thumbnails) and, when committing, saves the member with ``update_fields``
+limited to the photo fields. An image the processor rejects raises
+``ValidationError`` from ``save``, so callers have to handle it there.
+
+``DirectRecipientPasswordResetForm`` and ``PasswordResetConfirmForm`` are the
+form classes of the two password-reset views in ``members.views``; the second
+saves with ``update_fields=["password"]``.
+
+Forms for membership applications are in ``members.forms_applications``.
+"""
+
 import logging
 
 from django import forms

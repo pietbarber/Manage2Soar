@@ -1,3 +1,24 @@
+"""Import member accounts from the legacy ``members`` table.
+
+Connects with ``psycopg2`` to ``settings.DATABASES["legacy"]`` and creates or
+updates one ``Member`` per legacy row, matched on ``legacy_username``. Status
+and rating codes are translated through ``STATUS_MAP`` and ``RATING_MAP``, and
+a row whose official title or private notes contain "deceased" gets the
+``Deceased`` status. The username is regenerated for each row on each run, so
+a re-run can change an existing member's username. Rows are written with
+``Member.save()``, so that method's side effects apply.
+
+Before any row is processed, ``check_email_conflicts`` compares the legacy
+addresses with one another and with existing accounts and raises
+``CommandError`` if it finds conflicts. This happens with and without
+``--dry-run``.
+
+``--dry-run`` still connects to the legacy database, reads it and queries
+members. It prints one line per row and saves nothing.
+
+Importing this module calls ``logging.basicConfig(level=logging.DEBUG)``.
+"""
+
 import logging
 import re
 from datetime import datetime

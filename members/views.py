@@ -1,3 +1,42 @@
+"""Views for the member directory, profiles, account self-service and visitors.
+
+``members.urls`` routes these, except for the two password-reset classes and
+``pydenticon_view``, which ``manage2soar.urls`` routes; ``home`` is not routed,
+and the site home page is ``cms.views.homepage``. Membership applications,
+kiosk login and the safety report review pages are in ``views_applications``,
+``views_kiosk`` and ``views_safety_reports``; submitting a safety report is
+here.
+
+Side effects to know about:
+
+- E-mail changes. ``request_email_change`` sends a confirmation message to the
+  new address and queues a notice to the current one; if the confirmation
+  cannot be sent it clears the pending change and answers 503.
+  ``confirm_email_change`` queues a notice to the old address, and
+  ``set_password`` queues one after a change. The queued notices use
+  ``transaction.on_commit`` with ``robust=True``.
+- Safety reports. ``safety_report_submit`` leaves ``reporter`` empty for an
+  anonymous report, then e-mails the active members flagged ``safety_officer``
+  and creates a ``Notification`` for each. Errors in that step are logged and
+  do not fail the request.
+- Files. ``tinymce_image_upload`` saves the upload under ``tinymce/`` in
+  default storage, and ``pydenticon_view`` generates a missing identicon under
+  ``generated_avatars/by-member-id/`` before serving it.
+- Visiting pilots. The signup view creates a ``Member`` with
+  ``SiteConfiguration.visiting_pilot_status`` and sets ``is_active`` from
+  ``visiting_pilot_auto_approve``; the returning-pilot view updates an existing
+  one. Both record a ``VisitingPilotVisit`` and can add a ``logsheet.Glider``.
+  Member managers are notified by the ``post_save`` receiver in
+  ``members.signals`` for a new account, and by a direct call when a returning
+  pilot's status is changed.
+
+``get_member_profile_field_policy`` in ``siteconfig.models`` switches the
+self-service edits per field (photo, biography, e-mail, password, contact
+visibility and emergency contacts); they go ahead only under the ``direct``
+policy. ``toggle_redaction`` is a retired endpoint that now only shows a
+message.
+"""
+
 import base64
 import logging
 import os

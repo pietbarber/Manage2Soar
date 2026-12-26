@@ -1,3 +1,21 @@
+"""Forms for the membership application and its review page.
+
+``MembershipApplicationForm`` is the applicant's form. State and postal code
+are required for the ``USA`` country choice only, and the emergency contact is
+required when ``membership_application_require_emergency_contact`` is set in
+``SiteConfiguration``. It rejects a new application for an e-mail address that
+already has one pending, under review, awaiting information or waitlisted, and
+it stores 0 for flight hours left blank.
+
+``MembershipApplicationReviewForm`` is the form on the review page in
+``members.views_applications``, which acts on its ``review_action`` field. The
+digits-only rule for the SSA and FAA numbers is applied in ``clean`` rather
+than in field cleaners; ``clean`` reads the raw posted values for those two
+fields. The same digits-only rule is repeated in
+``MembershipApplication.approve_application`` and in the
+``audit_application_identifiers`` command.
+"""
+
 import re
 
 from django import forms

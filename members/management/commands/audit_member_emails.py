@@ -1,3 +1,11 @@
+"""Report blank and duplicate member e-mail addresses in one database.
+
+Read-only. It prints what ``members.email_identity.email_audit`` finds in the
+database chosen with ``--database`` and raises ``CommandError`` when a
+non-blank address is shared by more than one account. Accounts with a blank
+address are listed but are not an error.
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DEFAULT_DB_ALIAS, connections
 

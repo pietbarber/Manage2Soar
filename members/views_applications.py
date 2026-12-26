@@ -1,3 +1,24 @@
+"""Views for the membership application form, its review and the waiting list.
+
+``membership_application`` is the applicant's form. A valid submission is saved
+as ``pending``, and ``notify_membership_managers_of_new_application`` from
+``members.signals`` is called in the same transaction.
+``membership_application_status`` shows an applicant the state of an
+application and handles its withdrawal, calling
+``notify_membership_managers_of_withdrawal`` once it is saved.
+
+``membership_application_detail`` is the review page. It dispatches on the
+posted ``review_action`` while holding a row lock on the application; approval
+itself is ``MembershipApplication.approve_application`` in
+``members.models_applications``. The account-setup e-mail is queued with
+``transaction.on_commit``, and only when ``_member_link_was_new`` shows that
+this request made the link, so that a repeated or concurrent approval does not
+send it again. The other review actions send no e-mail from this module.
+
+``membership_waitlist`` reorders the waiting list by rewriting
+``waitlist_position`` values.
+"""
+
 import logging
 from urllib.parse import urlencode
 

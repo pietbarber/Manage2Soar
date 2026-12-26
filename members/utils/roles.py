@@ -1,3 +1,16 @@
+"""Display metadata for the member role flags.
+
+``get_member_role_metadata`` returns one dict per role with its ``Member``
+field, label, icon and badge class. Six of the labels come from the ``*_title``
+fields on ``SiteConfiguration``; the rest are fixed. The ``stats_monger`` flag
+has no entry. Called without a ``config`` argument, it reads the configuration
+through the ``SITECONFIG_DEFERRED_CACHE_KEY`` cache entry shared with
+``siteconfig``, which ``SiteConfiguration.save`` and ``delete`` clear.
+
+The member list's role filter, the ``render_duties`` template filter and the
+vCard title are built from this list.
+"""
+
 from django.core.cache import cache
 
 from siteconfig.cache_contract import (

@@ -1,3 +1,25 @@
+"""Membership applications and their approval into member accounts.
+
+``MembershipApplication`` holds what an applicant submitted together with the
+review state. It is kept apart from ``members.models`` and imports ``Member``
+inside functions to avoid a circular import.
+
+``approve_application`` runs in one transaction. It locks the application row,
+reloads every field from it and then either creates a ``Member`` or, when the
+application's SSA number already belongs to one, raises ``SSAMemberConflict``;
+called again with ``confirm_existing_member`` it updates that existing member
+instead. A member it creates is saved with the status from
+``SiteConfiguration.new_member_status`` and with ``is_active`` false. If the
+application is already approved and linked, the linked member is returned
+unchanged. The method sets ``_member_link_was_new`` on the instance so that the
+caller can tell whether this call made the link, which is what
+``members.views_applications`` uses to decide on the account-setup e-mail. This
+module sends no e-mail itself.
+
+Refusals are mostly raised as ``ValueError`` with a message written for the
+reviewer.
+"""
+
 import re
 import uuid
 

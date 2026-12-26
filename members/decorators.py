@@ -1,3 +1,11 @@
+"""View decorators for the members app, also used by views in other apps.
+
+``active_member_required`` builds on ``members.utils.is_active_member`` and
+``members.utils.kiosk.is_kiosk_session``, and ``non_kiosk_member_required``
+wraps it. ``safety_officer_required`` calls ``resolve_authorization`` from
+``members.authorization`` with ``SAFETY_REPORT_PERMISSION``.
+"""
+
 from functools import wraps
 
 from django.contrib.auth.views import redirect_to_login

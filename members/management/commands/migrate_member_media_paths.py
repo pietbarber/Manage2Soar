@@ -1,3 +1,28 @@
+"""Move member media from username-based storage paths to member-ID paths.
+
+Two kinds of file are handled. Generated avatars under ``generated_avatars/``
+move to ``generated_avatars/by-member-id/``, including one found at the legacy
+username path for a member whose ``profile_photo`` is blank. Biography images
+move to ``biography/<member id>/`` unless the stored path has no directory
+part. Profile photos stored outside ``generated_avatars/`` are not touched.
+
+Each file is copied in default storage, unless identical bytes are already at
+the new path, and the field is then repointed with a conditional queryset
+``update``. ``Member.save()`` therefore does not run, and a field that changed
+in the meantime is left alone and counted as a conflict.
+
+Copies are recorded in a pending manifest so that an interrupted run can be
+resumed. Exactly one of ``--pending-file`` and ``--pending-storage-key`` is
+required, and the storage key is required when ``KUBERNETES_SERVICE_HOST`` is
+set. Old files are deleted only with ``--delete-old``, and only when no row
+references the old path, a row references the new path and the two files hash
+the same.
+
+``--dry-run`` reads the database, storage and any existing manifest and prints
+what it would do. It copies nothing, updates no rows, deletes nothing and does
+not write the manifest.
+"""
+
 import json
 import os
 from hashlib import sha256

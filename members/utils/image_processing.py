@@ -1,3 +1,17 @@
+"""Profile photo resizing and thumbnail generation with Pillow.
+
+``generate_profile_thumbnails`` returns JPEG ``ContentFile`` objects for a
+resized original and medium and small square thumbnails. It raises
+``ValueError`` for an image it rejects. The profile photo form and
+``MemberAdmin.save_model`` call it, and they turn the ``ValueError`` into a
+``ValidationError``.
+
+``create_square_thumbnail`` and the thumbnail sizes are also used by
+``members.utils.vcard_tools`` and the ``generate_photo_thumbnails`` command.
+``resize_and_crop_profile_photo`` keeps the source format and, despite its
+name, resizes without cropping.
+"""
+
 import logging
 from io import BytesIO
 

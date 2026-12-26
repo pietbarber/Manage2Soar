@@ -1,3 +1,15 @@
+"""Import member biographies from the legacy ``bios`` table.
+
+Connects with ``psycopg2`` to ``settings.DATABASES["legacy"]``, matches each
+row's handle to ``Member.legacy_username`` and overwrites the content of that
+member's ``Biography``, creating the row when there is none. Rows with no
+matching member are skipped. ``Biography.updated_at`` is set by the save; the
+legacy ``lastupdated`` value is not stored.
+
+``--dry-run`` still connects to the legacy database, reads it and looks up
+members. It prints the members it would update and saves nothing.
+"""
+
 import logging
 from datetime import datetime
 

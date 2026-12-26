@@ -1,3 +1,17 @@
+"""Contact-privacy helpers and permission-name constants for members.
+
+``contact_field_visibility`` decides whether a member's e-mail, phone or
+address is shared: the member's own ``contact_visibility`` choice comes first,
+then the club default ``SiteConfiguration.share_member_<field>_by_default``.
+``can_view_contact_field`` and ``can_view_personal_info`` add the viewer to
+that decision, using ``is_privileged_viewer``.
+
+These three read helpers can also write. For a member that still has the
+retired ``redact_contact`` flag set, ``_reconcile_legacy_contact_redaction``,
+which each of them calls, turns the flag into three ``hide`` preferences and,
+for a saved member, writes the row under ``select_for_update``.
+"""
+
 from django.conf import settings
 from django.db import transaction
 

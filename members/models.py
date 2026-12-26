@@ -1,3 +1,38 @@
+"""Models for the members app, including the ``Member`` user model.
+
+``Member`` is the project's ``AUTH_USER_MODEL``. Around it are the profile
+models (biographies, emergency contacts, badges and badge awards, tags), the
+role models (metadata for auth groups, role-assignment provenance rows and
+their audit events), the kiosk token and access-log models, safety reports and
+the visiting-pilot visit log. Membership applications are in
+``members.models_applications``.
+
+Saving a member does more than write the row. ``Member.save`` canonicalizes a
+new or changed e-mail address and checks that no other account holds it. It
+turns ``is_staff`` on for superusers and for some role flags. For a member who
+is not a superuser it turns ``is_active`` off when the membership status is not
+an active one, and turns it back on when a saved member's status changes from
+a non-active to an active one, unless ``update_fields`` names ``is_active``.
+When there is no profile photo it generates an identicon in default storage
+and points ``profile_photo`` at it, except under ``settings.TESTING``. Last,
+it reconciles the member's auth groups with the role flags and, after a status
+change, calls ``reconcile_member`` from
+``members.services.status_role_reconciliation``; this step runs at once when a
+``members.role_audit`` actor scope is open and otherwise from
+``transaction.on_commit``.
+
+The role-assignment and audit-event models are append-only by design: their
+``save`` methods and managers refuse ordinary updates, and audit events refuse
+deletion as well. Manual role changes go through
+``members.services.role_assignments``.
+
+The receivers for these models are in ``members.signals``. They append an audit
+event when a role-assignment row is created or deleted, log a warning when
+``Member.groups`` is written outside the internal scope, and notify member
+managers when an account is created with the visiting-pilot status while that
+feature is enabled.
+"""
+
 import logging
 import os
 from datetime import date

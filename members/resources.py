@@ -1,3 +1,27 @@
+"""django-import-export resources and CSV helpers for member import and export.
+
+``MEMBER_CSV_FIELDS`` is the column list shared by ``MemberResource`` and the
+``export_members_csv`` admin action. ``SAFE_MEMBER_CSV_FIELDS`` is the same
+list without ``MEMBER_CSV_PRIVILEGE_FIELDS`` and is the field list of
+``SafeMemberImportResource``. ``MemberAdmin.get_import_resource_classes``
+chooses between the two resources.
+
+On import:
+
+- Usernames are normalized and made unique against a table loaded once in
+  ``before_import`` plus the names already reserved by earlier rows of the same
+  file. A blank or invalid username on an existing member keeps the stored one.
+  Otherwise a missing or taken name is replaced by one built from the first and
+  last name, with a numeric suffix when needed.
+- A new member with no password gets an unusable password.
+- Placeholder SSA numbers and legacy usernames such as ``0`` or ``n/a`` are
+  stored as ``NULL``.
+- ``emergency_contacts`` and ``contact_visibility`` are JSON columns. When
+  ``emergency_contacts`` is in the file, the member's existing contacts are
+  deleted and replaced with ``bulk_create``. A column left out of the file
+  leaves the stored values alone.
+"""
+
 import json
 import re
 from collections import defaultdict

@@ -1,3 +1,19 @@
+"""Active-membership helpers backed by ``siteconfig.MembershipStatus``.
+
+``get_active_membership_statuses`` caches the active status names for
+``ACTIVE_MEMBERSHIP_STATUSES_CACHE_TIMEOUT`` seconds (300 unless set in
+settings), and ``siteconfig`` calls ``clear_active_membership_statuses_cache``
+from its model and signal code. ``get_all_membership_statuses`` is not cached.
+If the query raises, either list function logs a warning, emits a
+``DeprecationWarning`` and returns the matching constant from
+``members.constants.membership``; that fallback is not cached.
+
+``is_active_member`` is the check behind ``active_member_required`` and is also
+imported directly by other apps. Besides the membership status it looks at
+``is_authenticated``, ``is_active``, ``is_superuser`` and the
+``_role_preview_active_member`` attribute that ``members.role_preview`` sets.
+"""
+
 import logging
 import warnings
 from typing import Iterable, List, Optional

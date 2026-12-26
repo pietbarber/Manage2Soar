@@ -1,3 +1,28 @@
+"""Django admin registrations for the members app.
+
+Registrations made by other packages are replaced here: Django's ``Group``
+admin, to add the ``RoleMetadata`` inline, and, when ``social_django`` can be
+imported, the admins for its three models.
+
+Things to know before changing ``MemberAdmin``:
+
+- ``save_model`` passes an uploaded profile photo through
+  ``generate_profile_thumbnails``, replacing the upload with the resized image
+  and saving the medium and small thumbnails. For a new member it queues the
+  account-setup e-mail with ``transaction.on_commit`` when the creation form's
+  ``send_account_setup_email`` box is ticked; a send failure is logged and does
+  not undo the save.
+- ``save_related`` takes ``groups`` out of the form data before the normal
+  related save and applies the selection with ``set_manual_role`` from
+  ``members.services.role_assignments``. A newly selected group whose role flag
+  is set on the member is skipped there and left to ``Member._sync_groups``.
+- The ``mark_inactive`` action needs a ``MembershipStatus`` row named
+  ``Inactive`` that is not active. It sets that status and ``is_active=False``
+  on the selected members and saves them one at a time.
+- CSV import and export use the resources in ``members.resources``, and the
+  ``export_members_csv`` action writes the same ``MEMBER_CSV_FIELDS`` columns.
+"""
+
 import csv
 import logging
 from urllib.parse import unquote
