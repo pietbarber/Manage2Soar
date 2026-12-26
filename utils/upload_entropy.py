@@ -1,3 +1,15 @@
+"""``upload_to`` callables that add a random token to uploaded file names.
+
+Each function appends a short random token to the base name and keeps the
+extension; all but ``upload_biography`` file the upload in a fixed
+directory. Migrations reference these functions by dotted path, so a
+function that a migration references cannot be renamed or removed without
+also changing that migration.
+
+``upload_biography`` differs from the rest: it files uploads under the
+member's ID and strips any directory part from the incoming name.
+"""
+
 import os
 import secrets
 

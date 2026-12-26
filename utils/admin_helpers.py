@@ -1,3 +1,12 @@
+"""Mixin that passes a short help message to Django admin templates.
+
+``AdminHelperMixin`` is mixed into ``ModelAdmin`` classes in several apps.
+It adds ``admin_helper_message`` and ``admin_helper_doc_url``, when set, to
+the changelist and change-form contexts. ``templates/admin/change_list.html``
+shows them through ``templates/admin/_admin_helper.html``, which outputs
+the message unescaped; no change-form template includes that fragment.
+"""
+
 from typing import Optional
 
 
