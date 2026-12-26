@@ -15,50 +15,37 @@ Detailed descriptions of all Django models in the **instructors** app.
 
 ```mermaid
 erDiagram
-    Member ||--o{ TrainingLesson : student
-    Member ||--o{ TrainingLesson : instructor
     Member ||--o{ InstructionReport : student
     Member ||--o{ InstructionReport : instructor
     Member ||--o{ GroundInstruction : student
     Member ||--o{ GroundInstruction : instructor
     Member ||--o{ MemberQualification : member
-    Member ||--o{ StudentProgressSnapshot : student
+    Member ||--o| StudentProgressSnapshot : student
 
     TrainingPhase {
         int id PK
+        int number
         string name
-        text description
-        int sequence_order
-        boolean is_solo_phase
-        boolean active
     }
 
     TrainingLesson {
         int id PK
-        int student_id FK
-        int instructor_id FK
-        int phase_id FK
-        int syllabus_document_id FK
-        date lesson_date
-        time duration
-        text pre_flight_notes
-        text post_flight_notes
-        string lesson_status
-        decimal grade_score
-        boolean phase_complete
+        string code "unique"
+        string title
+        text description
+        string sort_key
+        string far_requirement
+        string pts_reference
+        int phase_id FK "nullable"
         datetime created_at
         datetime updated_at
     }
 
     SyllabusDocument {
         int id PK
+        string slug "unique"
         string title
         text content
-        int phase_id FK
-        int lesson_number
-        boolean required
-        int order
-        boolean active
     }
 
     InstructionReport {
@@ -66,90 +53,77 @@ erDiagram
         int student_id FK
         int instructor_id FK
         date report_date
-        text essay
-        text student_performance
-        text areas_for_improvement
-        text next_lesson_focus
-        boolean student_ready_for_solo
-        boolean student_ready_for_checkride
+        text report_text
+        boolean simulator
         datetime created_at
         datetime updated_at
     }
 
     LessonScore {
         int id PK
-        int instruction_report_id FK
-        int syllabus_document_id FK
-        int score
-        text notes
+        int report_id FK
+        int lesson_id FK
+        string score
     }
 
     GroundInstruction {
         int id PK
         int student_id FK
         int instructor_id FK
-        date session_date
-        time duration
-        string topic
-        text content_covered
-        text student_questions
-        text homework_assigned
-        decimal grade_score
+        date date
+        string location
+        duration duration
+        text notes
         datetime created_at
         datetime updated_at
     }
 
     GroundLessonScore {
         int id PK
-        int ground_instruction_id FK
-        int syllabus_document_id FK
-        int score
-        text notes
+        int session_id FK
+        int lesson_id FK
+        string score
     }
 
     ClubQualificationType {
         int id PK
+        string code "unique"
         string name
-        text description
-        boolean requires_instructor_signoff
-        boolean requires_checkride
-        int prerequisite_hours
-        boolean active
+        image icon
+        string applies_to
+        boolean is_obsolete
+        text tooltip
+        int permission_group_id FK "nullable"
     }
 
     MemberQualification {
         int id PK
         int member_id FK
-        int qualification_type_id FK
-        date date_earned
-        int instructor_id FK
+        int qualification_id FK
+        boolean is_qualified
+        int instructor_id FK "nullable"
+        date date_awarded
+        date expiration_date
         text notes
-        boolean active
-        datetime created_at
-        datetime updated_at
+        boolean imported
     }
 
     StudentProgressSnapshot {
         int id PK
-        int student_id FK
-        date snapshot_date
-        json progress_data
-        int total_lessons
-        decimal avg_score
-        boolean solo_ready
-        boolean checkride_ready
-        datetime created_at
+        int student_id FK "one-to-one"
+        float solo_progress
+        float checkride_progress
+        int sessions
+        datetime last_updated
     }
 
-    TrainingPhase ||--o{ SyllabusDocument : contains
-    TrainingPhase ||--o{ TrainingLesson : organized_by
-    SyllabusDocument ||--o{ TrainingLesson : lesson_plan
-    SyllabusDocument ||--o{ LessonScore : scored_on
-    SyllabusDocument ||--o{ GroundLessonScore : ground_score
+    TrainingPhase |o--o{ TrainingLesson : groups
+    TrainingLesson ||--o{ LessonScore : scored_on
+    TrainingLesson ||--o{ GroundLessonScore : ground_score
     InstructionReport ||--o{ LessonScore : contains_scores
     GroundInstruction ||--o{ GroundLessonScore : scored_lesson
-    ClubQualificationType ||--o{ MemberQualification : qualification_type
-    Member ||--o{ MemberQualification : instructor_signoff
+    ClubQualificationType ||--o{ MemberQualification : qualification
+    Member |o--o{ MemberQualification : instructor_signoff
 ```
 ---
 
@@ -181,6 +155,7 @@ Defines a single lesson, with FAA references and rich HTML content.
 * `code` (CharField): Unique short identifier (e.g., "2l").
 * `title` (CharField): Lesson title (e.g., "Normal Landing").
 * `description` (HTMLField): Full HTML content of the lesson.
+* `sort_key` (CharField): Auto-generated from `code` on save; used for ordering.
 * `far_requirement` (CharField): FAR citation text for solo endorsement.
 * `pts_reference` (CharField): PTS citation text for private rating.
 * `phase` (ForeignKey → TrainingPhase): Optional grouping phase.
@@ -189,7 +164,7 @@ Defines a single lesson, with FAA references and rich HTML content.
 
 **Meta**
 
-* `ordering = ["code"]`
+* `ordering = ["sort_key"]` (natural ordering, so 1.2 sorts before 1.10)
 
 **Methods**
 

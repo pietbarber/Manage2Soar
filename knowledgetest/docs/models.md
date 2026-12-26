@@ -260,8 +260,8 @@ after completion cannot change what a student saw or how an attempt scored.
 - **Retirement-awareness:** preset-based generation excludes retired
   questions and surfaces the existing count-validation error when fewer than
   the requested number remain available (see [forms.md](forms.md)).
-- **Class methods:** `get_active_presets()`, `get_presets_as_dict()`,
-  `get_total_questions()`.
+- **Class methods:** `get_active_presets()`, `get_presets_as_dict()`.
+- **Instance method:** `get_total_questions()`.
 
 ---
 

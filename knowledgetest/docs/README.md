@@ -17,7 +17,7 @@ The knowledgetest app now supports **configurable test presets** that can be man
 - **Active/inactive status**: Presets can be temporarily disabled without deletion
 
 #### Available Presets (migrated from legacy code):
-- **ASK21**: ASK-21 aircraft-specific test (73 questions total)
+- **ASK21**: ASK-21 aircraft-specific test (68 questions total)
 - **PW5**: PW-5 aircraft-specific test (78 questions total)  
 - **DISCUS**: Discus aircraft-specific test (47 questions total)
 - **ACRO**: Aerobatics-focused test (30 questions total)
@@ -25,7 +25,7 @@ The knowledgetest app now supports **configurable test presets** that can be man
 
 #### Usage:
 1. **Admin Interface**: Navigate to `/admin/knowledgetest/testpreset/` to manage presets
-2. **Test Creation**: Use preset parameter in URLs: `/knowledgetest/create/?preset=ASK21`
+2. **Test Creation**: Use preset parameter in URLs: `/create/?preset=ASK21`
 3. **Dynamic Loading**: Test creation forms automatically load preset weights as initial values
 
 ### Question Bank Management & Historical Integrity (Issue #1193)

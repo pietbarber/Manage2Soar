@@ -25,7 +25,7 @@ Welcome to the documentation for the **instructors** Django app. This directory 
 1. Read **models.md** to familiarize yourself with the data structures.
 2. Consult **signals.md** to understand automated snapshot updates.
 3. Review **utils.md** for the main business-logic helpers.
-4. Run **backfill_student_progress_snapshots** as per **management.md** to seed or refresh snapshots.
+4. Run **backfill_student_progress_snapshot** as per **management.md** to seed or refresh snapshots.
 
 ---
 

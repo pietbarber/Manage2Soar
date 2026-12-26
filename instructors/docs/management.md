@@ -1,6 +1,6 @@
 # Management Commands Reference
 
-This document covers all custom Django management commands in `instructors/management/commands/`.
+This document covers the import and backfill commands in `instructors/management/commands/`. The scheduled commands `notify_pending_sprs`, `notify_late_sprs` and `send_instructor_summary_emails` are not covered here; see [notifications.md](notifications.md) for the first two.
 
 ---
 
@@ -27,16 +27,15 @@ python manage.py backfill_student_progress_snapshot
 **Usage:**
 
 ```bash
-python manage.py import_legacy_instruction --source=legacy_db_connection
+python manage.py import_legacy_instruction [--date YYYY-MM-DD]
 ```
 
-* Reads from a legacy data source (e.g., old database or CSV).
-* Creates `InstructionReport` and associated `LessonScore` entries.
+* Reads the legacy PostgreSQL database configured as `settings.DATABASES['legacy']`.
+* Imports flight instruction reports (`InstructionReport` and associated `LessonScore` entries) and ground instruction sessions.
 * Handles date parsing and duplicate avoidance.
 * Options:
 
-  * `--source`: Path or connection string for the legacy dataset.
-  * `--dry-run`: Validate without writing.
+  * `--date`: Only import instruction records on or after this date.
 
 ---
 
@@ -47,42 +46,35 @@ python manage.py import_legacy_instruction --source=legacy_db_connection
 **Usage:**
 
 ```bash
-python manage.py import_member_qualifications --file=quals.csv
+python manage.py import_member_qualifications
 ```
 
-* Parses a legacy CSV or database table of qualifications.
-* Creates `MemberQualification` instances linking `Member` and `ClubQualificationType`.
-* Flags imported records and skips duplicates.
-* Options:
-
-  * `--file`: Path to the import CSV.
-  * `--update-existing`: Overwrite existing records.
+* Reads the `quals` table of the legacy database configured as `settings.DATABASES['legacy']`.
+* Creates or updates one `MemberQualification` per member and qualification, linking `Member` and `ClubQualificationType`.
+* Flags imported records (`imported=True`) and skips rows whose member or qualification code is not found.
+* Takes no options.
 
 ---
 
 ## `import_legacy_syllabus`
 
 **Filename:** `import_legacy_syllabus.py`
-**Purpose:** Loads syllabus content from legacy HTML files into `TrainingLesson`, `TrainingPhase`, and `SyllabusDocument`.
+**Purpose:** Loads lesson content from legacy HTML files into `TrainingLesson`.
 **Usage:**
 
 ```bash
-python manage.py import_legacy_syllabus --dir=legacy_syllabus/
+python manage.py import_legacy_syllabus
 ```
 
-* Scans a directory of legacy `.shtml` files.
-* Creates or updates `TrainingPhase`, `TrainingLesson`, and `SyllabusDocument` records.
-* Maintains original ordering via filename conventions.
-* Options:
-
-  * `--dir`: Directory containing legacy syllabus files.
-  * `--override`: Overwrite existing entries.
+* Reads every `.shtml` file in `legacy_syllabus_html/` (hard-coded, relative to the working directory).
+* Creates or updates the `TrainingLesson` whose `code` is the filename without the `.shtml` extension, storing the file's HTML as `description`; a new lesson gets a placeholder title.
+* Does not import `TrainingPhase` or `SyllabusDocument` records.
+* Takes no options.
 
 ---
 
 ### General Tips
 
-* Always run with `--dry-run` first if available.
 * Ensure your Django settings point to the correct database when importing.
 * After imports, consider running `backfill_student_progress_snapshot` to refresh snapshots.
 * Review logs for errors and duplicate warnings.

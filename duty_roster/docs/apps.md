@@ -10,6 +10,9 @@ This file defines the Django application configuration for the Duty Roster app.
 class DutyRosterConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "duty_roster"
+
+    def ready(self):
+        ...  # imports duty_roster.signals (see below)
 ```
 
 ### Methods & Attributes
@@ -22,7 +25,7 @@ class DutyRosterConfig(AppConfig):
 
 ### Usage
 - This config is referenced in `INSTALLED_APPS` in `settings.py` as `"duty_roster.apps.DutyRosterConfig"` (or simply `"duty_roster"`).
-- No custom methods or signals are defined in this config by default, but you can extend it to add app-specific startup logic.
+- `ready()` imports `duty_roster.signals` to connect the app's signal handlers, except when running `makemigrations`, `migrate`, `collectstatic` or `loaddata`.
 
 ---
 
