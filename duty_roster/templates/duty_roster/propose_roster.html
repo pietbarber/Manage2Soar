@@ -7,6 +7,50 @@
 
 {% include "duty_roster/_messages.html" %}
 
+{% if cancel_confirmation %}
+  <div class="alert alert-danger" role="alert">
+    <h2 class="h5">⚠️ Publishing this roster will cancel members' bookings</h2>
+    <p>
+      {% if cancel_confirmation|length == 1 %}This operating day is{% else %}These operating days are{% endif %}
+      in the published roster but not in this draft, and members have booked on
+      {% if cancel_confirmation|length == 1 %}it{% else %}them{% endif %}:
+    </p>
+    <ul>
+      {% for day in cancel_confirmation %}
+        <li>
+          <strong>{{ day.date|date:"l, F j, Y" }}</strong>
+          {% if day.is_past %}(already past, so nobody will be notified){% endif %}
+          <ul>
+            {% for slot in day.slots %}
+              <li>Instruction request: {{ slot.student.full_display_name }}</li>
+            {% endfor %}
+            {% for reservation in day.reservations %}
+              <li>Glider reservation: {{ reservation.member.full_display_name }}, {{ reservation.glider }}</li>
+            {% endfor %}
+          </ul>
+        </li>
+      {% endfor %}
+    </ul>
+    <p>
+      If you publish, {% if cancel_confirmation|length == 1 %}this day is{% else %}these days are{% endif %}
+      removed from the roster, the instruction requests and glider reservations listed above are
+      cancelled, and each of those members is told by e-mail and in the app that operations and
+      their bookings for the day are cancelled (a member with no e-mail address is told in the app
+      only). Nothing has been changed yet. To keep a day, do not publish this draft. If you removed
+      the date from the draft, restore the removed dates and generate the draft again (this
+      discards changes made to the draft by hand). A day the draft cannot include, such as a
+      midweek day, is kept by generating a draft for a date range that leaves it out.
+    </p>
+    <form method="post" class="mb-0">
+      {% csrf_token %}
+      <input type="hidden" name="year" value="{{ year }}">
+      <input type="hidden" name="month" value="{{ month }}">
+      <input type="hidden" name="confirm_cancel_bookings" value="{{ cancel_confirmation_bookings }}">
+      <button name="action" value="publish" class="btn btn-danger">Cancel these bookings and publish</button>
+    </form>
+  </div>
+{% endif %}
+
 {% if incomplete %}
   <div class="alert alert-warning">
     ⚠️ Could not fully auto-generate a complete roster for {{ start_date }} to {{ end_date }}.
@@ -165,6 +209,11 @@
     {% if removed_dates %}
     <button name="action" value="restore_dates" class="btn btn-outline-secondary">↩️ Restore All Dates</button>
     {% endif %}
+  </div>
+  {% elif removed_dates %}
+  {# With every date removed there is no draft row, but the dates can still be restored. #}
+  <div class="d-flex gap-2 mb-3">
+    <button name="action" value="restore_dates" class="btn btn-outline-secondary">↩️ Restore All Dates</button>
   </div>
   {% endif %}
 

@@ -1,0 +1,23 @@
+{% autoescape off %}
+❌ Operations Cancelled
+================================================================================
+
+Hello {{ member.first_name }},
+
+{% if cancelled_days|length == 1 %}A day you had a booking on has{% else %}Days you had bookings on have{% endif %} been removed from the duty roster by
+{{ canceller_name }}. Flying operations will not take place, and your bookings
+are cancelled.
+
+WHAT WAS CANCELLED
+{% for day in cancelled_days %}
+{{ day.date|date:"l, F j, Y" }}
+{% for item in day.bookings %}  - {{ item }}
+{% endfor %}{% endfor %}
+You do not need to do anything to cancel. Please check the duty roster for
+other days to fly.
+
+View Duty Roster: {{ roster_url }}
+
+- Manage2Soar Automated Notification
+  {{ club_name }}
+{% endautoescape %}

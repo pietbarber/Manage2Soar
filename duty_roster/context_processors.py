@@ -17,7 +17,8 @@ def get_instructor_pending_count(user):
     Get the pending instruction request count for an instructor.
 
     Uses caching to avoid database queries on every request.
-    Cache is invalidated when InstructionSlot changes (see signals.py).
+    Cache is invalidated when InstructionSlot changes (see signals.py) and
+    when publishing a roster changes a day's instructor (``propose_roster``).
 
     Args:
         user: The authenticated user (must be an instructor)
@@ -63,7 +64,8 @@ def invalidate_instructor_pending_cache(user_id):
     """
     Invalidate the pending count cache for a specific instructor.
 
-    Called from signals when InstructionSlot changes.
+    Called from signals when InstructionSlot changes, and by
+    ``propose_roster`` for a published day whose instructor changed.
 
     Args:
         user_id: The ID of the user whose cache should be invalidated
