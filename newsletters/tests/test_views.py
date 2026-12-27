@@ -2,14 +2,20 @@
 
 Covers the access matrix (public/private pages, ancestor chains, disabled
 publications, draft gating), the privacy cache policy (``Cache-Control:
-private, no-store`` on every response), PDF delivery policy (magic header,
-security headers, no storage-path leakage), listing behaviour (drafts
+private, no-store`` on every response the views return directly; the
+raised 404s and ``require_GET`` 405s use Django's default error pages
+without it), PDF delivery policy (magic header, security headers, storage
+error handling, no storage-path leakage), listing behaviour (drafts
 excluded, edition ordering), URL validation, and issue-URL stability under
 anchor-page renames.
 """
 
+from unittest import mock
+
 import pytest
+from django.conf import settings
 from django.core.files.base import ContentFile
+from django.shortcuts import resolve_url
 from django.urls import reverse
 
 from cms.models import Page, PageMemberPermission, PageRolePermission
@@ -41,7 +47,7 @@ def make_issue(publication):
         month=12,
         edition_order=1,
         status=NewsletterIssue.STATUS_PUBLISHED,
-        **kwargs
+        **kwargs,
     ):
         instance = NewsletterIssue(
             publication=publication,
@@ -80,10 +86,12 @@ class TestPublicationLanding:
             reverse("newsletters:publication_landing", args=[publication.pk])
         )
         assert response.status_code == 302
-        assert (
-            response["Location"].startswith("/login/")
-            or "login" in response["Location"]
-        )
+        # Pin the exact login target rather than any URL containing
+        # "login", and that the reader is sent back to the newsletter.
+        login_url = resolve_url(settings.LOGIN_URL)
+        assert response["Location"].startswith(login_url)
+        assert "next=" in response["Location"]
+        assert "newsletter" in response["Location"]
         assert_no_store(response)
 
     def test_private_landing_visible_to_member(self, client, make_member, publication):
@@ -119,6 +127,20 @@ class TestPublicationLanding:
         director.save()
         client.force_login(director)
         assert client.get(url).status_code == 200
+
+    def test_access_checked_before_enabled_flag(self, client, publication):
+        # Disabled + no page access must redirect, not reveal the
+        # "unavailable" page: the order in _publication_gate is deliberate
+        # so disabling can never be read as an authorization change.
+        publication.page.is_public = False
+        publication.page.save()
+        publication.enabled = False
+        publication.save()
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert response.status_code == 302
+        assert b"temporarily unavailable" not in response.content
 
     def test_disabled_publication_renders_unavailable(
         self, client, publication, make_issue
@@ -199,6 +221,36 @@ class TestIssueDetail:
         response = client.get(reverse("newsletters:issue_detail", args=[99999]))
         assert response.status_code == 404
 
+    def test_disabled_publication_renders_unavailable_for_issue(
+        self, client, publication, make_issue
+    ):
+        issue = make_issue(headline="Secret holiday edition")
+        publication.enabled = False
+        publication.save()
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert response.status_code == 200
+        assert b"temporarily unavailable" in response.content
+        # Issue metadata must not leak through the unavailable page.
+        assert b"Secret holiday edition" not in response.content
+        assert_no_store(response)
+
+    def test_issue_without_pdf_renders_fallback(self, client, publication):
+        # A row written without an attachment (bypassing form validation)
+        # must explain itself instead of rendering a viewer whose endpoint
+        # 404s.
+        issue = NewsletterIssue(
+            publication=publication,
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_PUBLISHED,
+        )
+        issue.save()
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert response.status_code == 200
+        assert b"No PDF is attached" in response.content
+        assert "data-pdf-url" not in response.content.decode()
+
     def test_private_issue_denied_to_anonymous(
         self, client, make_member, publication, make_issue
     ):
@@ -223,10 +275,93 @@ class TestIssueDetail:
         issue.save()
         reader = make_member("nlv-reader")
         client.force_login(reader)
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert response.status_code == 403
+        assert_no_store(response)
+
+    def test_editor_grants_do_not_cross_publications(self, client, make_member):
+        # A designated editor of publication B is NOT a newsletter manager
+        # of publication A: draft-preview gating (can_manage_newsletters)
+        # is scoped to issue.publication.
+        pub_a = NewsletterPublication.objects.create(
+            page=Page.objects.create(title="Alpha", slug="nlv-alpha"),
+            enabled=True,
+            display_name="Alpha",
+        )
+        page_b = Page.objects.create(title="Beta", slug="nlv-beta")
+        pub_b = NewsletterPublication.objects.create(
+            page=page_b, enabled=True, display_name="Beta"
+        )
+        draft_a = NewsletterIssue(
+            publication=pub_a, year=2025, month=12, edition_order=1
+        )
+        draft_a.pdf.save("draft-a.pdf", pdf_file())
+        draft_a.save()
+        draft_b = NewsletterIssue(
+            publication=pub_b, year=2025, month=12, edition_order=1
+        )
+        draft_b.pdf.save("draft-b.pdf", pdf_file())
+        draft_b.save()
+
+        editor_b = make_member("nlv-cross")
+        PageMemberPermission.objects.create(page=page_b, member=editor_b)
+        client.force_login(editor_b)
+
+        # A's draft stays closed to a non-manager of A...
         assert (
-            client.get(reverse("newsletters:issue_detail", args=[issue.pk])).status_code
+            client.get(
+                reverse("newsletters:issue_detail", args=[draft_a.pk])
+            ).status_code
             == 403
         )
+        assert (
+            client.get(reverse("newsletters:issue_pdf", args=[draft_a.pk])).status_code
+            == 403
+        )
+        # ...while the same member previews their own publication's draft.
+        assert (
+            client.get(
+                reverse("newsletters:issue_detail", args=[draft_b.pk])
+            ).status_code
+            == 200
+        )
+
+    def test_role_restricted_publication_denied_without_role(self, client, make_member):
+        # Issue detail and the PDF endpoint follow the same
+        # ancestor-chain page access rule as the landing page: a
+        # role-restricted anchor page denies non-role members on every
+        # issue route, not just the listing.
+        # Role permissions require a non-public page (Page.clean guards this).
+        page = Page.objects.create(
+            title="Restricted", slug="nlv-restricted", is_public=False
+        )
+        PageRolePermission.objects.create(page=page, role_name="director")
+        pub = NewsletterPublication.objects.create(
+            page=page, enabled=True, display_name="Restricted pub"
+        )
+        issue = NewsletterIssue(
+            publication=pub,
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_PUBLISHED,
+        )
+        issue.pdf.save("restr.pdf", pdf_file())
+        issue.save()
+        detail = reverse("newsletters:issue_detail", args=[issue.pk])
+        pdf_url = reverse("newsletters:issue_pdf", args=[issue.pk])
+
+        member = make_member("nlv-restr")
+        client.force_login(member)
+        assert client.get(detail).status_code == 302
+        assert client.get(pdf_url).status_code == 302
+
+        director = make_member("nlv-dir2")
+        director.director = True
+        director.save()
+        client.force_login(director)
+        assert client.get(detail).status_code == 200
+        assert client.get(pdf_url).status_code == 200
 
     def test_draft_preview_for_designated_editor(
         self, client, publication, make_member
@@ -290,17 +425,66 @@ class TestIssuePdf:
         assert response["X-Frame-Options"] == "SAMEORIGIN"
         assert response["Content-Security-Policy"] == "frame-ancestors 'self'"
         assert_no_store(response)
+        # The download filename is the basename only: the private storage
+        # path must never appear in the headers.
+        disposition = response["Content-Disposition"]
+        basename = issue.pdf.name.rsplit("/", 1)[-1]
+        assert f'filename="{basename}"' in disposition
+        if "/" in issue.pdf.name:
+            directory = issue.pdf.name.rsplit("/", 1)[0]
+            assert directory not in disposition
         # Streaming starts with the magic header; content is the stored bytes.
         assert b"".join(response.streaming_content).startswith(b"%PDF-")
 
     def test_non_pdf_content_rejected(self, client, publication):
         issue = NewsletterIssue(
-            publication=publication, year=2025, month=12, edition_order=1
+            publication=publication,
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_PUBLISHED,
         )
         issue.pdf.save("fake.pdf", pdf_file(content=b"PK\x03\x04not a pdf"))
         issue.save()
         response = client.get(reverse("newsletters:issue_pdf", args=[issue.pk]))
         assert response.status_code == 403
+        # The 403 carries the same security and privacy headers as the
+        # success stream: it must never become a sniffing/framing vector.
+        assert response["X-Content-Type-Options"] == "nosniff"
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        assert response["Content-Security-Policy"] == "frame-ancestors 'self'"
+        assert_no_store(response)
+
+    def test_missing_pdf_attachment_404s(self, client, publication):
+        # A row written without an attachment name (bypassing form
+        # validation) 404s instead of crashing or streaming nothing.
+        issue = NewsletterIssue(
+            publication=publication,
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_PUBLISHED,
+        )
+        issue.save()
+        assert not issue.pdf
+        response = client.get(reverse("newsletters:issue_pdf", args=[issue.pk]))
+        assert response.status_code == 404
+
+    def test_unreadable_storage_404s_and_logs(
+        self, client, publication, make_issue, caplog
+    ):
+        issue = make_issue()
+        with caplog.at_level("WARNING", logger="newsletters.views"):
+            with mock.patch(
+                "django.db.models.fields.files.FieldFile.open",
+                side_effect=OSError("bucket offline"),
+            ):
+                response = client.get(reverse("newsletters:issue_pdf", args=[issue.pk]))
+        assert response.status_code == 404
+        # The storage failure is logged for diagnosis...
+        assert "could not be opened" in caplog.text
+        # ...but never surfaced to the requester.
+        assert b"bucket offline" not in response.content
 
     def test_draft_pdf_403_for_regular_reader(self, client, make_member, publication):
         issue = NewsletterIssue(
@@ -370,10 +554,11 @@ class TestArchives:
             response = client.get(url)
             assert response.status_code == 200
             content = response.content.decode()
-            # Link-only everywhere: no viewer container or embed on any
-            # archive page.
+            # Link-only everywhere: no viewer include markup on any archive
+            # page (embeds are created client-side by the include's script,
+            # so the server-rendered markers are the container wiring).
             assert "data-pdf-url" not in content
-            assert "<embed" not in content
+            assert "pdf-viewer" not in content
         # The index links to years, the listings link to the issues.
         index = client.get(
             reverse("newsletters:archive_index", args=[publication.pk])
@@ -395,6 +580,7 @@ class TestArchives:
         )
         content = response.content.decode()
         assert content.index(str(second.pk)) < content.index(str(first.pk))
+        assert_no_store(response)
 
     def test_archive_year_excludes_drafts(self, client, publication, make_issue):
         make_issue(year=2025, month=1, headline="Visible")
@@ -410,6 +596,7 @@ class TestArchives:
         assert response.status_code == 200
         assert b"Visible" in response.content
         assert b"Hidden draft" not in response.content
+        assert_no_store(response)
 
     def test_archive_decade_bounds(self, client, publication, make_issue):
         make_issue(year=1991, month=5)
@@ -460,3 +647,22 @@ class TestUnknownPublication:
     def test_landing_404_for_unknown_pk(self, client):
         response = client.get(reverse("newsletters:publication_landing", args=[99999]))
         assert response.status_code == 404
+
+
+class TestMethodPolicy:
+    def test_post_is_rejected_with_405(self, client, publication, make_issue):
+        # Every reader route is @require_GET: a POST must be answered with
+        # 405 (and Allow), never executed or treated as a cacheable page.
+        issue = make_issue()
+        urls = (
+            reverse("newsletters:publication_landing", args=[publication.pk]),
+            reverse("newsletters:issue_detail", args=[issue.pk]),
+            reverse("newsletters:issue_pdf", args=[issue.pk]),
+            reverse("newsletters:archive_index", args=[publication.pk]),
+            reverse("newsletters:archive_year", args=[publication.pk, 2025]),
+            reverse("newsletters:archive_decade", args=[publication.pk, 2020]),
+        )
+        for url in urls:
+            response = client.post(url)
+            assert response.status_code == 405, url
+            assert response["Allow"] == "GET"

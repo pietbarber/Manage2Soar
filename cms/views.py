@@ -264,7 +264,8 @@ def cms_page(request, **kwargs):
         "subpages": subpages,
         "breadcrumbs": breadcrumbs,
         "has_documents": has_documents,
-        "pdf_documents": pdf_documents,
+        # Only the precomputed document_viewers wiring is passed: templates
+        # consume that list, never the raw pdf_documents queryset.
         "document_viewers": document_viewers,
         "page_has_role_restrictions": page.has_role_restrictions(),
         "page_required_roles": page_required_roles,
