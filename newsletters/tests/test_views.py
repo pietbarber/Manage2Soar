@@ -613,6 +613,24 @@ class TestArchives:
         assert "Turbulence in the Budget" in content
         assert "Ron Wagner earned his glider rating in four days." in content
 
+    def test_archive_year_listing_is_click_sortable(
+        self, client, publication, make_issue
+    ):
+        """The year listing is a tablesort table so readers can flip the
+        default newest-first order to chronological."""
+        make_issue(year=2025, month=1, edition_order=1, headline="January")
+        make_issue(year=2025, month=3, edition_order=2, headline="March")
+        response = client.get(
+            reverse("newsletters:archive_year", args=[publication.pk, 2025])
+        )
+        content = response.content.decode()
+        # tablesort-init.js initialises any table carrying the "sort" class.
+        assert 'class="table table-hover align-top sort"' in content
+        # Zero-padded year-month-edition keys sort chronologically under
+        # tablesort's default string comparison, unlike the month-name text.
+        assert 'data-sort="2025-01-001"' in content
+        assert 'data-sort="2025-03-002"' in content
+
     def test_archive_year_excludes_drafts(self, client, publication, make_issue):
         make_issue(year=2025, month=1, headline="Visible")
         make_issue(
