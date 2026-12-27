@@ -1594,8 +1594,8 @@ class Logsheet(models.Model):
       grounding issue when it is overdue.
     - A 100-hour check is made for each glider flown that day that requires
       the inspection, using its ``initial_hours`` plus the flight time logged
-      up to this date. Its warning threshold is a literal 10 hours in the
-      code, not the constant.
+      up to this date. It uses the same ``MAINTENANCE_WARNING_HOURS``
+      warning threshold and grounds the glider when the inspection is overdue.
     - Each ``AircraftMeister`` of an aircraft with an unresolved issue on
       this logsheet gets an in-app notification, unless an identical
       undismissed one already exists.
@@ -1774,7 +1774,7 @@ class Logsheet(models.Model):
                 ) / Decimal(3600)
                 due = g.next_100hr_due
                 hours_to_due = due - cum_hours
-                if hours_to_due <= 10 and hours_to_due > 0:
+                if hours_to_due <= MAINTENANCE_WARNING_HOURS and hours_to_due > 0:
                     MaintenanceIssue.objects.get_or_create(
                         glider=g,
                         logsheet=self,
@@ -1894,7 +1894,10 @@ class TowplaneChargeScheme(models.Model):
 
     is_active = models.BooleanField(
         default=True,
-        help_text="If unchecked, falls back to global TowRate system",
+        help_text=(
+            "If unchecked, no tow price is calculated for this towplane's tows; "
+            "there is no fallback rate. Free and waived tows are still $0."
+        ),
         db_index=True,
     )
 
@@ -2550,9 +2553,10 @@ class MaintenanceIssue(models.Model):
     also raised automatically by ``Logsheet.save`` at finalization.
 
     ``save()`` overwrites ``report_date`` with the logsheet's date whenever a
-    logsheet is linked, and otherwise defaults it to the current date in UTC
-    (``timezone.now().date()``). The model does not require an aircraft; the
-    report form does.
+    logsheet is linked. Otherwise an empty ``report_date`` defaults to the
+    current date in the club's configured timezone (``get_club_today()``,
+    which is the UTC date when no timezone is configured) and a supplied one
+    is kept. The model does not require an aircraft; the report form does.
 
     Saving also notifies people through signals in ``logsheet/signals.py``:
     the aircraft's meisters when an issue is created (e-mail and in-app) or
@@ -2562,13 +2566,15 @@ class MaintenanceIssue(models.Model):
     """
 
     def save(self, *args, **kwargs):
-        from django.utils import timezone
+        # Imported here, as the other siteconfig imports in this module are.
+        from siteconfig.timezone_utils import get_club_today
 
-        # Set report_date to logsheet.log_date if available, else today
+        # Set report_date to logsheet.log_date if available, else the club's
+        # local date (not the UTC date, which differs around midnight).
         if self.logsheet and self.logsheet.log_date:
             self.report_date = self.logsheet.log_date
         elif not self.report_date:
-            self.report_date = timezone.now().date()
+            self.report_date = get_club_today()
         super().save(*args, **kwargs)
 
     glider = models.ForeignKey(
