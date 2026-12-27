@@ -256,18 +256,35 @@ class NewsletterIssue(models.Model):
         for stored files as well as freshly uploaded ones. Returns False (it
         does not raise) when no file is attached or the file cannot be read,
         so callers can treat it as a validation predicate.
+
+        Ownership of the underlying file object dictates cleanup: a stored
+        (committed) file is peeked through a stream this method opens and
+        closes itself, while a freshly assigned, uncommitted upload belongs
+        to the caller. The caller's upload is rewound before and after the
+        peek but never closed, so ``instance.save()`` can still write it to
+        storage afterwards (e.g. replacing the PDF on a published issue
+        through a ModelForm, whose ``_post_clean()`` runs this check).
         """
-        if not self.pdf:
+        if not self.pdf or self.pdf.name is None:
             return False
         try:
-            self.pdf.open("rb")
+            if self.pdf._committed:
+                # Stored file: open a stream we own and are responsible for
+                # closing. (FieldFile.close() would also close the underlying
+                # uploaded file for uncommitted FieldFiles, which is why the
+                # uncommitted branch below avoids FieldFile.open/close.)
+                with self.pdf.storage.open(self.pdf.name, "rb") as handle:
+                    return handle.read(5) == b"%PDF-"
+            # Uncommitted upload: rewind, peek, rewind again so the object is
+            # left open and positioned for the subsequent storage save.
+            upload = self.pdf.file
+            upload.seek(0)
             try:
-                header = self.pdf.read(5)
+                return upload.read(5) == b"%PDF-"
             finally:
-                self.pdf.close()
+                upload.seek(0)
         except (OSError, ValueError):
             return False
-        return header == b"%PDF-"
 
     @classmethod
     def next_edition_order(cls, publication, year, month):

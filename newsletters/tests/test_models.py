@@ -7,9 +7,11 @@ identity constraints.
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.core.files import File
 from django.core.files.base import ContentFile
 from django.core.files.storage import StorageHandler, storages
 from django.core.files.storage.handler import InvalidStorageError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 
@@ -115,6 +117,61 @@ class TestNewsletterIssueValidation:
         duplicate.pdf.save("dup.pdf", pdf_file(), save=False)
         with pytest.raises(IntegrityError), transaction.atomic():
             duplicate.save()
+
+
+class TestPdfReplacementOnPublishedIssue:
+    """Regression cover for the published-issue upload-closing bug.
+
+    A ModelForm's ``_post_clean()`` assigns the freshly uploaded file to the
+    instance and only then runs model ``clean()``; for a published issue the
+    magic-header check reads that same, still-uncommitted upload. Validating
+    must leave the caller-owned upload open and rewound so ``instance.save()``
+    can persist it afterwards (review finding on PR #1266).
+    """
+
+    @pytest.mark.parametrize("upload_kind", ["in-memory", "temp-file"])
+    def test_replacing_pdf_keeps_upload_saveable(
+        self, publication, make_member, tmp_path, upload_kind
+    ):
+        issue = NewsletterIssue(publication=publication, year=2025, month=8)
+        issue.pdf.save("august.pdf", pdf_file(b"%PDF-1.7 original"))
+        issue.save()
+        issue.publish(make_member(f"ed-{upload_kind}"))
+
+        replacement = b"%PDF-1.7 replacement edition"
+        if upload_kind == "in-memory":
+            upload = SimpleUploadedFile(
+                "august-v2.pdf", replacement, content_type="application/pdf"
+            )
+        else:
+            upload_path = tmp_path / "august-v2.pdf"
+            upload_path.write_bytes(replacement)
+            upload = File(upload_path.open("rb"), name="august-v2.pdf")
+
+        # Mirror ModelForm._post_clean(): the upload is assigned before
+        # clean() runs, so validation sees an uncommitted FieldFile.
+        issue.pdf = upload
+        issue.clean()
+
+        # The caller-owned upload must survive validation untouched.
+        assert not upload.closed
+
+        issue.save()
+        issue.refresh_from_db()
+        with issue.pdf.storage.open(issue.pdf.name, "rb") as stored:
+            assert stored.read() == replacement
+
+    @pytest.mark.parametrize("content", [b"%PDF-1.7 ok", b"PK\x03\x04not a pdf"])
+    def test_magic_header_check_leaves_upload_position_reset(
+        self, publication, content
+    ):
+        # The peek must rewind the upload even when the header check fails,
+        # so the storage save writes the full file from offset 0.
+        issue = NewsletterIssue(publication=publication, year=2025, month=9)
+        upload = SimpleUploadedFile("september.pdf", content)
+        issue.pdf = upload
+        issue.pdf_has_magic_header()
+        assert upload.tell() == 0
 
 
 class TestEditionOrdering:
