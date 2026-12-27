@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from duty_roster.management.commands.notify_aging_logsheets import (
@@ -264,6 +264,9 @@ class TestLateSPRsCommand(TransactionTestCase):
         mock_send.assert_not_called()
 
 
+# The report is not sent while e-mail dev mode is on, and a developer's .env
+# may turn it on.
+@override_settings(EMAIL_DEV_MODE=False)
 class TestDutyDelinquentsCommand(TestCase):
     """Test the duty delinquents report command."""
 

@@ -12,7 +12,10 @@ from siteconfig.models import MembershipStatus, SiteConfiguration
 
 
 @pytest.mark.django_db
-def test_report_duty_delinquents_uses_club_local_date_cutoff(monkeypatch):
+def test_report_duty_delinquents_uses_club_local_date_cutoff(monkeypatch, settings):
+    # The report is not sent while e-mail dev mode is on, and a developer's
+    # .env may turn it on.
+    settings.EMAIL_DEV_MODE = False
     SiteConfiguration.objects.create(
         club_name="Test Soaring Club",
         club_nickname="Test Club",
