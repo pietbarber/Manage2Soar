@@ -66,14 +66,21 @@
                                     <button type="submit" class="btn btn-sm btn-success">Publish</button>
                                 </form>
                             {% endif %}
-                            {% comment %} Move buttons: "newer" = earlier in this list (list is newest-first). {% endcomment %}
+                            {% comment %}
+                            Move buttons: "newer" = earlier in this list
+                            (list is newest-first). The arrows only swap
+                            editions within the issue's (year, month)
+                            group, so they are disabled when the view
+                            reports no adjacent edition to swap with.
+                            {% endcomment %}
                             <form method="post"
                                   action="{% url 'newsletters:issue_move' issue.pk %}"
                                   class="d-inline">
                                 {% csrf_token %}
                                 <input type="hidden" name="direction" value="newer">
                                 <button type="submit" class="btn btn-sm btn-outline-secondary"
-                                        title="Move to a newer position in its month">&uarr;</button>
+                                        {% if not issue.has_newer %}disabled aria-disabled="true" {% endif %}
+                                        title="{% if issue.has_newer %}Reorder among this month's editions{% elif issue.solo_edition %}Only edition this month{% else %}Already the newest edition this month{% endif %}">&uarr;</button>
                             </form>
                             <form method="post"
                                   action="{% url 'newsletters:issue_move' issue.pk %}"
@@ -81,7 +88,8 @@
                                 {% csrf_token %}
                                 <input type="hidden" name="direction" value="older">
                                 <button type="submit" class="btn btn-sm btn-outline-secondary"
-                                        title="Move to an older position in its month">&darr;</button>
+                                        {% if not issue.has_older %}disabled aria-disabled="true" {% endif %}
+                                        title="{% if issue.has_older %}Reorder among this month's editions{% elif issue.solo_edition %}Only edition this month{% else %}Already the oldest edition this month{% endif %}">&darr;</button>
                             </form>
                         </td>
                     </tr>
