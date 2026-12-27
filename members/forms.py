@@ -3,8 +3,9 @@
 ``MemberProfilePhotoForm.save`` replaces an uploaded photo with the output of
 ``generate_profile_thumbnails`` (a resized original plus medium and small
 thumbnails) and, when committing, saves the member with ``update_fields``
-limited to the photo fields. An image the processor rejects raises
-``ValidationError`` from ``save``, so callers have to handle it there.
+limited to the photo fields. The processing runs during validation
+(``clean_profile_photo``), so an image the processor rejects is a field error
+on ``profile_photo`` and nothing has been written to storage for it.
 
 ``DirectRecipientPasswordResetForm`` and ``PasswordResetConfirmForm`` are the
 form classes of the two password-reset views in ``members.views``; the second
@@ -20,6 +21,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import PasswordResetForm
 from django.contrib.auth.forms import SetPasswordForm as AuthSetPasswordForm
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import UploadedFile
 from django.core.mail import EmailMultiAlternatives
 from django.template import loader
 from tinymce.widgets import TinyMCE
@@ -28,7 +30,11 @@ from utils.email import enforce_noreply_from_email
 
 from .email_identity import email_matches, normalize_email
 from .models import Biography, EmergencyContact, Member, SafetyReport
-from .utils.image_processing import generate_profile_thumbnails
+from .utils.image_processing import (
+    ImageRejectedError,
+    InvalidImageError,
+    generate_profile_thumbnails,
+)
 
 #########################
 # MemberProfilePhotoForm Class
@@ -47,49 +53,70 @@ class MemberProfilePhotoForm(forms.ModelForm):
         model = Member
         fields = ["profile_photo"]
 
+    # Set by clean_profile_photo when a new photo passes processing.
+    _thumbnails = None
+
+    def clean_profile_photo(self):
+        """Process a newly uploaded photo, so a rejected one is a field error.
+
+        The three sizes are generated here and kept for ``save``. Doing it
+        during validation means a photo the processor rejects never reaches
+        storage and the member's existing photo is left as it was.
+        """
+        self._thumbnails = None
+        photo = self.cleaned_data.get("profile_photo")
+        if not isinstance(photo, UploadedFile):
+            return photo
+        try:
+            self._thumbnails = generate_profile_thumbnails(photo)
+        except InvalidImageError:
+            # The exception text comes from the imaging library; log it and
+            # show the member a message without those details.
+            logging.getLogger(__name__).warning(
+                "Profile photo could not be processed "
+                "(member=%s, size=%s, content_type=%s)",
+                self.instance.pk,
+                photo.size,
+                photo.content_type,
+                exc_info=True,
+            )
+            raise ValidationError(
+                "This image could not be processed. Please choose a different photo."
+            )
+        except ImageRejectedError as e:
+            # This message is written for the member to read.
+            raise ValidationError(str(e))
+        # Any other error is unexpected and is left to propagate.
+        return photo
+
     def save(self, commit=True):
         """
-        Save the profile photo and generate thumbnails.
+        Save the profile photo and its thumbnails.
 
-        Generates both medium (200x200) and small (64x64) square thumbnails
-        for efficient display in member lists and navigation.
+        Stores the resized original with the medium (200x200) and small
+        (64x64) square thumbnails that ``clean_profile_photo`` generated.
         """
         instance = super().save(commit=False)
 
-        # Check if a new photo was uploaded
-        if "profile_photo" in self.changed_data and self.cleaned_data.get(
-            "profile_photo"
-        ):
+        if self._thumbnails:
             uploaded_file = self.cleaned_data["profile_photo"]
 
-            try:
-                # Generate all image sizes
-                thumbnails = generate_profile_thumbnails(uploaded_file)
+            # Replace the upload with the processed version for consistency
+            instance.profile_photo.save(
+                uploaded_file.name, self._thumbnails["original"], save=False
+            )
 
-                # Save original (it's already handled by the form, but we use
-                # the processed version for consistency)
-                instance.profile_photo.save(
-                    uploaded_file.name, thumbnails["original"], save=False
-                )
-
-                # Save medium thumbnail (upload path function adds directory prefix)
-                instance.profile_photo_medium.save(
-                    uploaded_file.name, thumbnails["medium"], save=False
-                )
-
-                # Save small thumbnail (upload path function adds directory prefix)
-                instance.profile_photo_small.save(
-                    uploaded_file.name, thumbnails["small"], save=False
-                )
-            except ValueError as e:
-                # Re-raise as validation error so it shows in form
-                raise ValidationError(str(e))
+            # Upload path functions add the directory prefix
+            instance.profile_photo_medium.save(
+                uploaded_file.name, self._thumbnails["medium"], save=False
+            )
+            instance.profile_photo_small.save(
+                uploaded_file.name, self._thumbnails["small"], save=False
+            )
 
         if commit and self.changed_data:
             update_fields = ["profile_photo"]
-            if "profile_photo" in self.changed_data and self.cleaned_data.get(
-                "profile_photo"
-            ):
+            if self._thumbnails:
                 update_fields.extend(["profile_photo_medium", "profile_photo_small"])
             instance.save(update_fields=update_fields)
 
