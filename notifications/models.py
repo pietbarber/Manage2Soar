@@ -3,7 +3,8 @@
 Other apps create ``Notification`` rows directly. This app stores them,
 shows them to the member (``context_processors`` and ``views``) and purges
 old ones (the ``cleanup_old_notifications`` command). Both display paths
-get their rows from ``NotificationQuerySet.for_display``.
+call ``services.get_display_notifications``, which gets its rows from
+``NotificationQuerySet.for_display``.
 """
 
 from datetime import timedelta
@@ -48,9 +49,10 @@ class Notification(models.Model):
     currently set. ``contact_submission`` optionally ties the notification to
     a ``cms.VisitorContact`` submission.
 
-    Member-facing lists should use ``Notification.objects.for_display(user)``,
-    which returns that member's undismissed notifications from the last
-    ``DISPLAY_WINDOW_DAYS`` days.
+    Member-facing lists should use ``services.get_display_notifications(user)``.
+    It builds on ``Notification.objects.for_display(user)``, which returns that
+    member's undismissed notifications from the last ``DISPLAY_WINDOW_DAYS``
+    days.
     """
 
     user = models.ForeignKey(

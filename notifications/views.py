@@ -1,7 +1,8 @@
 """Views for listing and dismissing a member's own notifications.
 
 Both views are wrapped in ``members.decorators.active_member_required``.
-Dismissal is POST-only, is limited to the requesting user's own
+The list shows ``services.get_display_notifications``, the same set as the
+page-top block. Dismissal is POST-only, is limited to the requesting user's own
 notifications, and redirects back to the referring page when that is on
 the request's host, otherwise to ``/``.
 """
@@ -13,11 +14,12 @@ from django.views.decorators.http import require_POST
 from members.decorators import active_member_required
 
 from .models import Notification
+from .services import get_display_notifications
 
 
 @active_member_required
 def notifications_list(request):
-    notifications = Notification.objects.for_display(request.user)
+    notifications = get_display_notifications(request.user)
     return render(
         request,
         "notifications/notifications_list.html",

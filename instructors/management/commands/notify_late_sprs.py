@@ -13,7 +13,7 @@ Things to know before changing it:
   instructor who still has an overdue report, whatever earlier runs sent.
 - The notification text is a literal here and has to keep containing
   ``OVERDUE_SPR_NOTIFICATION_FRAGMENT``, which is how
-  ``instructors.signals`` and ``notifications.context_processors`` recognise
+  ``instructors.signals`` and ``notifications.services`` recognise
   these reminders.
 - The notification is created after ``send_mail`` returns. If the send
   raises, the error is logged, no notification is created for that
