@@ -518,6 +518,23 @@ class TestEditFormRendersWithExistingPdf:
         self.assert_no_storage_url(response, issue)
         assert 'type="file"' in response.content.decode()
 
+    def test_publication_admin_change_form_uses_tinymce(
+        self, client, users, publication
+    ):
+        """The interim admin matches the web config UI: intro_content is
+        edited with the same minimal TinyMCE widget, not a bare textarea."""
+        client.force_login(users["superuser"])
+        response = client.get(
+            reverse(
+                "admin:newsletters_newsletterpublication_change",
+                args=[publication.pk],
+            )
+        )
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "tinymce" in content.lower()
+        assert 'id="id_intro_content"' in content
+
 
 class TestPublishUnpublish:
     def test_write_actions_are_post_only(self, client, users, publication, make_issue):
