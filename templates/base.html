@@ -418,6 +418,23 @@
                 <i class="fas fa-check-circle me-1"></i> What's needed for checkride?
               </a></li>
               {% endif %}
+              {# Editorial links for newsletter managers/editors and webmasters. #}
+              {# Each link is guarded on its own: a webmaster with no publications #}
+              {# yet gets Configure (where one is created) but not Manage. #}
+              {% newsletter_manage_nav user as newsletter_manage %}
+              {% if newsletter_manage.manage_url or newsletter_manage.configure_url %}
+              <li><hr class="dropdown-divider"></li>
+              {% endif %}
+              {% if newsletter_manage.manage_url %}
+              <li><a class="dropdown-item" href="{{ newsletter_manage.manage_url }}">
+                <i class="bi bi-newspaper me-1"></i> Manage Newsletters
+              </a></li>
+              {% endif %}
+              {% if newsletter_manage.configure_url %}
+              <li><a class="dropdown-item" href="{{ newsletter_manage.configure_url }}">
+                <i class="bi bi-gear me-1"></i> Configure Newsletters
+              </a></li>
+              {% endif %}
               {% if role_access.admin %}
               <li><hr class="dropdown-divider"></li>
               <li><a class="dropdown-item" href="{% url 'admin:index' %}">Admin Interface</a></li>

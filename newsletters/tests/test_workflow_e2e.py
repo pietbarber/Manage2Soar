@@ -316,3 +316,52 @@ def test_navbar_entry_tracks_enabled_publication(
     pub.enabled = False
     pub.save()
     assert landing.encode() not in client.get(url).content
+
+
+def test_user_bubble_newsletter_links_track_rights(
+    client, crew, anchor_page, legacy_page
+):
+    """The user bubble shows Manage to editors, Configure to webmasters.
+
+    A designated editor gets only "Manage Newsletters"; the webmaster
+    gets both. Directors and ordinary members get neither, and the
+    webmaster-only Configure entry appears even before any publication
+    exists (that is where one gets created).
+    """
+    url = f"/cms/{LEGACY_SLUG}/"  # a base.html-rendered page
+    # Full href needles: the configure URL contains the manage URL as a
+    # prefix, so a bare URL substring would match both entries.
+    manage_href = ('href="%s">' % reverse("newsletters:manage_hub")).encode()
+    configure_href = ('href="%s">' % reverse("newsletters:configure_list")).encode()
+
+    # Before any publication exists the webmaster still sees Configure...
+    client.force_login(crew.webmaster)
+    content = client.get(url).content
+    assert configure_href in content
+    # ...but not Manage: there is nothing to manage yet.
+    assert manage_href not in content
+
+    pub = NewsletterPublication.objects.create(
+        page=anchor_page, enabled=True, display_name="Skylines"
+    )
+    PageMemberPermission.objects.create(page=pub.page, member=crew.editor)
+
+    # The designated editor gets Manage only -- configuration is
+    # webmaster territory.
+    client.force_login(crew.editor)
+    content = client.get(url).content
+    assert manage_href in content
+    assert configure_href not in content
+
+    # Webmasters now see both entries.
+    client.force_login(crew.webmaster)
+    content = client.get(url).content
+    assert manage_href in content
+    assert configure_href in content
+
+    # Neither officer flag nor plain membership confers newsletter rights.
+    for user in (crew.director, crew.member):
+        client.force_login(user)
+        content = client.get(url).content
+        assert manage_href not in content
+        assert configure_href not in content

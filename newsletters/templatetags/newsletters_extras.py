@@ -1,14 +1,17 @@
-"""Template helpers for the newsletter navigation entry (issue #1235, PR 5).
+"""Template helpers for the newsletter navigation entries (issue #1235).
 
 The navbar shows a single "Newsletter" shortcut to the first enabled
-publication's landing page. Reader views re-check page access on every
-request, so the link is safe to render for any audience the anchor page
-allows -- visibility of the *link* is not an access decision.
+publication's landing page, plus manage/configure entries in the user
+bubble for people with editorial rights. Reader views re-check page
+access on every request, so the link is safe to render for any audience
+the anchor page allows -- visibility of the *link* is not an access
+decision.
 """
 
 from django import template
 from django.urls import reverse
 
+from newsletters.authorization import can_configure_newsletters, can_manage_newsletters
 from newsletters.models import NewsletterPublication
 
 register = template.Library()
@@ -29,3 +32,30 @@ def newsletter_landing_url():
     if publication is None:
         return ""
     return reverse("newsletters:publication_landing", args=[publication.pk])
+
+
+@register.simple_tag
+def newsletter_manage_nav(user):
+    """Return the user-bubble management links visible to ``user``.
+
+    A dict with two keys: ``manage_url`` (the management hub, shown when
+    the user can manage at least one publication) and ``configure_url``
+    (the webmaster-only configuration list). Empty strings mean "hide
+    this entry", so the template never shows a link the user cannot use.
+
+    The per-publication editor check runs one query per publication; the
+    club runs a handful, and superusers/webmasters short-circuit before
+    any page-permission lookup. Like the landing shortcut, this is a
+    hint only: every target re-checks access per request.
+    """
+    manage_url = ""
+    configure_url = ""
+    if user is not None and getattr(user, "is_authenticated", False):
+        publications = NewsletterPublication.objects.select_related("page")
+        if any(
+            can_manage_newsletters(user, publication) for publication in publications
+        ):
+            manage_url = reverse("newsletters:manage_hub")
+        if can_configure_newsletters(user):
+            configure_url = reverse("newsletters:configure_list")
+    return {"manage_url": manage_url, "configure_url": configure_url}
