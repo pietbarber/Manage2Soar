@@ -15,7 +15,8 @@ Modes (dry-run default, per repo convention):
 - ``--apply``: imports each record in its own transaction; a copied storage
   object is cleaned up best-effort when its database work fails.
 - ``--rollback-batch <label>``: deletes the batch's unedited issues and the
-  copies made for them; issues edited since import are reported and kept.
+  copies made for them; issues edited or reordered since import are reported
+  and kept (each candidate is re-checked under a row lock before deletion).
   Requires ``--apply`` to actually delete (without it, rollback previews).
 
 Inventory JSON format::
@@ -75,7 +76,6 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Max
 from django.utils import timezone
 
 from newsletters.models import (
@@ -84,7 +84,6 @@ from newsletters.models import (
     NewsletterIssueSource,
     NewsletterPublication,
 )
-from utils.upload_entropy import upload_newsletter_pdf
 
 _YEAR_RANGE = range(1900, 2101)
 
@@ -105,16 +104,20 @@ _CORRECTION_KEYS = {
 def _has_editorial_changes(issue):
     """True when an issue has been edited since the import created it.
 
-    ``apply_edits`` stamps ``updated_by``; any other save (ORM, shell,
-    future admin) bumps ``updated_at`` past creation. Both signals together
-    catch editorial corrections without false positives from the import
+    ``apply_edits`` stamps ``updated_by``; ``move()`` stamps both swapped
+    rows explicitly (its ``QuerySet.update()`` never fires ``auto_now``);
+    any other save (ORM, shell, future admin) bumps ``updated_at`` past
+    creation. Both signals together catch editorial corrections -- metadata
+    edits and reordering alike -- without false positives from the import
     itself (which never sets ``updated_by`` and saves once).
 
     The timestamp signal needs a threshold: ``created_at`` (``auto_now_add``)
     and ``updated_at`` (``auto_now``) are separate ``timezone.now()`` calls
     within the same INSERT, so a freshly imported row can already carry an
     ``updated_at`` microseconds ahead of ``created_at``. Import jitter is
-    far below a second; a genuine later edit is not.
+    far below a second; a genuine later edit is not. New editorial mutation
+    paths must stamp ``updated_at`` (and ``updated_by`` when the actor is
+    known) so this predicate keeps seeing them.
     """
     if issue.updated_by_id is not None:
         return True
@@ -209,8 +212,10 @@ class Command(BaseCommand):
             # A dry run must not write, so a label without --apply is a mistake.
             raise CommandError("--batch requires --apply (a dry run writes nothing).")
 
-        # Per-(year, month) planned maxima keep dry-run edition-order reports
-        # consistent when several records lack an explicit edition_order.
+        # Per-(year, month) sets of occupied edition orders (database rows
+        # plus orders already claimed by earlier records in this run) keep
+        # dry-run reports consistent with what apply would assign, including
+        # explicit orders reserved by earlier records.
         planned = {}
         results = {
             "imported": 0,
@@ -340,31 +345,28 @@ class Command(BaseCommand):
         year, month = metadata["year"], metadata["month"]
 
         if not apply_changes:
-            # Dry run: mirror the apply-time assignment with a planned
-            # counter so multi-edition inventories report distinct orders.
-            # next_edition_order() locks the publication row and cannot run
-            # outside a transaction, so the dry path uses a plain max read.
+            # Dry run: mirror apply-time assignment against a per-month set
+            # of occupied orders. next_edition_order() locks the publication
+            # row and cannot run outside a transaction, so the dry path reads
+            # the database rows once and then accounts for each successful
+            # planned record -- explicit orders included -- so an explicit
+            # order is reserved for later records (explicit or automatic)
+            # exactly as the insert would reserve it at apply time.
+            key = (year, month)
+            if key not in planned:
+                planned[key] = set(
+                    NewsletterIssue.objects.filter(
+                        publication=publication, year=year, month=month
+                    ).values_list("edition_order", flat=True)
+                )
+            occupied = planned[key]
             if merged.get("edition_order") is None:
-                key = (year, month)
-                if key not in planned:
-                    db_max = (
-                        NewsletterIssue.objects.filter(
-                            publication=publication, year=year, month=month
-                        ).aggregate(m=Max("edition_order"))["m"]
-                        or 0
-                    )
-                    planned[key] = db_max
-                planned[key] += 1
-                edition_order = planned[key]
+                # Mirrors next_edition_order(): one past the highest order
+                # occupied in the database or planned earlier in this run.
+                edition_order = max(occupied, default=0) + 1
             else:
                 edition_order = int(merged["edition_order"])
-                clash = NewsletterIssue.objects.filter(
-                    publication=publication,
-                    year=year,
-                    month=month,
-                    edition_order=edition_order,
-                ).exists()
-                if clash:
+                if edition_order in occupied:
                     return (
                         "ERROR",
                         f"{ident}: edition_order {edition_order} already taken "
@@ -376,14 +378,36 @@ class Command(BaseCommand):
                 )
             except CommandError as exc:
                 return ("ERROR", f"{ident}: {exc}")
+            occupied.add(edition_order)
             return (
                 "WOULD IMPORT",
                 f"{ident}: {year}-{month:02d} #{edition_order} would be copied and imported.",
             )
 
-        dest_name = None
-        with transaction.atomic():
-            try:
+        # Stage the private copy before any database work. save=False keeps
+        # the insert out of the FileField save so full_clean() and the
+        # provenance row are validated together below, and passing the
+        # original basename lets upload_to run exactly once;
+        # instance.pdf.name then holds the object actually stored, which is
+        # what compensation deletes if the database work fails.
+        instance = NewsletterIssue(
+            publication=publication,
+            year=year,
+            month=month,
+            status=NewsletterIssue.STATUS_PUBLISHED,
+            published_at=timezone.now(),
+        )
+        self._apply_metadata(instance, metadata)
+        try:
+            instance.pdf.save(
+                os.path.basename(record["object_key"]), ContentFile(data), save=False
+            )
+        except Exception as exc:
+            # No row exists yet, so only the copy attempt can have failed.
+            return ("ERROR", f"{ident}: could not copy to private storage: {exc}")
+        stored_name = instance.pdf.name
+        try:
+            with transaction.atomic():
                 if merged.get("edition_order") is None:
                     # The insert must happen in the same transaction as the
                     # lock next_edition_order() takes on the publication row.
@@ -403,21 +427,7 @@ class Command(BaseCommand):
                             f"edition_order {edition_order} already taken "
                             f"for {year}-{month:02d}."
                         )
-                instance = NewsletterIssue(
-                    publication=publication,
-                    year=year,
-                    month=month,
-                    status=NewsletterIssue.STATUS_PUBLISHED,
-                    published_at=timezone.now(),
-                )
-                # upload_newsletter_pdf keys by publication pk and year/month;
-                # the unsaved instance already carries publication_id.
-                dest_name = upload_newsletter_pdf(
-                    instance, os.path.basename(record["object_key"])
-                )
-                self._apply_metadata(instance, metadata)
                 instance.edition_order = edition_order
-                instance.pdf.save(dest_name, ContentFile(data))
                 instance.full_clean()
                 instance.save()
                 NewsletterIssueSource.objects.create(
@@ -429,12 +439,16 @@ class Command(BaseCommand):
                     cms_page_slug=record.get("cms_page_slug", "") or "",
                     content_sha256=digest,
                 )
-            except Exception as exc:
-                # Never leave an orphaned copy behind when the DB work fails.
-                if dest_name:
-                    with contextlib.suppress(Exception):
-                        storages["newsletters"].delete(dest_name)
-                return ("ERROR", f"{ident}: {exc}")
+        except Exception as exc:
+            # The transaction rolled back, so no issue or provenance row was
+            # committed; the only residue is the storage copy, deleted here
+            # against the name actually stored. Caught outside atomic() so a
+            # failure can never leave a partially imported row committed.
+            # (stored_name is always set once the save() above succeeded.)
+            if stored_name:
+                with contextlib.suppress(Exception):
+                    storages["newsletters"].delete(stored_name)
+            return ("ERROR", f"{ident}: {exc}")
         return (
             "IMPORTED",
             f"{ident}: copied and imported as {year}-{month:02d} #{edition_order}.",
@@ -448,7 +462,12 @@ class Command(BaseCommand):
         """Delete a batch's unedited issues and their private-storage copies.
 
         Without ``--apply`` this only previews. Issues edited since import
-        are reported and kept -- rollback never destroys editorial work.
+        are reported and kept -- rollback never destroys editorial work;
+        reordering counts as editorial because ``NewsletterIssue.move``
+        stamps both swapped rows. Under ``--apply`` each candidate is
+        re-read under a row lock and re-checked immediately before deletion,
+        so an edit (or reorder) racing the rollback cannot be destroyed;
+        its storage copy is deleted only after the row delete commits.
         Retired-but-kept replaced PDFs (``RetiredNewsletterPDF`` rows) of a
         deleted issue are left in storage for the usual purge to handle,
         since their rows cascade away with the issue.
@@ -463,31 +482,51 @@ class Command(BaseCommand):
         deleted = preserved = 0
         for source in batch.sources.select_related("issue"):
             issue = source.issue
-            if _has_editorial_changes(issue):
-                self.stdout.write(
-                    self.style.WARNING(
-                        f"issue {issue.pk} ({issue}): edited since import; "
-                        "kept (not destroyed)."
-                    )
-                )
-                preserved += 1
-                continue
             if apply_changes:
-                # The copy was made by the import and is normally referenced
-                # only by this issue; check anyway before deleting.
-                name = issue.pdf.name
-                if (
-                    name
-                    and not NewsletterIssue.objects.filter(pdf=name)
-                    .exclude(pk=issue.pk)
-                    .exists()
-                ):
+                # Lock and re-read: the pre-lock copy may be stale, and the
+                # edited-since-import check must see the latest stamps.
+                with transaction.atomic():
+                    issue = NewsletterIssue.objects.select_for_update().get(
+                        pk=source.issue_id
+                    )
+                    if _has_editorial_changes(issue):
+                        self.stdout.write(
+                            self.style.WARNING(
+                                f"issue {issue.pk} ({issue}): edited since "
+                                "import; kept (not destroyed)."
+                            )
+                        )
+                        preserved += 1
+                        continue
+                    pdf_name = issue.pdf.name
+                    referenced = (
+                        bool(pdf_name)
+                        and NewsletterIssue.objects.filter(pdf=pdf_name)
+                        .exclude(pk=issue.pk)
+                        .exists()
+                    )
+                    # Cascades to this issue's source rows.
+                    issue.delete()
+                if pdf_name and not referenced:
+                    # The copy was made by the import and is normally
+                    # referenced only by this issue; delete it best-effort
+                    # now that the row delete is committed.
                     with contextlib.suppress(Exception):
-                        storages["newsletters"].delete(name)
-                issue.delete()  # cascades to this issue's source rows.
-            deleted += 1
-            verb = "deleted" if apply_changes else "would be deleted"
-            self.stdout.write(f"issue {issue.pk} ({issue}): {verb}.")
+                        storages["newsletters"].delete(pdf_name)
+                deleted += 1
+                self.stdout.write(f"issue {issue.pk} ({issue}): deleted.")
+            else:
+                if _has_editorial_changes(issue):
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"issue {issue.pk} ({issue}): edited since import; "
+                            "kept (not destroyed)."
+                        )
+                    )
+                    preserved += 1
+                else:
+                    self.stdout.write(f"issue {issue.pk} ({issue}): would be deleted.")
+                    deleted += 1
 
         if apply_changes:
             batch.delete()
