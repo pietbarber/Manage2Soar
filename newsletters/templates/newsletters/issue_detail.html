@@ -31,11 +31,13 @@
         <div class="mb-4">{{ issue.summary|safe }}</div>
     {% endif %}
 
-    {# Viewer shown expanded on the issue page (issue #1235). The embed and
-       download link always point at the access-controlled PDF endpoint;
-       direct storage URLs are never rendered. Gated on issue.pdf so an
-       anomalous row without an attachment explains itself instead of
-       rendering a viewer whose endpoint 404s. #}
+    {# Viewer shown expanded on the issue page (issue #1235). #}
+    {% comment %}
+    The embed and download link always point at the access-controlled PDF
+    endpoint; direct storage URLs are never rendered. Gated on issue.pdf so
+    an anomalous row without an attachment explains itself instead of
+    rendering a viewer whose endpoint 404s.
+    {% endcomment %}
     {% if issue.pdf %}
         {% include 'cms/includes/pdf_viewer.html' with pdf_url=pdf_url download_url=pdf_url container_id="newsletterIssueViewer" title=issue.headline|default:publication.display_name %}
     {% else %}
