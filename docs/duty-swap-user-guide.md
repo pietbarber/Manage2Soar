@@ -116,17 +116,26 @@ To accept:
 
 ## Time-based Urgency
 
-The system tracks how soon the duty is:
-- **>14 days**: Normal priority
-- **8-14 days**: "Soon" - reminder emails sent
-- **3-7 days**: "Urgent" - highlighted in interface
-- **<3 days**: "Emergency" - auto-escalated to Duty Officer
+While a request is open:
+- Reminder emails are sent 14, 7, 3 and 1 days before the duty date, but only
+  where your club's deployment runs the scheduled reminder job; do not rely on
+  receiving one
+- The request is labelled **URGENT** in the app only if the urgent box was
+  ticked when it was created; the box is pre-ticked when the duty is two days
+  away or less, and a request cannot be changed to urgent afterwards
+- The reminder email sent one day before the duty date carries its own urgent
+  banner, whether or not the box was ticked
+
+Manage2Soar does not escalate an unfilled request to anyone. Submitting a
+request does not relieve you of the duty: it remains yours until the request
+is fulfilled.
 
 ### Critical Roles (Tow Pilot, Duty Officer)
-If no coverage is found <24 hours before duty:
-- Duty Officer is notified automatically
-- Operations **MUST** be cancelled (no tow pilot = can't fly, no DO = no one in charge)
-- All members notified of cancellation
+If you still have no coverage close to the duty date:
+- Contact the Duty Officer for that day directly; the reminder emails do not go to the Duty Officer as such
+- If you are the Duty Officer, or no Duty Officer is assigned for that day, contact a rostermeister. Rostermeisters are copied on the reminder emails where the reminder job runs, so do not assume they have seen one
+- Without a tow pilot or a Duty Officer the day cannot run, so they need to know in time to decide
+- Manage2Soar does not cancel a scheduled day, or tell members it is cancelled, because a swap request went unfilled
 
 ### Optional Roles (Instructor, Assistant DO)
 If no coverage is found:
@@ -170,7 +179,7 @@ The requester can still accept despite the warning (maybe plans changed).
 4. All offerers are notified
 
 ### Automatic Expiry of Old Open Requests
-- If a request is still open after its duty date passes, the system automatically marks it as **Expired** during nightly processing.
+- If a request is still open after its duty date passes, the system marks it as **Expired** during nightly processing, where your club's deployment runs that scheduled job.
 - This is different from **Cancelled**:
   - **Cancelled** means you manually cancelled the request, or the duty day itself was removed (see below).
   - **Expired** means the system closed it because the date passed.
@@ -208,8 +217,7 @@ You'll receive emails for:
 - **Offers accepted** by requesters
 - **Offers declined** by requesters
 - **Requests cancelled** by requesters
-- **Requests expired** automatically after the duty date has passed
-- **Emergency escalations** (if you're Duty Officer)
+- **Requests expired** after the duty date has passed (where the scheduled job runs)
 
 Most emails include direct links to the relevant pages; expiry notices provide summary context and direct users back to Duty Swap history.
 
@@ -224,9 +232,9 @@ Most emails include direct links to the relevant pages; expiry notices provide s
 
 ### No offers received
 - Request may be too far in future (members forget)
-- Try converting to General Broadcast if it was Direct
 - Check if enough members are qualified for that role
-- Consider making it Emergency if time is short
+- If it was a Direct request, use **Broadcast to All** on the request page to send it to everyone eligible
+- The urgent flag cannot be changed after creation; to mark a request urgent, cancel it and create a new one
 
 ### Can't see open requests
 - Check if you're qualified for any scheduled roles

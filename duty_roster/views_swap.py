@@ -271,6 +271,12 @@ def create_swap_request(request, year, month, day, role):
         "dynamic_role_key": dynamic_role_key,
         "role_title": role_title,
         "days_until": (duty_date - today).days,
+        # The short-notice warning names who to contact. A club that does not
+        # schedule duty officers, or an unfilled slot, leaves nobody in that
+        # role for the day; and the requester may be the day's Duty Officer
+        # while asking for cover in another role.
+        "day_has_duty_officer": assignment.duty_officer_id is not None,
+        "requester_is_duty_officer": assignment.duty_officer_id == request.user.pk,
     }
     return render(request, "duty_roster/swap/create_request.html", context)
 

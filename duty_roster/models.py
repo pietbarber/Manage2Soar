@@ -831,7 +831,12 @@ class DutySwapRequest(models.Model):
     2. Request goes to all eligible members OR a specific member (request_type)
     3. Other members can make offers (DutySwapOffer)
     4. Requester accepts an offer → swap/cover completed (status=fulfilled)
-    5. If no offers by deadline → escalates to Duty Officer
+    5. If nobody takes it, nothing escalates automatically. Two management
+       commands act on open requests, and only where the deployment
+       schedules them: ``remind_open_swap_requests`` sends reminder e-mails
+       14, 7, 3 and 1 days before the duty date, and
+       ``expire_past_swap_requests`` marks the request expired once that
+       date has passed
     """
 
     # Static role keys; display titles are resolved at runtime
