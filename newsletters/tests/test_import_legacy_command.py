@@ -347,8 +347,10 @@ def test_apply_imports_copies_and_records_provenance(
     # The copy exists in private storage with identical bytes, and the
     # legacy source object was only read, never modified or deleted.
     storage = storages["newsletters"]
-    assert storage.exists(issue.pdf.name)
-    with storage.open(issue.pdf.name, "rb") as handle:
+    pdf_name = issue.pdf.name
+    assert pdf_name is not None
+    assert storage.exists(pdf_name)
+    with storage.open(pdf_name, "rb") as handle:
         assert handle.read() == PDF_BYTES
     assert (
         legacy_buckets["legacy-a"] / "skyline" / "2020-12.pdf"
@@ -931,6 +933,8 @@ def test_rollback_deletes_unedited_and_preserves_edited(
     edited.updated_by = editor
     edited.save()
     edited_name = edited.pdf.name
+    unedited_name = issues[1].pdf.name
+    assert edited_name is not None and unedited_name is not None
 
     output = run_import("--rollback-batch", "rb", "--apply")
 
@@ -943,7 +947,7 @@ def test_rollback_deletes_unedited_and_preserves_edited(
     # The unedited issue and its source row and copy are gone.
     assert not NewsletterIssue.objects.filter(pk=issues[1].pk).exists()
     assert not NewsletterIssueSource.objects.filter(issue_id=issues[1].pk).exists()
-    assert not storages["newsletters"].exists(issues[1].pdf.name)
+    assert not storages["newsletters"].exists(unedited_name)
     assert not NewsletterImportBatch.objects.filter(label="rb").exists()
 
 

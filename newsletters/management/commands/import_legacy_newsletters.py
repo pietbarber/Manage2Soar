@@ -444,8 +444,10 @@ class Command(BaseCommand):
             # committed; the only residue is the storage copy, deleted here
             # against the name actually stored. Caught outside atomic() so a
             # failure can never leave a partially imported row committed.
-            with contextlib.suppress(Exception):
-                storages["newsletters"].delete(stored_name)
+            # (stored_name is always set once the save() above succeeded.)
+            if stored_name:
+                with contextlib.suppress(Exception):
+                    storages["newsletters"].delete(stored_name)
             return ("ERROR", f"{ident}: {exc}")
         return (
             "IMPORTED",
