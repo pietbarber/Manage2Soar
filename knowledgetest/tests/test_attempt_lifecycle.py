@@ -17,7 +17,9 @@ Covers, each mapped to a review item:
 * Question.last_updated is a DateTimeField; QuestionAdmin stamps timezone.now()
 """
 
+import html
 import json
+import re
 import shutil
 import tempfile
 import types
@@ -27,6 +29,7 @@ from unittest import mock
 import pytest
 from django.contrib import admin as django_admin
 from django.contrib.auth.models import Permission
+from django.core import mail as django_mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, models, transaction
 from django.db.migrations.executor import MigrationExecutor
@@ -35,7 +38,13 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from instructors.models import InstructionReport
+from instructors.models import (
+    ClubQualificationType,
+    InstructionReport,
+    LessonScore,
+    MemberQualification,
+    TrainingLesson,
+)
 from knowledgetest.admin import QuestionAdmin
 from knowledgetest.models import (
     Question,
@@ -602,6 +611,288 @@ class InstructionReportTests(AttemptLifecycleTestCase):
         attempt.refresh_from_db()
         self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_COMPLETED)
         self.assertTrue(InstructionReport.objects.filter(student=self.student).exists())
+
+
+class SameDayInstructionReportTests(AttemptLifecycleTestCase):
+    """There is one InstructionReport per student, instructor and day, so a
+    written-test result joins the report that is already there (issue #1276)."""
+
+    def setUp(self):
+        super().setUp()
+        self.instructor = User.objects.create_user(
+            username="instructor", password="pass", membership_status="Full Member"
+        )
+        self.tmpl.created_by = self.instructor
+        self.tmpl.save(update_fields=["created_by"])
+
+    def test_result_is_appended_to_the_report_the_instructor_filed_that_day(self):
+        existing = InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=timezone.now().date(),
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        attempt = self.begin_attempt()
+
+        resp = self.submit(attempt, {"1": "A", "2": "B"})
+
+        self.assertEqual(resp.status_code, 302)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, WrittenTestAttempt.STATUS_COMPLETED)
+        self.assertEqual(attempt.score_percentage, 100)
+        self.assignment.refresh_from_db()
+        self.assertTrue(self.assignment.completed)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertEqual(report.pk, existing.pk)
+        self.assertTrue(
+            report.report_text.startswith("<p>Flew two pattern tows today.</p>")
+        )
+        self.assertIn(
+            '<p>Written test "Pre-solo Test" completed: 100%', report.report_text
+        )
+        # The record page shows "(edited ...)" from updated_at.
+        self.assertGreater(report.updated_at, existing.updated_at)
+        self.assertIn(self.result_url(attempt), report.report_text)
+
+    def test_second_written_test_the_same_day_is_recorded_too(self):
+        first = self.begin_attempt()
+        self.assertEqual(self.submit(first, {"1": "A", "2": "B"}).status_code, 302)
+        other = WrittenTestTemplate.objects.create(
+            name="Second Test", pass_percentage=50, created_by=self.instructor
+        )
+        other.questions.add(self.q1, through_defaults={"order": 1})
+        WrittenTestAssignment.objects.create(
+            template=other, student=self.student, instructor=None, completed=False
+        )
+        self.client.post(reverse("knowledgetest:quiz-start", args=[other.pk]))
+        second = WrittenTestAttempt.objects.get(
+            template=other, status=WrittenTestAttempt.STATUS_IN_PROGRESS
+        )
+
+        resp = self.submit(second, {"1": "B"}, tmpl=other)
+
+        self.assertEqual(resp.status_code, 302)
+        second.refresh_from_db()
+        self.assertEqual(second.status, WrittenTestAttempt.STATUS_COMPLETED)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertIn('"Pre-solo Test" completed: 100% (Passed)', report.report_text)
+        self.assertIn('"Second Test" completed: 0% (Failed)', report.report_text)
+        self.assertIn(self.result_url(first), report.report_text)
+        self.assertIn(self.result_url(second), report.report_text)
+
+    def test_empty_existing_report_gets_the_result_without_a_leading_gap(self):
+        InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=timezone.now().date(),
+            report_text="",
+        )
+        attempt = self.begin_attempt()
+
+        self.assertEqual(self.submit(attempt, {"1": "A", "2": "B"}).status_code, 302)
+
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertTrue(report.report_text.startswith("Written test "))
+
+
+class StaleInstructorEditTests(AttemptLifecycleTestCase):
+    """An instructor's report form opened before a written test was submitted
+    must not erase the result the submission added (review of PR #1328)."""
+
+    def setUp(self):
+        super().setUp()
+        self.instructor = User.objects.create_user(
+            username="instructor",
+            password="pass",
+            membership_status="Full Member",
+            instructor=True,
+        )
+        self.tmpl.created_by = self.instructor
+        self.tmpl.save(update_fields=["created_by"])
+        self.today = timezone.now().date()
+        self.edit_url = reverse(
+            "instructors:fill_instruction_report",
+            args=[self.student.pk, self.today.isoformat()],
+        )
+        self.instructor_client = self.client_class()
+        self.instructor_client.force_login(self.instructor)
+
+    def open_form(self):
+        resp = self.instructor_client.get(self.edit_url)
+        self.assertEqual(resp.status_code, 200)
+        return resp
+
+    def version_in_page(self, resp):
+        """The value a browser would send back: read from the HTML."""
+        found = re.findall(
+            r'<input type="hidden" name="report_version" value="([^"]*)">',
+            resp.content.decode(),
+        )
+        self.assertEqual(len(found), 1)
+        return html.unescape(found[0])
+
+    def save_form(self, opened, text, **extra):
+        formset = opened.context["formset"]
+        data = {
+            "report_text": text,
+            "report_version": self.version_in_page(opened),
+            "form-TOTAL_FORMS": formset.total_form_count(),
+            "form-INITIAL_FORMS": formset.initial_form_count(),
+            **extra,
+        }
+        return self.instructor_client.post(self.edit_url, data)
+
+    def take_test(self):
+        attempt = self.begin_attempt()
+        self.assertEqual(self.submit(attempt, {"1": "A", "2": "B"}).status_code, 302)
+
+    def test_submission_takes_the_student_lock_before_touching_the_report(self):
+        """The instructor's save locks the student's snapshot row and then
+        the report row. The submission has to take them in the same order,
+        or the two can deadlock."""
+        report = InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=self.today,
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        seen = []
+
+        def record(student):
+            report.refresh_from_db()
+            seen.append((student, report.report_text))
+
+        with mock.patch(
+            "knowledgetest.views.lock_student_progress_snapshot", side_effect=record
+        ):
+            self.take_test()
+
+        self.assertEqual(seen, [(self.student, "<p>Flew two pattern tows today.</p>")])
+        report.refresh_from_db()
+        self.assertIn('Written test "Pre-solo Test" completed', report.report_text)
+
+    def test_stale_form_does_not_erase_the_result_and_keeps_the_draft(self):
+        InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=self.today,
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        opened = self.open_form()
+        self.take_test()
+
+        resp = self.save_form(opened, "<p>Flew two tows; good progress.</p>")
+
+        self.assertEqual(resp.status_code, 200)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertIn("Flew two pattern tows today.", report.report_text)
+        self.assertIn('Written test "Pre-solo Test" completed', report.report_text)
+        # The instructor's text is still in the form, and the page shows what
+        # was saved in the meantime.
+        self.assertEqual(
+            resp.context["report_form"]["report_text"].value(),
+            "<p>Flew two tows; good progress.</p>",
+        )
+        self.assertContains(resp, "changed after you opened this form")
+        # The saved text is shown with its link, so it can be copied back.
+        attempt = WrittenTestAttempt.objects.get(student=self.student)
+        self.assertContains(
+            resp, f'<a href="{self.result_url(attempt)}">View written test result</a>'
+        )
+        self.assertEqual(django_mail.outbox, [])
+
+        # Saving again from the refreshed page is the instructor's decision.
+        again = self.save_form(
+            resp, "<p>Flew two tows; good progress. Passed the written test.</p>"
+        )
+        self.assertEqual(again.status_code, 302)
+        report.refresh_from_db()
+        self.assertIn("Passed the written test.", report.report_text)
+
+    def test_blank_form_opened_before_the_test_does_not_erase_the_result(self):
+        opened = self.open_form()
+        self.take_test()
+
+        resp = self.save_form(opened, "<p>Ground briefing only.</p>")
+
+        self.assertEqual(resp.status_code, 200)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertIn('Written test "Pre-solo Test" completed', report.report_text)
+        self.assertNotIn("Ground briefing only.", report.report_text)
+
+    def test_stale_form_saves_no_scores_and_says_the_qualification_was_lost(self):
+        report = InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=self.today,
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        lesson = TrainingLesson.objects.create(code="1a", title="Preflight")
+        LessonScore.objects.create(report=report, lesson=lesson, score="2")
+        qualification = ClubQualificationType.objects.create(
+            code="ASK", name="ASK-21 back seat"
+        )
+        opened = self.open_form()
+        self.take_test()
+
+        resp = self.save_form(
+            opened,
+            "<p>Rewritten.</p>",
+            **{
+                "form-0-lesson": lesson.pk,
+                "form-0-score": "4",
+                "qual_qualification": qualification.pk,
+                "qual_is_qualified": "on",
+            },
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            list(report.lesson_scores.values_list("lesson_id", "score")),
+            [(lesson.pk, "2")],
+        )
+        self.assertFalse(MemberQualification.objects.exists())
+        self.assertContains(resp, "The qualification you entered was not saved")
+        # The score the instructor chose is still selected in the form.
+        self.assertEqual(resp.context["formset"].forms[0]["score"].value(), "4")
+
+    def test_pressing_save_twice_is_not_reported_as_a_conflict(self):
+        opened = self.open_form()
+
+        first = self.save_form(opened, "<p>First report of the day.</p>")
+        second = self.save_form(opened, "<p>First report of the day.</p>")
+
+        self.assertEqual(first.status_code, 302)
+        self.assertEqual(second.status_code, 302)
+
+    def test_form_that_is_not_stale_saves(self):
+        InstructionReport.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            report_date=self.today,
+            report_text="<p>Flew two pattern tows today.</p>",
+        )
+        self.take_test()
+        opened = self.open_form()
+
+        resp = self.save_form(opened, "<p>Rewritten after reading the result.</p>")
+
+        self.assertEqual(resp.status_code, 302)
+        report = InstructionReport.objects.get(student=self.student)
+        self.assertEqual(
+            report.report_text, "<p>Rewritten after reading the result.</p>"
+        )
+
+    def test_new_report_saves(self):
+        opened = self.open_form()
+
+        resp = self.save_form(opened, "<p>First report of the day.</p>")
+
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            InstructionReport.objects.get(student=self.student).report_text,
+            "<p>First report of the day.</p>",
+        )
 
 
 class HistoryFilteringTests(AttemptLifecycleTestCase):

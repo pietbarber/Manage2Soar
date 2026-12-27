@@ -300,6 +300,49 @@ def syllabus_detail(request, code):
     return render(request, "instructors/syllabus_detail.html", {"lesson": lesson})
 
 
+def _report_version(report):
+    """The value the report form carries to say which saved text it shows."""
+    return report.updated_at.isoformat() if report and report.pk else ""
+
+
+@transaction.atomic
+def _save_report_form_unless_stale(report_form, loaded_version):
+    """Save the form, unless the report changed after the form was opened.
+
+    ``loaded_version`` is the ``_report_version`` the form was rendered with
+    ("" for a report that did not exist yet). The stored row is locked and
+    compared before saving, so a change made in between (a written-test
+    result appended by ``knowledgetest``, or the same report saved from
+    another tab) is not overwritten: the stored report is returned and
+    nothing is saved. Returns ``None`` when the form was saved. A stored
+    report that already holds exactly what the form submits is not a
+    conflict, so pressing Save twice saves twice, as it did before. A
+    request without the value (``None``) is saved unchecked.
+    """
+    if loaded_version is not None:
+        draft = report_form.instance
+        stored = (
+            InstructionReport.objects.select_for_update()
+            .filter(
+                student=draft.student,
+                instructor=draft.instructor,
+                report_date=draft.report_date,
+            )
+            .first()
+        )
+        if (
+            stored is not None
+            and _report_version(stored) != loaded_version
+            and (
+                stored.report_text != report_form.cleaned_data["report_text"]
+                or stored.simulator != report_form.cleaned_data["simulator"]
+            )
+        ):
+            return stored
+    report_form.save()
+    return None
+
+
 ####################################################
 # fill_instruction_report
 #
@@ -340,6 +383,11 @@ def fill_instruction_report(request, student_id, report_date):
 
     lessons = TrainingLesson.objects.all().order_by("sort_key")
 
+    # What the form says it was opened on; see _save_report_form_unless_stale.
+    report_version = request.POST.get("report_version", _report_version(report))
+    changed_report = None
+    qualification_not_saved = False
+
     if request.method == "POST":
         # Track if this is an update to an existing report
         if request.POST.get(
@@ -358,7 +406,8 @@ def fill_instruction_report(request, student_id, report_date):
         report_form = InstructionReportForm(request.POST, instance=report)
         formset = LessonScoreSimpleFormSet(request.POST)
 
-        if report_form.is_valid() and formset.is_valid():
+        forms_valid = report_form.is_valid() and formset.is_valid()
+        if forms_valid:
             # The report, its scores and the snapshot refresh are one unit:
             # if any of them fails, none is kept, so a retry starts clean.
             # The lock is taken first so that two instructors recording the
@@ -367,25 +416,39 @@ def fill_instruction_report(request, student_id, report_date):
             with transaction.atomic():
                 lock_student_progress_snapshot(student)
 
-                # save the InstructionReport (new or existing)
-                report = report_form.save()
+                # save the InstructionReport (new or existing), unless it
+                # changed after this form was opened
+                changed_report = _save_report_form_unless_stale(
+                    report_form, request.POST.get("report_version")
+                )
+                if changed_report is None:
+                    report = report_form.instance
 
-                # clear & recreate the LessonScores
-                LessonScore.objects.filter(report=report).delete()
-                for form in formset.cleaned_data:
-                    lesson = form.get("lesson")
-                    score = form.get("score")
-                    if lesson and score:
-                        LessonScore.objects.create(
-                            report=report, lesson=lesson, score=score
-                        )
+                    # clear & recreate the LessonScores
+                    LessonScore.objects.filter(report=report).delete()
+                    for form in formset.cleaned_data:
+                        lesson = form.get("lesson")
+                        score = form.get("score")
+                        if lesson and score:
+                            LessonScore.objects.create(
+                                report=report, lesson=lesson, score=score
+                            )
 
-                # The report's post_save signal refreshed the progress
-                # snapshot before these score rows existed (and, on an edit,
-                # before the old ones were replaced). Refresh it again now
-                # that they are final.
-                update_student_progress_snapshot(student)
+                    # The report's post_save signal refreshed the progress
+                    # snapshot before these score rows existed (and, on an
+                    # edit, before the old ones were replaced). Refresh it
+                    # again now that they are final.
+                    update_student_progress_snapshot(student)
 
+        if changed_report is not None:
+            # Nothing was saved. The page is shown again with the
+            # instructor's text and scores still in it, next to what is
+            # stored now; saving from that page is then their decision.
+            # The page itself explains (see the template); the qualification
+            # card is the one part of the form that comes back empty.
+            report_version = _report_version(changed_report)
+            qualification_not_saved = bool(request.POST.get("qual_qualification"))
+        elif forms_valid:
             # Check if qualification data was included and process it
             qual_qualification_id = request.POST.get("qual_qualification")
             if qual_qualification_id and student:
@@ -523,6 +586,9 @@ def fill_instruction_report(request, student_id, report_date):
         {
             "student": student,
             "report_form": report_form,
+            "report_version": report_version,
+            "changed_report": changed_report,
+            "qualification_not_saved": qualification_not_saved,
             "formset": formset,
             "form_rows": form_rows,
             "report_date": report_date,
