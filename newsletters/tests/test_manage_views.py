@@ -518,6 +518,29 @@ class TestIssueMove:
         assert self._order_of(third) == 2
         assert self._order_of(first) == 1
 
+    def test_move_stamps_updated_at_and_by_on_both_rows(self, client, users, editions):
+        """Reordering stamps both swapped rows.
+
+        The swap uses QuerySet.update(), which never fires auto_now, so the
+        stamps must be explicit or edit-tracking (e.g. the legacy import's
+        rollback check) would miss the reorder entirely.
+        """
+        first, second, _third = editions
+        before = {issue.pk: issue.updated_at for issue in editions}
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_move", args=[first.pk]),
+            {"direction": "newer"},
+        )
+        assert response.status_code == 302
+        first.refresh_from_db()
+        second.refresh_from_db()
+        # Both the reordered issue and the swapped sibling carry the stamps.
+        assert first.updated_by_id == users["editor"].pk
+        assert second.updated_by_id == users["editor"].pk
+        assert first.updated_at > before[first.pk]
+        assert second.updated_at > before[second.pk]
+
     def test_move_older_swaps_adjacent_editions(self, client, users, editions):
         first, second, third = editions
         client.force_login(users["editor"])

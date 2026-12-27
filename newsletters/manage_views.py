@@ -395,7 +395,7 @@ def issue_move(request, issue_pk):
     if direction not in ("newer", "older"):
         messages.error(request, "Invalid reorder direction.")
     else:
-        if issue.move(newer=direction == "newer"):
+        if issue.move(newer=direction == "newer", user=request.user):
             messages.success(request, f"Issue {issue} moved {direction}.")
         else:
             messages.info(request, f"Issue {issue} is already at the {direction} edge.")

@@ -11,9 +11,11 @@ import hashlib
 import json
 import os
 from io import StringIO
+from unittest import mock
 
 import pytest
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.files.storage import storages
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -166,6 +168,105 @@ def test_dry_run_writes_nothing(publication, legacy_buckets, tmp_path):
     assert not NewsletterIssueSource.objects.exists()
     # No copies landed in the private storage either.
     assert dest_files() == before
+
+
+def test_dry_run_reserves_explicit_edition_orders(
+    publication, legacy_buckets, tmp_path
+):
+    """Dry run must reserve explicit orders like the insert would.
+
+    Two records claiming the same explicit order cannot both report
+    WOULD IMPORT (apply rejects the second), and an automatic edition
+    planned after an explicit one must report the order apply would
+    assign (max occupied + 1), not a plain max-over-database read.
+    """
+    write_legacy_pdf(legacy_buckets["legacy-a"], "a.pdf")
+    write_legacy_pdf(legacy_buckets["legacy-a"], "b.pdf")
+    write_legacy_pdf(legacy_buckets["legacy-a"], "c.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "a.pdf",
+                "year": 2020,
+                "month": 12,
+                "edition_order": 1,
+            },
+            {
+                "bucket": "legacy-a",
+                "object_key": "b.pdf",
+                "year": 2020,
+                "month": 12,
+                "edition_order": 1,  # clashes with a.pdf's planned order
+            },
+            {
+                "bucket": "legacy-a",
+                "object_key": "c.pdf",
+                "year": 2020,
+                "month": 12,  # automatic: must report #2 (after planned 1)
+            },
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+
+    out = StringIO()
+    with pytest.raises(SystemExit):  # the clashing record is a problem
+        call_command(
+            "import_legacy_newsletters",
+            "--inventory",
+            inventory,
+            "--publication",
+            str(publication.pk),
+            stdout=out,
+            stderr=out,
+        )
+    output = out.getvalue()
+
+    assert output.count("[WOULD IMPORT]") == 2
+    assert output.count("[ERROR]") == 1
+    assert "b.pdf: 2020-12 #1 would be copied" not in output
+    assert "#2 would be copied" in output
+
+
+def test_dry_run_orders_match_apply(publication, legacy_buckets, tmp_path):
+    """An explicit order followed by an automatic one gets the same numbers
+    in dry run and apply (apply inserts explicit first, then max+1)."""
+    write_legacy_pdf(legacy_buckets["legacy-a"], "a.pdf")
+    write_legacy_pdf(legacy_buckets["legacy-a"], "c.pdf")
+    issues = [
+        {
+            "bucket": "legacy-a",
+            "object_key": "a.pdf",
+            "year": 2020,
+            "month": 12,
+            "edition_order": 5,
+        },
+        {"bucket": "legacy-a", "object_key": "c.pdf", "year": 2020, "month": 12},
+    ]
+    inventory = write_inventory(
+        tmp_path, issues, bucket_aliases={"legacy-a": "legacy-a"}
+    )
+
+    dry = run_import("--inventory", inventory, "--publication", str(publication.pk))
+    assert "a.pdf: 2020-12 #5 would be copied" in dry
+    assert "c.pdf: 2020-12 #6 would be copied" in dry
+
+    run_import(
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "match",
+    )
+    by_key = {
+        source.object_key: issue.edition_order
+        for issue in NewsletterIssue.objects.all()
+        for source in [issue.sources.get()]
+    }
+    assert by_key == {"a.pdf": 5, "c.pdf": 6}
 
 
 def test_dry_run_rejects_batch_label(publication, legacy_buckets, tmp_path):
@@ -586,6 +687,97 @@ def test_edition_order_clash_is_reported(publication, legacy_buckets, tmp_path):
     assert NewsletterIssue.objects.count() == 1  # only the pre-existing row
 
 
+def test_apply_validation_failure_leaves_no_trace(
+    publication, legacy_buckets, tmp_path
+):
+    """A validation failure mid-import must not commit a partial row.
+
+    The storage copy is staged before the transaction; when full_clean()
+    then rejects the issue, the rolled-back transaction and the storage
+    compensation must leave no issue, no provenance, and no private
+    object -- and a rerun must import cleanly.
+    """
+    write_legacy_pdf(legacy_buckets["legacy-a"], "k.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [{"bucket": "legacy-a", "object_key": "k.pdf", "year": 2020, "month": 12}],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    args = (
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "vfail",
+    )
+    before = dest_files()
+
+    out = StringIO()
+    with mock.patch.object(
+        NewsletterIssue,
+        "full_clean",
+        side_effect=ValidationError({"pdf": ["injected validation failure"]}),
+    ):
+        with pytest.raises(SystemExit):
+            call_command("import_legacy_newsletters", *args, stdout=out, stderr=out)
+    assert "[ERROR]" in out.getvalue()
+
+    assert not NewsletterIssue.objects.exists()
+    assert not NewsletterIssueSource.objects.exists()
+    assert dest_files() == before  # the staged copy was compensated
+
+    # Rerun without the failure. The failed run still committed its batch
+    # row (batches survive per-record failures), so use a fresh label.
+    output = run_import(*args[:-2], "--batch", "vfail2")
+    assert "[IMPORTED]" in output
+    assert NewsletterIssue.objects.count() == 1
+
+
+def test_apply_provenance_failure_leaves_no_trace(
+    publication, legacy_buckets, tmp_path
+):
+    """A provenance-insert failure must roll back the issue and clean up
+    the staged copy, against the object name actually stored."""
+    write_legacy_pdf(legacy_buckets["legacy-a"], "k.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [{"bucket": "legacy-a", "object_key": "k.pdf", "year": 2020, "month": 12}],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    args = (
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "pfail",
+    )
+    before = dest_files()
+
+    out = StringIO()
+    with mock.patch.object(
+        NewsletterIssueSource.objects,
+        "create",
+        side_effect=OSError("injected provenance failure"),
+    ):
+        with pytest.raises(SystemExit):
+            call_command("import_legacy_newsletters", *args, stdout=out, stderr=out)
+    assert "[ERROR]" in out.getvalue()
+
+    assert not NewsletterIssue.objects.exists()
+    assert not NewsletterIssueSource.objects.exists()
+    assert dest_files() == before
+
+    # Fresh label: the failed run's batch row survives by design.
+    output = run_import(*args[:-2], "--batch", "pfail2")
+    assert "[IMPORTED]" in output
+    assert NewsletterIssue.objects.count() == 1
+    assert dest_files() != before  # the successful rerun left its copy
+
+
 # ---------------------------------------------------------------------
 # Reconciliation
 # ---------------------------------------------------------------------
@@ -758,3 +950,54 @@ def test_rollback_deletes_unedited_and_preserves_edited(
 def test_rollback_unknown_label_raises(publication):
     with pytest.raises(CommandError):
         run_import("--rollback-batch", "nope")
+
+
+def test_rollback_preserves_reordered_issues(
+    publication, legacy_buckets, tmp_path, make_member
+):
+    """Reordering is editorial: rollback must keep reordered issues.
+
+    ``NewsletterIssue.move`` swaps via QuerySet.update(), which never
+    fires auto_now, so both swapped rows must carry explicit
+    updated_at/updated_by stamps or the rollback's edited-since-import
+    check would delete reordered imported issues and their copies.
+    """
+    write_legacy_pdf(legacy_buckets["legacy-a"], "a.pdf")
+    write_legacy_pdf(legacy_buckets["legacy-a"], "b.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {"bucket": "legacy-a", "object_key": "a.pdf", "year": 2020, "month": 12},
+            {"bucket": "legacy-a", "object_key": "b.pdf", "year": 2020, "month": 12},
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    run_import(
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "reord",
+    )
+    editor = make_member("editor-reorder")
+    issues = list(NewsletterIssue.objects.order_by("edition_order"))
+    assert [issue.edition_order for issue in issues] == [1, 2]
+    assert issues[0].move(newer=True, user=editor) is True
+    names = [issue.pdf.name or "" for issue in issues]
+    assert all(names)  # every imported issue carries its copy
+
+    output = run_import("--rollback-batch", "reord", "--apply")
+
+    assert "0 issue(s) deleted" in output
+    assert "2 edited issue(s) preserved" in output
+    # Both reordered issues, their source rows, and their copies survive.
+    assert NewsletterIssue.objects.count() == 2
+    for issue in issues:
+        issue.refresh_from_db()  # move() only refreshes its own instance
+    assert [issue.edition_order for issue in issues] == [2, 1]  # reorder kept
+    assert NewsletterIssueSource.objects.count() == 2
+    storage = storages["newsletters"]
+    for name in names:
+        assert storage.exists(name)
