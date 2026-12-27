@@ -285,6 +285,7 @@ class TestIssueAdd:
             .order_by("-edition_order")
             .first()
         )
+        assert newest is not None
         assert newest.edition_order == 3
 
     def test_non_pdf_upload_rejected_without_creating_issue(
