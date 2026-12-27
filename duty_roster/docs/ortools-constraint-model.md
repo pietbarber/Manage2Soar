@@ -231,7 +231,7 @@ for m in M:
     )
 ```
 
-**Django ORM:** Query `DutyPreference.max_assignments_per_month` (model default: 2.00). For members without a `DutyPreference` row the OR-Tools scheduler uses `SiteConfiguration.duty_default_max_assignments_per_month`.
+**Django ORM:** Query `DutyPreference.max_assignments_per_month` (model default: 2.00). For members without a `DutyPreference` row both schedulers use `SiteConfiguration.duty_default_max_assignments_per_month`.
 
 **Edge Case:** A cap of 0 means "never schedule". Such a member gets no decision variables (like a `dont_schedule` member), so the constraint above is never built for them. The legacy generator also disqualifies a member whose saved rate is 0.
 

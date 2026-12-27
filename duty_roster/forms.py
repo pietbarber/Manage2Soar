@@ -10,8 +10,12 @@ Things to know before editing:
 
 - ``DutyPreferenceForm.clean`` zeroes the percentage of any role the member
   does not hold or that is left out of ``scheduled_roles``, sets a sole
-  remaining role to 100, and requires the percentages to total 0 or 99-100. It
-  also requires ``suspended_reason`` with ``dont_schedule``. ``pair_with`` and
+  remaining role to 100, and requires the percentages to total 0 or 99-100.
+  Which roles count and which totals are valid come from
+  ``utils.preference_policy``, which the ``backfill_duty_preferences``
+  command shares; setting the sole role to 100 is done in ``clean`` itself
+  (the backfill gets it from the even split). ``clean`` also requires
+  ``suspended_reason`` with ``dont_schedule``. ``pair_with`` and
   ``avoid_with`` are not model fields; ``views.blackout_manage`` stores them
   as ``DutyPairing`` and ``DutyAvoidance`` rows.
 - ``InstructionRequestForm.save`` with ``commit=True`` writes through
@@ -53,17 +57,12 @@ from .models import (
     InstructionSlot,
     MemberBlackout,
 )
+from .utils.preference_policy import (
+    DUTY_ROLE_FIELDS,
+    accepted_percent_fields,
+    percent_total_is_valid,
+)
 from .utils.role_resolution import RoleResolutionService
-from .utils.roles import member_has_role
-
-# Maps member role attributes to their corresponding form field names
-DUTY_ROLE_FIELDS = [
-    ("instructor", "instructor_percent"),
-    ("duty_officer", "duty_officer_percent"),
-    ("assistant_duty_officer", "ado_percent"),
-    ("towpilot", "towpilot_percent"),
-    ("commercial_pilot", "commercial_pilot_percent"),
-]
 
 
 class MemberBlackoutForm(forms.ModelForm):
@@ -139,45 +138,6 @@ class DutyPreferenceForm(forms.ModelForm):
             "suspended_reason": forms.TextInput(attrs={"placeholder": "Optional"}),
         }
 
-    @staticmethod
-    def _member_has_role(member, role_attr):
-        return member_has_role(member, role_attr)
-
-    def _is_role_scheduled(self, role_attr):
-        if self.scheduled_roles is None:
-            return True
-        return role_attr in self.scheduled_roles
-
-    def _should_accept_role_percent(self, member, role_attr):
-        return (
-            bool(member)
-            and self._is_role_scheduled(role_attr)
-            and self._member_has_role(member, role_attr)
-        )
-
-    def _count_member_roles(self, member):
-        """Count how many duty roles the member has."""
-        if not member:
-            return 0
-        return sum(
-            self._member_has_role(member, role_attr)
-            and self._is_role_scheduled(role_attr)
-            for role_attr, _ in DUTY_ROLE_FIELDS
-        )
-
-    def _get_single_role_field(self, member):
-        """Get the percentage field name for a member's single role, or None if multiple/no roles."""
-        if not member or self._count_member_roles(member) != 1:
-            return None
-
-        for role_attr, field_name in DUTY_ROLE_FIELDS:
-            if self._member_has_role(member, role_attr) and self._is_role_scheduled(
-                role_attr
-            ):
-                return field_name
-
-        return None
-
     def __init__(self, *args, member=None, scheduled_roles=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.member = member
@@ -197,17 +157,14 @@ class DutyPreferenceForm(forms.ModelForm):
         # Make percentage fields not required if user doesn't have those roles
         # and set appropriate defaults
         if member:
-            # Count how many roles the member has
-            role_count = self._count_member_roles(member)
+            accepted = accepted_percent_fields(member, self.scheduled_roles)
 
             # If member has only one role, default it to 100%
-            for role_attr, field_name in DUTY_ROLE_FIELDS:
-                has_role = self._member_has_role(member, role_attr)
-                is_scheduled = self._is_role_scheduled(role_attr)
-                if not has_role or not is_scheduled:
+            for _role_attr, field_name in DUTY_ROLE_FIELDS:
+                if field_name not in accepted:
                     self.fields[field_name].required = False
                     self.fields[field_name].initial = 0
-                elif role_count == 1:
+                elif len(accepted) == 1:
                     # Only this role, set to 100% and make not required since we'll auto-set it
                     self.fields[field_name].required = False
                     self.fields[field_name].initial = 100
@@ -215,17 +172,14 @@ class DutyPreferenceForm(forms.ModelForm):
     def clean(self):
         cleaned_data = super().clean()
 
-        member = self.member
-        for role_attr, field_name in DUTY_ROLE_FIELDS:
-            if not self._should_accept_role_percent(member, role_attr):
+        accepted = accepted_percent_fields(self.member, self.scheduled_roles)
+        for _role_attr, field_name in DUTY_ROLE_FIELDS:
+            if field_name not in accepted:
                 cleaned_data[field_name] = 0
 
         # Handle single-role members automatically
-        single_role_field = (
-            self._get_single_role_field(self.member) if self.member else None
-        )
-        if self.member and single_role_field:
-            cleaned_data[single_role_field] = 100
+        if len(accepted) == 1:
+            cleaned_data[accepted[0]] = 100
 
         # Validate that dont_schedule requires a reason
         suspended_reason = cleaned_data.get("suspended_reason") or ""
@@ -236,15 +190,12 @@ class DutyPreferenceForm(forms.ModelForm):
                 }
             )
 
-        total = (
-            (cleaned_data.get("instructor_percent") or 0)
-            + (cleaned_data.get("duty_officer_percent") or 0)
-            + (cleaned_data.get("ado_percent") or 0)
-            + (cleaned_data.get("towpilot_percent") or 0)
-            + (cleaned_data.get("commercial_pilot_percent") or 0)
+        total = sum(
+            cleaned_data.get(field_name) or 0
+            for _role_attr, field_name in DUTY_ROLE_FIELDS
         )
         # Accept 99-100% to handle rounding (e.g., 33% + 66% = 99%)
-        if total != 0 and not (99 <= total <= 100):
+        if not percent_total_is_valid(total):
             raise forms.ValidationError(
                 "Your total duty percentages must add up to 99-100% (to accommodate rounding) or be all 0."
             )

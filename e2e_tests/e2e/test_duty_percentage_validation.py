@@ -100,8 +100,8 @@ class TestDutyPercentageValidation(DjangoPlaywrightTestCase):
         self.page.goto(f"{self.live_server_url}/duty_roster/blackout/")
 
         # Select 25% + 50% = 75% (below valid range)
-        # Note: dropdown options are [0, 25, 33, 50, 66, 75, 100]
-        # We can't select exactly 98%, so test with 75% as proxy for "below 99%"
+        # This member has two role dropdowns, and no two of their options total
+        # exactly 98, so 75% stands in for "below 99%".
         instructor_select = self.page.locator('select[name="instructor_percent"]')
         towpilot_select = self.page.locator('select[name="towpilot_percent"]')
 

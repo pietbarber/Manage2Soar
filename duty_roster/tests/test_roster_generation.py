@@ -8,6 +8,7 @@ role scarcity prioritization, and diagnostic output.
 import random
 from collections import defaultdict
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -797,3 +798,210 @@ class TestLegacyWeekendAnchorSeed:
             "bookable on the regenerated Saturday; only the weekend-double "
             "rule may block the Sunday of the same anchor"
         )
+
+
+@pytest.mark.django_db
+class TestTenantDefaultCapParity:
+    """Both generators cap a member without a preference at the tenant default.
+
+    The default is ``SiteConfiguration.duty_default_max_assignments_per_month``.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _fresh_roster_caches(self):
+        # The default cap and the operational season bounds are cached
+        # outside the test transaction.
+        clear_operational_season_cache()
+        yield
+        clear_operational_season_cache()
+
+    def _config(self, default_cap):
+        return SiteConfiguration.objects.create(
+            club_name="Test Club",
+            domain_name="example.org",
+            club_abbreviation="TC",
+            duty_default_max_assignments_per_month=default_cap,
+        )
+
+    def _instructor(self, username):
+        return Member.objects.create(
+            username=username,
+            email=f"{username}@test.com",
+            first_name="Cap",
+            last_name=username.title(),
+            instructor=True,
+            is_active=True,
+            membership_status="Full Member",
+            joined_club=date(2020, 1, 1),
+        )
+
+    @staticmethod
+    def _count(roster, member):
+        return sum(
+            1
+            for entry in roster
+            if entry.get("slots", {}).get("instructor") == member.id
+        )
+
+    @pytest.mark.parametrize(
+        "default_cap,end_date,expected_cap",
+        [
+            # One month at 1 a month.
+            (1, date(2026, 6, 30), 1),
+            # Two months at 1 a month: the cap scales with the month span.
+            (1, date(2026, 7, 31), 2),
+            # Two months at 3 a month.
+            (3, date(2026, 7, 31), 6),
+        ],
+    )
+    def test_legacy_sole_no_preference_member_stops_at_tenant_default(
+        self, default_cap, end_date, expected_cap
+    ):
+        self._config(default_cap)
+        member = self._instructor("nopref")
+        assert not DutyPreference.objects.filter(member=member).exists()
+
+        legacy = generate_roster_legacy(
+            roles=["instructor"], start_date=date(2026, 6, 1), end_date=end_date
+        )
+
+        # The sole candidate is taken until the cap stops it, so the count is
+        # exact rather than merely bounded.
+        assert self._count(legacy, member) == expected_cap
+
+    def test_both_generators_apply_the_same_tenant_default(self):
+        """Eight slots, eight members without preferences, a default of 1.
+
+        June 2026 has eight weekend days. With the tenant default of 1 the
+        only complete roster gives every member exactly one day, so OR-Tools
+        must produce it, and the legacy generator may never exceed one.
+        """
+        self._config(1)
+        members = [self._instructor(f"nopref{i}") for i in range(8)]
+        assert DutyPreference.objects.count() == 0
+        start_date, end_date = date(2026, 6, 1), date(2026, 6, 30)
+
+        legacy = generate_roster_legacy(
+            roles=["instructor"], start_date=start_date, end_date=end_date
+        )
+        ortools = generate_roster_ortools(
+            roles=["instructor"], start_date=start_date, end_date=end_date
+        )
+
+        assert len(legacy) == len(ortools) == 8
+        assert [self._count(ortools, m) for m in members] == [1] * 8
+        legacy_counts = [self._count(legacy, m) for m in members]
+        assert max(legacy_counts) <= 1
+        assert sum(legacy_counts) > 0
+
+    def test_zero_tenant_default_blocks_no_preference_member_in_legacy(self):
+        """A tenant default of 0 means no assignments without a preference."""
+        self._config(0)
+        member = self._instructor("nopref_zero")
+
+        legacy = generate_roster_legacy(
+            roles=["instructor"],
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 30),
+        )
+
+        assert len(legacy) > 0
+        assert self._count(legacy, member) == 0
+
+    def test_explicit_preferences_are_not_replaced_by_tenant_default(self):
+        """Numeric, fractional and zero rates, suspension and blackouts still win."""
+        self._config(1)
+        start_date, end_date = date(2026, 6, 1), date(2026, 8, 31)
+        numeric = self._instructor("numeric")
+        DutyPreference.objects.create(member=numeric, max_assignments_per_month=2)
+        fractional = self._instructor("fractional")
+        DutyPreference.objects.create(
+            member=fractional, max_assignments_per_month=Decimal("0.5")
+        )
+        zero = self._instructor("zero")
+        DutyPreference.objects.create(member=zero, max_assignments_per_month=0)
+        suspended = self._instructor("suspended")
+        DutyPreference.objects.create(
+            member=suspended, max_assignments_per_month=9, scheduling_suspended=True
+        )
+        nopref = self._instructor("nopref_blackout")
+        blackout_day = date(2026, 6, 6)
+        MemberBlackout.objects.create(member=nopref, date=blackout_day)
+
+        legacy = generate_roster_legacy(
+            roles=["instructor"], start_date=start_date, end_date=end_date
+        )
+
+        # Three months: 2/month -> 6, 0.5/month -> ceil(1.5) = 2, default 1 -> 3.
+        assert self._count(legacy, numeric) <= 6
+        assert self._count(legacy, numeric) > 3
+        assert self._count(legacy, fractional) <= 2
+        assert self._count(legacy, zero) == 0
+        assert self._count(legacy, suspended) == 0
+        assert self._count(legacy, nopref) <= 3
+        blackout_entry = next(e for e in legacy if e["date"] == blackout_day)
+        assert blackout_entry["slots"].get("instructor") != nopref.id
+
+    def test_legacy_passes_a_tenant_default_above_eight_through_unreduced(
+        self, monkeypatch
+    ):
+        """A tenant default of 10 reaches the cap calculation as 10.
+
+        The roster itself cannot show this: a member without a preference gets
+        at most one day per weekend, so at most five a month, whatever the
+        cap. The test therefore records what the generator hands to
+        ``calculate_assignment_cap``. Two members fill every slot, so no
+        empty-slot diagnostic adds a call of its own, and with no preference
+        rows the default is the only cap computed.
+        """
+        self._config(10)
+        members = [self._instructor(f"nopref{i}") for i in range(2)]
+        calls = []
+        real_cap = roster_generator_module.calculate_assignment_cap
+
+        def recording_cap(monthly_limit, *args, **kwargs):
+            calls.append(monthly_limit)
+            return real_cap(monthly_limit, *args, **kwargs)
+
+        monkeypatch.setattr(
+            roster_generator_module, "calculate_assignment_cap", recording_cap
+        )
+
+        legacy = generate_roster_legacy(
+            roles=["instructor"],
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 30),
+        )
+
+        assert calls
+        assert set(calls) == {10}
+        # Each weekend takes both members, one day each.
+        assert [self._count(legacy, m) for m in members] == [4, 4]
+
+
+class TestDefaultCapCacheIsolation:
+    """The cached tenant default does not carry from one test to the next.
+
+    The value lives in the Django cache, outside the test transaction, so the
+    autouse fixture in ``duty_roster/conftest.py`` deletes it around each test.
+    """
+
+    @pytest.mark.parametrize("step", ["before the test", "after the test"])
+    def test_conftest_fixture_deletes_a_cached_default(self, step):
+        from django.core.cache import cache
+
+        from duty_roster.conftest import _fresh_default_cap_cache
+
+        key = roster_generator_module.DEFAULT_MAX_ASSIGNMENTS_CACHE_KEY
+        # ``__wrapped__`` is the plain generator function under the fixture.
+        fixture = _fresh_default_cap_cache.__wrapped__()
+
+        if step == "before the test":
+            cache.set(key, 3)
+            next(fixture)
+        else:
+            next(fixture)
+            cache.set(key, 3)
+            next(fixture, None)
+
+        assert cache.get(key) is None

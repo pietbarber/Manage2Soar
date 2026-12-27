@@ -42,6 +42,7 @@ from datetime import date, timedelta
 from decimal import ROUND_CEILING, Decimal
 
 from django.core.cache import cache
+from django.core.validators import MaxValueValidator, MinValueValidator
 
 from duty_roster.models import (
     DutyAssignment,
@@ -96,8 +97,11 @@ def clear_operational_season_cache():
 def get_default_max_assignments_per_month() -> int:
     """Return site-configured fallback assignment cap for members without preferences.
 
-    Uses Django cache so updates propagate across workers once SiteConfiguration
-    save/delete hooks clear the shared cache key.
+    The value is kept in the Django cache for
+    ``DEFAULT_MAX_ASSIGNMENTS_CACHE_TTL_SECONDS``. ``SiteConfiguration`` save
+    and delete clear the key, but the project configures no shared cache
+    backend (Django's default is a per-process ``LocMemCache``), so another
+    worker can return the old value until its own entry expires.
     """
     cached_value = cache.get(DEFAULT_MAX_ASSIGNMENTS_CACHE_KEY)
     if cached_value is not None:
@@ -122,6 +126,32 @@ def get_default_max_assignments_per_month() -> int:
         timeout=DEFAULT_MAX_ASSIGNMENTS_CACHE_TTL_SECONDS,
     )
     return configured_value
+
+
+def default_rate_for_new_preference() -> Decimal:
+    """Return the rate to store on a ``DutyPreference`` created for a member.
+
+    This is the tenant default the member was scheduled under while they had
+    no row (``get_default_max_assignments_per_month``), limited to the range
+    the preference field accepts, because the tenant setting has no upper
+    bound and the field does. Creating the row therefore does not change the
+    member's cap at that moment, and in particular a tenant default of 0 stays
+    0. The exception is a tenant default above the field's maximum, which is
+    stored as that maximum.
+
+    The result is a saved per-member rate: it does not follow later changes to
+    the tenant default. Used by the ``import_duty_constraints`` and
+    ``backfill_duty_preferences`` commands; the preference page starts a
+    member's own first save from the model field default.
+    """
+    rate = Decimal(get_default_max_assignments_per_month())
+    field = DutyPreference._meta.get_field("max_assignments_per_month")
+    for validator in field.validators:
+        if isinstance(validator, MaxValueValidator):
+            rate = min(rate, validator.limit_value)
+        elif isinstance(validator, MinValueValidator):
+            rate = max(rate, validator.limit_value)
+    return rate
 
 
 def get_operational_season_bounds(year: int):
@@ -820,7 +850,11 @@ def _generate_roster_legacy(
         closing_anchor = _saturday_anchor(weekend_dates[-1])
         if closing_anchor != opening_anchor:
             seed_weekend_anchor(closing_anchor)
-    default_no_preference_cap = calculate_assignment_cap(8, month_span)
+    # Members with no DutyPreference row get the tenant's configured default
+    # rate, the same source the OR-Tools scheduler and the diagnostics use.
+    default_no_preference_cap = calculate_assignment_cap(
+        get_default_max_assignments_per_month(), month_span
+    )
 
     def last_key(m):
         p = prefs.get(m.id)
