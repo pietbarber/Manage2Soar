@@ -11,21 +11,36 @@
     </p>
     <h1 class="mb-3">{{ archive_title }}</h1>
 
-    {# Link-only listing: archive pages never embed PDF viewers (issue #1235). #}
+    {% comment %}
+    Teaser listing (issue #1235 review feedback): each issue is a card
+    with its month link, headline, and summary so readers can judge
+    whether to open an issue before clicking through, mirroring the
+    club's legacy newsletter site. Archive pages remain link-only: they
+    never embed PDF viewers.
+    {% endcomment %}
     {% if issues %}
-        <ul class="list-unstyled">
-            {% for issue in issues %}
-                <li class="mb-2">
-                    <a href="{% url 'newsletters:issue_detail' issue.pk %}">
-                        {{ issue.month_name }} {{ issue.year }}
-                        {% if issue.edition_label %}— {{ issue.edition_label }}{% endif %}
-                    </a>
+        {% for issue in issues %}
+            <div class="card mb-3">
+                <div class="card-body">
+                    <p class="mb-1">
+                        <a href="{% url 'newsletters:issue_detail' issue.pk %}">
+                            {{ issue.month_name }} {{ issue.year }}
+                            {% if issue.edition_label %}&mdash; {{ issue.edition_label }}{% endif %}
+                        </a>
+                    </p>
                     {% if issue.headline %}
-                        <span class="text-muted">— {{ issue.headline }}</span>
+                        <h2 class="h5 mb-2">
+                            <a href="{% url 'newsletters:issue_detail' issue.pk %}"
+                               class="text-decoration-none">{{ issue.headline }}</a>
+                        </h2>
                     {% endif %}
-                </li>
-            {% endfor %}
-        </ul>
+                    {% comment %} summary is sanitized on save (NewsletterIssue.save). {% endcomment %}
+                    {% if issue.summary %}
+                        <div class="text-muted">{{ issue.summary|safe }}</div>
+                    {% endif %}
+                </div>
+            </div>
+        {% endfor %}
     {% else %}
         <p class="text-muted">No issues were published in {{ archive_title }}.</p>
     {% endif %}

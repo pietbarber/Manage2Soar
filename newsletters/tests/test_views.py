@@ -582,6 +582,22 @@ class TestArchives:
         assert content.index(str(second.pk)) < content.index(str(first.pk))
         assert_no_store(response)
 
+    def test_archive_year_shows_summary_teaser(self, client, publication, make_issue):
+        """Archive listings carry the summary so readers can preview an issue."""
+        make_issue(
+            year=2025,
+            month=1,
+            headline="Turbulence in the Budget",
+            summary="<p>Ron Wagner earned his glider rating in four days.</p>",
+        )
+        response = client.get(
+            reverse("newsletters:archive_year", args=[publication.pk, 2025])
+        )
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Turbulence in the Budget" in content
+        assert "Ron Wagner earned his glider rating in four days." in content
+
     def test_archive_year_excludes_drafts(self, client, publication, make_issue):
         make_issue(year=2025, month=1, headline="Visible")
         make_issue(
