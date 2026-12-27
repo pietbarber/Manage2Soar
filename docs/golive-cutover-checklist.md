@@ -65,10 +65,14 @@
   - [ ] Wait for DNS propagation (5-10 minutes with low TTL)
 
 - [ ] **SSL Certificate Provisioning** (T+17)
-  - [ ] Run SSL cert playbook: `ansible-playbook -i inventory/gcp_app.yml --vault-password-file ~/.ansible_vault_pass playbooks/update-ssl-cert.yml`
+  - [ ] Choose a new certificate name (`<new-certificate-name>`). Managed certificate domains are immutable, so adding a domain needs a new name: the playbook stops if the target certificate already exists with a different domain set, and without `ssl_target_cert_name` it targets the certificate name that is already configured
+  - [ ] Run SSL cert playbook: `ansible-playbook -i inventory/gcp_app.yml --vault-password-file ~/.ansible_vault_pass -e "ssl_target_cert_name=<new-certificate-name>" playbooks/update-ssl-cert.yml`
+  - [ ] Check the plan the playbook prints (current certificate, target certificate, domain list) before pressing ENTER; Ctrl+C aborts
   - [ ] Wait for Google to provision certificates (5-10 minutes)
-  - [ ] Monitor status: `gcloud compute ssl-certificates describe manage2soar-ssl-cert-v2 --global --format="yaml(managed.domainStatus)"`
+  - [ ] Monitor status: `gcloud compute ssl-certificates describe <new-certificate-name> --global --format="yaml(managed.domainStatus)"`
   - [ ] Verify all domains show ACTIVE status
+  - [ ] After the new certificate is ACTIVE, trim the Gateway to the new certificate only: `ansible-playbook -i inventory/gcp_app.yml --vault-password-file ~/.ansible_vault_pass -e "gke_ssl_cert_name=<new-certificate-name>" playbooks/gcp-app-deploy.yml --tags cert-cleanup`
+  - [ ] Persist the new name for future deploys: set `gke_ssl_cert_name: "<new-certificate-name>"` in `group_vars/gcp_app/vars.yml`
   - [ ] Timestamp: __________
 
 - [ ] **DNS Verification** (T+20)

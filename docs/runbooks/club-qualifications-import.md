@@ -26,6 +26,13 @@ does not depend on copying files around by hand.
 | Force-copy icons over existing objects | `bash loaddata/club-qualifications-demo/import_club_qualifications_demo.sh --overwrite-icons` |
 | Copy icons from a non-default source prefix | `bash loaddata/club-qualifications-demo/import_club_qualifications_demo.sh --source-prefix masa` |
 
+> **Where these commands run:** the paths above are relative to a checkout of
+> this repository. The application image built from this repo's `Dockerfile`
+> does not contain `loaddata/` (`.dockerignore` excludes it), so
+> `/app/loaddata/club-qualifications-demo/` is not present in a tenant pod running
+> that image. To import into a tenant, stage the directory into the pod as
+> shown in Step 2.
+
 ## What "club qualifications" is
 
 The club's qualification catalog is modeled by a single model in the
@@ -163,11 +170,12 @@ The import script is **safe-by-default**. It:
 ### Recommended: run inside the target tenant's app pod
 
 ```bash
-NS=tenant-masa   # <-- target tenant
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
-# The deployed image does not always ship the repo's loaddata/ tree, so copy it in:
+# The application image does not contain loaddata/ (.dockerignore excludes it), so copy it in:
 kubectl cp "loaddata/club-qualifications-demo" "$NS/$POD:/tmp/cseed" -c django
 
 kubectl exec -n "$NS" -c django "$POD" -- \
@@ -221,10 +229,28 @@ NOTE: --force upserts by primary key and does NOT delete extra rows.
 **Destructive delete** — confirm the target tenant is the right one first.
 
 ```bash
-NS=tenant-masa
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
+# 1) Read-only: confirm the namespace and pod, and see what would be deleted
+echo "namespace=$NS pod=$POD"
+kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
+from instructors.models import ClubQualificationType, MemberQualification
+print("ClubQualificationType:", ClubQualificationType.objects.count())
+print("MemberQualification (deleted with types):", MemberQualification.objects.count())
+'
+# A non-zero MemberQualification count means members already hold these
+# qualifications; deleting the types deletes those member records too.
+```
+
+Stop here and review the counts. Run the next block only if they are what you
+expect for the tenant printed above. It uses the `NS` and `POD` values set in
+the block above, so run it in the same shell.
+
+```bash
+# 2) Destructive: delete the qualification types
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from instructors.models import ClubQualificationType
 n = ClubQualificationType.objects.all().delete()[0]

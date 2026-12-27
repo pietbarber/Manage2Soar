@@ -135,7 +135,6 @@ flowchart TD
 
     style E fill:#e3f2fd
     style F fill:#f3e5f5
-    style G fill:#e8f5e8
 ```
 
 ### **Payment Processing States**

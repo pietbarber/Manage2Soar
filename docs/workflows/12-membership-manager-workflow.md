@@ -404,7 +404,7 @@ stateDiagram-v2
 - **Guest**: Temporary access, trial flights only (when available)
 - **Pending Approval**: Application under review
 - **Introductory Member**: Newly approved, completing orientation
-- **Probationary Member**: **ALL new SSC members start here** - Full privileges under observation period
+- **Probationary Member**: **ALL new members start here** - Full privileges under observation period
 - **Student Member**: Reserved for high school/university students (not student pilots)
 - **Full Member**: Standard active membership with all privileges (earned after probationary period)
 - **Not a Member**: For paused or terminated memberships that don't qualify for Inactive status

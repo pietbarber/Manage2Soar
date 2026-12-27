@@ -149,8 +149,7 @@ sudo grep "delivered via maillist-rewriter" /var/log/mail.log
 
 ## Related Documentation
 - [Postfix Content Filter Documentation](http://www.postfix.org/FILTER_README.html)
-- [Email Infrastructure Guide](../infrastructure/ansible/docs/gcp-mail-server.md)
-- [Bounce Management](../docs/workflows/email-bounce-management.md)
+- [GCP Mail Server Deployment](../../docs/gcp-mail-deployment.md)
 
 ## Version History
 - **v1.0** (2026-01-19): Initial implementation with reverse-lookup logic

@@ -34,11 +34,15 @@
 #     playbooks/gcp-database.yml --tags postgresql
 #
 # Tags:
-#   - gcp-provision: GCP VM provisioning
+#   - gcp-provision: GCP VM provisioning (preflight: its pre-flight checks only)
+#   - configure: Everything in the server configuration play
 #   - base: Base system setup
-#   - postgresql: Database setup
-#   - ssl: SSL/TLS configuration
-#   - multi-tenant: Multi-tenant database setup
+#   - firewall: UFW firewall rules
+#   - postgresql, database: The whole postgresql role. Its SSL/TLS,
+#     multi-tenant and backup tasks have no tag of their own; they are
+#     switched by postgresql_ssl_enabled, postgresql_multi_tenant and
+#     postgresql_backup_enabled.
+#   - verify: Post-configuration verification
 
 ---
 # ============================================================
