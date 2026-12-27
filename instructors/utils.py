@@ -37,6 +37,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Count, Exists, F, Max, OuterRef, Q, Sum, Value
 from django.db.models.fields import DurationField
 from django.db.models.functions import Coalesce
@@ -608,6 +609,19 @@ def get_logbook_glider_time_summary(member):
     return rows
 
 
+def lock_student_progress_snapshot(student):
+    """Return the student's snapshot row, locked until the transaction ends.
+
+    Creates the row if the student has none. Must be called inside
+    ``transaction.atomic()``. Callers that are about to change a student's
+    training records take this lock first, so that two of them working on
+    the same student run one after the other and the later one recomputes
+    from everything the earlier one committed.
+    """
+    StudentProgressSnapshot.objects.get_or_create(student=student)
+    return StudentProgressSnapshot.objects.select_for_update().get(student=student)
+
+
 ####################################################
 # update_student_progress_snapshot
 #
@@ -619,7 +633,22 @@ def get_logbook_glider_time_summary(member):
 # Automatically updates last_updated timestamp.
 ####################################################
 def update_student_progress_snapshot(student):
-    snapshot, _ = StudentProgressSnapshot.objects.get_or_create(student=student)
+    """Recompute and save the student's progress snapshot, and return it.
+
+    Runs in ``transaction.atomic()`` and takes the lock on the student's
+    snapshot row first, so concurrent recomputes for one student take
+    turns. Called inside a caller's transaction, the lock is held until
+    that transaction ends.
+    """
+    with transaction.atomic():
+        return _update_locked_student_progress_snapshot(student)
+
+
+def _update_locked_student_progress_snapshot(student):
+    # The lock makes concurrent recomputes for one student take turns. A
+    # recompute reads several aggregates before it writes; without the lock a
+    # slower one could store counts that predate a faster one's (Issue #1257).
+    snapshot = lock_student_progress_snapshot(student)
 
     # 1. Session counting
     report_sessions = InstructionReport.objects.filter(student=student).count()
