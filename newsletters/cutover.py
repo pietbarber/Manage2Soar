@@ -67,7 +67,10 @@ def validate_cutover_entry(slug, entry):
             "(the NewsletterPublication primary key)"
         )
     target = entry.get("target")
-    if target not in CUTOVER_TARGETS:
+    # isinstance first: json.loads can produce unhashable values (lists,
+    # objects), and the membership test would raise TypeError on them
+    # instead of reporting a malformed entry (PR review, issue #1235).
+    if not isinstance(target, str) or target not in CUTOVER_TARGETS:
         return (
             f"entry for {slug!r}: 'target' must be one of "
             f"{', '.join(sorted(CUTOVER_TARGETS))}"

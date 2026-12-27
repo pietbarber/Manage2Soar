@@ -141,6 +141,44 @@ opt-in per slug, reversible, and never modifies the legacy pages.
    error. Redirects are 302 with `private, no-store`, and every target
    re-checks page access on each request.
 
+### Revocation limits of imported issues (read before activating)
+
+Unpublishing or restricting an issue **in the newsletter app** does
+**not** revoke access to the retained legacy copies. The import *copies*
+PDFs into private storage and never touches the legacy sources, so an
+imported formerly-public issue stays reachable through two legacy paths
+even after its app-side status changes:
+
+1. **The legacy CMS page and its document endpoints** — these keep
+   enforcing the *legacy page's own* access rules on every request,
+   independently of the publication's enabled flag or the issue's status.
+2. **The raw legacy storage object** — an object in the public media
+   bucket keeps its direct object URL regardless of anything in the app.
+
+**Never claim revocation for imported public sources**: unpublish, draft
+status, and disabling the publication remove the issue from the
+newsletter app only.
+
+**Remediation policy** (explicit operator actions; the application never
+deletes or alters the legacy archive, and historical objects are never
+silently deleted):
+
+- To revoke legacy CMS access, make the issue's legacy page private or
+  role-restricted in the CMS UI. The page and its document endpoints
+  gate on the new rules on the very next request, and the change is
+  reversible by restoring the page's access settings.
+- To revoke the raw object URL, an operator with bucket administration
+  must remove public access to that specific object (for example, make
+  the object non-public) as an explicit, approved, logged change.
+- Decide and record revocation per affected source during the Phase 0
+  inventory review, before redirects are activated; unresolved privacy
+  conflicts block cutover for the affected content (step 1 above).
+
+Before activating redirects, verify both sides (also in the checklist
+below): still-public imported content keeps working through legacy URL →
+redirect → app, and unpublished or restricted content is gated on the
+app paths *and* on the legacy page's own rules.
+
 ### Rollback
 
 - **Per slug or entirely**: remove the entry (or the variable) from
@@ -167,6 +205,15 @@ opt-in per slug, reversible, and never modifies the legacy pages.
 - [ ] Navbar "Newsletter" entry appears and links to the landing page.
 - [ ] Disabling the publication removes the nav entry and restores legacy
       pages; re-enabling restores redirects.
+- [ ] A still-public imported issue is reachable through its legacy URL →
+      redirect → app content for the intended audience (link
+      compatibility preserved).
+- [ ] An unpublished or restricted issue is refused on the app paths, and
+      its legacy page's own access rules gate the legacy paths — verified
+      by restricting the legacy page (private plus a role the readers do
+      not hold; private alone still admits active members) so those
+      readers hit the login redirect on the page and its document
+      endpoint, then restoring the page.
 
 ## Management commands summary
 

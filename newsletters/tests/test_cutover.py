@@ -111,6 +111,8 @@ def test_non_dict_config_serves_legacy_page(client, legacy_page, make_member):
         {"publication": True, "target": "landing"},  # bool is not an int here
         {"publication": 0, "target": "landing"},  # non-positive pk
         {"publication": 1, "target": "nope"},  # unknown target
+        {"publication": 1, "target": ["landing"]},  # unhashable: list
+        {"publication": 1, "target": {"name": "landing"}},  # unhashable: object
         {"publication": 1, "target": "year"},  # year target without year
         {"publication": 1, "target": "year", "year": 1899},  # year below range
         {"publication": 1, "target": "decade", "decade": 1995},  # not a decade
@@ -265,6 +267,8 @@ def test_check_rejects_non_dict_config():
         "not-a-dict",
         {"publication": "1", "target": "landing"},
         {"publication": 1, "target": "nope"},
+        {"publication": 1, "target": ["landing"]},
+        {"publication": 1, "target": {"name": "landing"}},
         {"publication": 1, "target": "year"},
         {"publication": 1, "target": "year", "year": 2200},
         {"publication": 1, "target": "decade", "decade": 1995},
@@ -275,6 +279,24 @@ def test_check_reports_malformed_entries(entry):
         errors = check_newsletter_cutover_config(None)
     assert [e.id for e in errors] == ["newsletters.E004"]
     assert "bad-slug" in errors[0].msg
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        ["landing"],  # unhashable list from json.loads
+        {"name": "landing"},  # unhashable object from json.loads
+        3,
+        None,
+        True,
+    ],
+)
+def test_validate_rejects_non_string_targets(target):
+    """Regression (PR review, issue #1235): non-string targets report an
+    error instead of raising TypeError from the dict membership test."""
+    error = validate_cutover_entry("s", {"publication": 1, "target": target})
+    assert error is not None
+    assert "target" in error
 
 
 def test_validate_accepts_well_formed_entries():
