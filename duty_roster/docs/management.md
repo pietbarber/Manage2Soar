@@ -16,7 +16,7 @@ python manage.py generate_duty_roster <year> <month>
 - `year`: Year for the roster (positional integer, required)
 - `month`: Month for the roster (positional integer, required)
 
-**Known issue:** the command currently fails at runtime with a `TypeError`, because it imports its own module instead of the roster generator. Use the Propose Roster page (`/duty_roster/propose-roster/`) instead.
+The roster proposes the duty roles the club schedules in the site configuration (the same roles the "Propose Roster" page uses). If no role is scheduled, the command says so and prints no roster. A year or month that is not a calendar month is rejected with an error. Nothing is saved.
 
 ---
 
