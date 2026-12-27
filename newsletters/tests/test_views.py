@@ -579,7 +579,12 @@ class TestArchives:
             reverse("newsletters:archive_year", args=[publication.pk, 2025])
         )
         content = response.content.decode()
-        assert content.index(str(second.pk)) < content.index(str(first.pk))
+        # Compare the issue URLs, not bare pks: str(pk) matches stray digits
+        # anywhere in the page (e.g. "initial-scale=1" in the viewport meta),
+        # which made this assertion depend on test-order pk luck.
+        first_url = reverse("newsletters:issue_detail", args=[first.pk])
+        second_url = reverse("newsletters:issue_detail", args=[second.pk])
+        assert content.index(second_url) < content.index(first_url)
         assert_no_store(response)
 
     def test_archive_year_shows_summary_teaser(self, client, publication, make_issue):
