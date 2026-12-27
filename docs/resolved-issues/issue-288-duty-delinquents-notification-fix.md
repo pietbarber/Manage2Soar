@@ -102,6 +102,9 @@ eligible_members = Member.objects.filter(
 
 ### 3. Enhanced Debugging and Validation
 
+> **Superseded by issue #1306:** the fallback address shown below was removed.
+> With no eligible Member Manager the command now warns and sends nothing.
+
 Added comprehensive logging to verify correct operation:
 ```python
 if member_meisters.exists():
