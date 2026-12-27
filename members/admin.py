@@ -6,12 +6,14 @@ imported, the admins for its three models.
 
 Things to know before changing ``MemberAdmin``:
 
-- ``save_model`` passes an uploaded profile photo through
-  ``generate_profile_thumbnails``, replacing the upload with the resized image
-  and saving the medium and small thumbnails. For a new member it queues the
-  account-setup e-mail with ``transaction.on_commit`` when the creation form's
-  ``send_account_setup_email`` box is ticked; a send failure is logged and does
-  not undo the save.
+- ``CustomMemberChangeForm.clean_profile_photo`` passes an uploaded profile
+  photo through ``generate_profile_thumbnails``, so an image the processor
+  rejects is a field error; ``save_model`` then replaces the upload with the
+  resized image and saves the medium and small thumbnails.
+- For a new member ``save_model`` queues the account-setup e-mail with
+  ``transaction.on_commit`` when the creation form's
+  ``send_account_setup_email`` box is ticked; a send failure is logged and
+  does not undo the save.
 - ``save_related`` takes ``groups`` out of the form data before the normal
   related save and applies the selection with ``set_manual_role`` from
   ``members.services.role_assignments``. A newly selected group whose role flag
@@ -35,6 +37,7 @@ from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.uploadedfile import UploadedFile
 from django.db import models, router, transaction
 from django.http import HttpResponse
 from django.utils.html import format_html
@@ -49,6 +52,7 @@ from .authorization import (
     has_membership_application_modify_access,
     has_membership_application_view_access,
 )
+from .forms import process_profile_photo_upload
 from .models import (
     Badge,
     Biography,
@@ -84,7 +88,6 @@ from .services.member_administration import (
     validate_new_member,
 )
 from .services.role_assignments import set_manual_role
-from .utils.image_processing import generate_profile_thumbnails
 
 logger = logging.getLogger(__name__)
 
@@ -510,6 +513,24 @@ class CustomMemberChangeForm(UserChangeForm):
             "instructor",
             "towpilot",
         )
+
+    # Set by clean_profile_photo when a new photo passes processing;
+    # MemberAdmin.save_model writes these to storage.
+    profile_photo_thumbnails = None
+
+    def clean_profile_photo(self):
+        """Process a newly uploaded photo, so a rejected one is a field error.
+
+        Runs only when the form has the ``profile_photo`` field. Nothing is
+        written to storage here.
+        """
+        self.profile_photo_thumbnails = None
+        photo = self.cleaned_data.get("profile_photo")
+        if isinstance(photo, UploadedFile):
+            self.profile_photo_thumbnails = process_profile_photo_upload(
+                photo, self.instance.pk
+            )
+        return photo
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1018,11 +1039,11 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         self.message_user(request, f"Marked {len(members)} members as inactive.")
 
     def save_model(self, request, obj, form, change):
-        """Generate thumbnails when a profile photo is uploaded via admin.
+        """Save the member, with the sizes of a newly uploaded profile photo.
 
-        Issue #479: When uploading photos via admin interface, thumbnails
-        were not being generated. This ensures the same processing happens
-        as when members upload their own photos.
+        Issue #479: a photo uploaded through the admin gets the same resized
+        original and thumbnails as one a member uploads. The form generates
+        them during validation (Issue #1323) and this method stores them.
         """
         # Save the pre-edit membership so save_related can distinguish a
         # direct admin grant from role synchronization.
@@ -1044,31 +1065,20 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             else set()
         )
 
-        if "profile_photo" in form.changed_data and obj.profile_photo:
-            try:
-                thumbnails = generate_profile_thumbnails(obj.profile_photo)
+        # The sizes were generated when the form was validated
+        # (CustomMemberChangeForm.clean_profile_photo), so a photo the
+        # processor rejects never gets here. An error from storage is not
+        # caught: it is not a problem with the image.
+        thumbnails = getattr(form, "profile_photo_thumbnails", None)
+        if thumbnails and obj.profile_photo:
+            # Get base filename from original
+            base_name = obj.profile_photo.name.split("/")[-1]
 
-                # Get base filename from original
-                base_name = obj.profile_photo.name.split("/")[-1]
-
-                # Save processed "original": resized/optimized (max 800x800) version replaces the upload
-                obj.profile_photo.save(base_name, thumbnails["original"], save=False)
-
-                # Save medium thumbnail (200x200) using same base filename as form upload
-                obj.profile_photo_medium.save(
-                    base_name,
-                    thumbnails["medium"],
-                    save=False,
-                )
-
-                # Save small thumbnail (64x64) using same base filename as form upload
-                obj.profile_photo_small.save(
-                    base_name,
-                    thumbnails["small"],
-                    save=False,
-                )
-            except (ValidationError, ValueError) as e:
-                raise ValidationError(f"Photo processing failed: {e}")
+            # The resized (max 800x800) version replaces the upload
+            obj.profile_photo.save(base_name, thumbnails["original"], save=False)
+            # Medium (200x200) and small (64x64) thumbnails, same base filename
+            obj.profile_photo_medium.save(base_name, thumbnails["medium"], save=False)
+            obj.profile_photo_small.save(base_name, thumbnails["small"], save=False)
 
         with transaction.atomic(using=using), actor_scope(request.user):
             super().save_model(request, obj, form, change)
