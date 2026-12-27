@@ -790,11 +790,12 @@ class TestSwapRequestCreation:
         )
 
     def test_short_notice_warning_promises_no_automatic_notification(
-        self, client, alice, alice_duty_assignment, site_config
+        self, client, alice, bob, alice_duty_assignment, site_config
     ):
         """Issue #1320: nothing notifies the Duty Officer automatically, so the
         short-notice warning tells the requester to make contact directly."""
         alice_duty_assignment.date = date.today() + timedelta(days=1)
+        alice_duty_assignment.duty_officer = bob
         alice_duty_assignment.save()
         client.force_login(alice)
 
@@ -833,6 +834,43 @@ class TestSwapRequestCreation:
         assert "contact the Duty Officer" not in content
         assert "contact a rostermeister" in content
         assert "remains yours until" in content
+
+    def test_short_notice_warning_with_no_duty_officer_assigned_names_a_rostermeister(
+        self, client, alice, alice_duty_assignment, site_config
+    ):
+        """A club may schedule tow pilots but not duty officers, and a slot may
+        be unfilled: then there is no Duty Officer for that day to contact."""
+        alice_duty_assignment.date = date.today() + timedelta(days=1)
+        alice_duty_assignment.duty_officer = None
+        alice_duty_assignment.save()
+        client.force_login(alice)
+
+        resp = client.get(self._create_url(alice_duty_assignment))
+
+        assert resp.status_code == 200
+        content = resp.content.decode()
+        assert "Short Notice" in content
+        assert "contact the Duty Officer" not in content
+        assert "No Duty Officer is assigned for that day" in content
+        assert "contact a rostermeister" in content
+
+    def test_short_notice_warning_does_not_send_the_days_duty_officer_to_themselves(
+        self, client, alice, alice_duty_assignment, site_config
+    ):
+        """The same member can hold two roles on a day: here Alice is the Duty
+        Officer and asks for cover as tow pilot."""
+        alice_duty_assignment.date = date.today() + timedelta(days=1)
+        alice_duty_assignment.duty_officer = alice
+        alice_duty_assignment.save()
+        client.force_login(alice)
+
+        resp = client.get(self._create_url(alice_duty_assignment))
+
+        assert resp.status_code == 200
+        content = resp.content.decode()
+        assert "Short Notice" in content
+        assert "contact the Duty Officer" not in content
+        assert "contact a rostermeister" in content
 
     def test_no_short_notice_warning_with_ample_notice(
         self, client, alice, alice_duty_assignment, site_config

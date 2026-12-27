@@ -192,7 +192,7 @@ When someone offers a **swap** (not a cover), the system checks if the proposed 
 - Requester accepts a swap offer (or a cover offer is accepted automatically) → swap/cover completed
 - Requester cancels request → **all originally notified members** get "all clear" email (whether they made an offer or not)
 - Nightly system job expires stale requests (`open` with duty date in the past) → request marked `expired`, pending offers marked `auto_declined`, and expiry notifications sent
-- No offers as the duty date approaches → nothing happens automatically and nobody is notified beyond the scheduled reminders; the requester has to contact the Duty Officer (or a rostermeister, if the requester is the Duty Officer), who decides based on role:
+- No offers as the duty date approaches → nothing happens automatically and nobody is notified beyond the reminders, which are sent only where the deployment schedules `remind_open_swap_requests`; the requester has to contact the Duty Officer (or a rostermeister, if the requester is the Duty Officer or no Duty Officer is assigned), who decides based on role:
   - **Critical roles (Tow Pilot, Duty Officer)**: Operations MUST be cancelled
     - No tow pilot = can't fly
     - No duty officer = no one in charge

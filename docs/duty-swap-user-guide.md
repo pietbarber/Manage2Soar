@@ -117,7 +117,9 @@ To accept:
 ## Time-based Urgency
 
 While a request is open:
-- Reminder emails go out 14, 7, 3 and 1 days before the duty date
+- Reminder emails are sent 14, 7, 3 and 1 days before the duty date, but only
+  where your club's deployment runs the scheduled reminder job; do not rely on
+  receiving one
 - The request is labelled **URGENT** in the app only if the urgent box was
   ticked when it was created; the box is pre-ticked when the duty is two days
   away or less, and a request cannot be changed to urgent afterwards
@@ -131,7 +133,7 @@ is fulfilled.
 ### Critical Roles (Tow Pilot, Duty Officer)
 If you still have no coverage close to the duty date:
 - Contact the Duty Officer for that day directly; the reminder emails do not go to the Duty Officer as such
-- If you are the Duty Officer, contact a rostermeister; rostermeisters receive the reminder emails
+- If you are the Duty Officer, or no Duty Officer is assigned for that day, contact a rostermeister. Rostermeisters are copied on the reminder emails where the reminder job runs, so do not assume they have seen one
 - Without a tow pilot or a Duty Officer the day cannot run, so they need to know in time to decide
 - Manage2Soar does not cancel a scheduled day, or tell members it is cancelled, because a swap request went unfilled
 
@@ -177,7 +179,7 @@ The requester can still accept despite the warning (maybe plans changed).
 4. All offerers are notified
 
 ### Automatic Expiry of Old Open Requests
-- If a request is still open after its duty date passes, the system automatically marks it as **Expired** during nightly processing.
+- If a request is still open after its duty date passes, the system marks it as **Expired** during nightly processing, where your club's deployment runs that scheduled job.
 - This is different from **Cancelled**:
   - **Cancelled** means you manually cancelled the request, or the duty day itself was removed (see below).
   - **Expired** means the system closed it because the date passed.
@@ -215,7 +217,7 @@ You'll receive emails for:
 - **Offers accepted** by requesters
 - **Offers declined** by requesters
 - **Requests cancelled** by requesters
-- **Requests expired** automatically after the duty date has passed
+- **Requests expired** after the duty date has passed (where the scheduled job runs)
 
 Most emails include direct links to the relevant pages; expiry notices provide summary context and direct users back to Duty Swap history.
 

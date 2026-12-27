@@ -41,8 +41,12 @@
                         <i class="fas fa-exclamation-triangle me-2"></i>
                         <strong>Short Notice:</strong> This duty is two days away or less, so the request
                         is marked as urgent unless you clear the box below.
-                        {% if role == "DO" %}
+                        {% if role == "DO" or requester_is_duty_officer %}
                         Manage2Soar does not escalate an unfilled request for you: if nobody takes it,
+                        contact a rostermeister directly.
+                        {% elif not day_has_duty_officer %}
+                        Manage2Soar does not escalate an unfilled request for you.
+                        No Duty Officer is assigned for that day, so if nobody takes it,
                         contact a rostermeister directly.
                         {% else %}
                         Manage2Soar does not notify the Duty Officer for you: if nobody takes it,
