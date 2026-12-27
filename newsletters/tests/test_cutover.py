@@ -16,7 +16,7 @@ Legacy slugs here are test fixtures only; the app never hardcodes any.
 
 import pytest
 from django.test import override_settings
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 
 from cms.models import Page
 from newsletters.checks import check_newsletter_cutover_config
@@ -250,15 +250,128 @@ def test_check_accepts_valid_config(publication):
             "decade": 1990,
         },
         "newsletter-archive": {"publication": publication.pk, "target": "archive"},
+        # Nested segments are servable by the cms catch-all route.
+        "newsletter-archive/1995": {
+            "publication": publication.pk,
+            "target": "year",
+            "year": 1995,
+        },
     }
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
         assert check_newsletter_cutover_config(None) == []
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "",  # empty key
+        "newsletter/",  # trailing slash: the catch-all appends its own
+        "bad key",  # space outside [-\w]
+        "bad,key",
+        "bad,key/",
+        "a//b",  # empty segment
+        "admin/newsletter",  # reserved prefix, excluded by the catch-all
+        "edit/newsletter",
+        "admin",  # bare reserved word: /cms/admin/ is excluded by the
+        "edit",  # catch-all's lookahead, so the redirect never fires
+        "contact",  # and bare "contact" routes to a dedicated view
+        "create",
+        "api",
+        "media",
+        # First segments shadowed by named cms routes declared before the
+        # catch-all (PR review iteration 3, issue #1235).
+        "document-pdf/42",
+        "pdf-viewer/newsletters/x.pdf",
+        "external-pdf-proxy",
+        "external-pdf-sign",
+    ],
+)
+def test_check_reports_unreachable_slugs(slug):
+    """Regression (PR review, issue #1235): a key the cms catch-all can
+    never route to keeps its redirect silently inactive, so E004 must flag
+    it even though the entry itself is well formed."""
+    config = {slug: {"publication": 1, "target": "landing"}}
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        errors = check_newsletter_cutover_config(None)
+    assert [e.id for e in errors] == ["newsletters.E004"]
+    assert repr(slug) in errors[0].msg
 
 
 def test_check_rejects_non_dict_config():
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS="landing"):
         errors = check_newsletter_cutover_config(None)
     assert [e.id for e in errors] == ["newsletters.E004"]
+
+
+def test_check_rejects_explicit_null_config():
+    """Regression (PR review, issue #1235): ``json.loads("null")`` yields
+    None, so an explicitly-null setting is a malformed config, not an
+    absent one. E004 must flag it like any other non-dict value (runtime
+    stays fail-safe either way)."""
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=None):
+        errors = check_newsletter_cutover_config(None)
+    assert [e.id for e in errors] == ["newsletters.E004"]
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "newsletter",
+        "newsletter-archive/1995",
+        "adminx",  # reserved word with a suffix is a legitimate slug
+        "create-page",
+        "api_v2",
+        "contacts",
+        # Keys merely near a named route stay routable: document-pdf shadows
+        # only integer last segments, the pdf routes are exact paths, and the
+        # catch-all serves everything else.
+        "document-pdf",
+        "document-pdf/abc",
+        "document-pdf/42/archive",
+        # Unicode digits: Django's <int:> converter is ASCII-only, so the
+        # named route does not shadow these and the catch-all serves them.
+        "document-pdf/٤٢",
+        "pdf-viewer",
+        "external-pdf-proxy/foo",
+        "external-pdf-sign/foo",
+    ],
+)
+def test_cutover_accepted_slugs_actually_resolve(slug):
+    """Parity guard (PR review, issue #1235): every slug the check accepts
+    must resolve to the cms catch-all view in the real URLconf, so
+    CUTOVER_SLUG_RE cannot drift away from cms/urls.py unnoticed."""
+    config = {slug: {"publication": 1, "target": "landing"}}
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        assert check_newsletter_cutover_config(None) == []
+    match = resolve(f"/cms/{slug}/")
+    assert match.url_name == "cms_page"
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "admin",
+        "edit",
+        "contact",  # resolves to a dedicated view, never the catch-all
+        "create",
+        "admin/newsletter",
+        "api/anything",
+        "document-pdf/42",
+        "external-pdf-sign",
+    ],
+)
+def test_cutover_rejected_slugs_never_reach_cms_page(slug):
+    """Parity guard (PR review, issue #1235): the mirror of the test above
+    -- keys E004 rejects must never resolve to the catch-all view."""
+    config = {slug: {"publication": 1, "target": "landing"}}
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        errors = check_newsletter_cutover_config(None)
+    assert [e.id for e in errors] == ["newsletters.E004"]
+    try:
+        match = resolve(f"/cms/{slug}/")
+    except Resolver404:
+        match = None
+    assert match is None or match.url_name != "cms_page"
 
 
 @pytest.mark.parametrize(
