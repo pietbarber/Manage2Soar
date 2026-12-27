@@ -68,6 +68,12 @@ class NewsletterIssueForm(forms.ModelForm):
     assigned under the publication-row lock); on the edit path it stays
     editable so import-time metadata can be corrected, with the per-month
     uniqueness constraint validated by ``ModelForm._post_clean``.
+
+    The ``pdf`` field deliberately uses a plain ``FileInput``: the default
+    ``ClearableFileInput`` probes ``value.url`` while rendering an existing
+    file, and the private newsletter storage raises ``NotImplementedError``
+    from ``url()``. The current PDF is offered through the authorized
+    ``newsletters:issue_pdf`` endpoint in the edit template instead.
     """
 
     class Meta:
@@ -87,6 +93,8 @@ class NewsletterIssueForm(forms.ModelForm):
                 attrs={"class": "form-control"},
                 mce_attrs=MINIMAL_TINYMCE_MCE_ATTRS,
             ),
+            # Never let the widget touch the private storage's url().
+            "pdf": forms.FileInput,
         }
 
     def __init__(self, *args, **kwargs):

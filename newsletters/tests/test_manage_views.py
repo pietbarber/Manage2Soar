@@ -446,6 +446,79 @@ class TestIssueEdit:
         assert storages["newsletters"].exists(shared_name)
 
 
+class TestEditFormRendersWithExistingPdf:
+    """Regression: the edit form must render for issues that already have a
+    PDF without probing the private storage's url() (it raises
+    NotImplementedError) — the widget is a plain FileInput and the current
+    file is linked via the authorized issue_pdf endpoint instead."""
+
+    STORAGE_URL_MARKERS = ("m2s-newsletters", "storage.googleapis.com")
+
+    def assert_no_storage_url(self, response, issue):
+        content = response.content.decode()
+        assert issue.pdf.name not in content
+        for marker in self.STORAGE_URL_MARKERS:
+            assert marker not in content
+
+    def test_get_renders_for_draft_issue_with_existing_pdf(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue(status=NewsletterIssue.STATUS_DRAFT)
+        client.force_login(users["editor"])
+        response = client.get(reverse("newsletters:issue_edit", args=[issue.pk]))
+        assert response.status_code == 200
+        self.assert_no_storage_url(response, issue)
+        content = response.content.decode()
+        assert 'type="file"' in content
+        # The current file is offered through the authorized download route.
+        assert reverse("newsletters:issue_pdf", args=[issue.pk]) in content
+
+    def test_get_renders_for_published_issue_with_existing_pdf(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue(status=NewsletterIssue.STATUS_PUBLISHED)
+        client.force_login(users["editor"])
+        response = client.get(reverse("newsletters:issue_edit", args=[issue.pk]))
+        assert response.status_code == 200
+        self.assert_no_storage_url(response, issue)
+        assert 'type="file"' in response.content.decode()
+
+    def test_invalid_post_rerenders_with_existing_pdf(
+        self, client, users, publication, make_issue
+    ):
+        """Rerendering an invalid POST binds the instance's PDF again — the
+        path the ClearableFileInput default used to crash on."""
+        issue = make_issue()
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(
+                issue,
+                headline="",
+                pdf=pdf_upload(name="notes.txt", content=b"not a pdf"),
+            ),
+        )
+        assert response.status_code == 200
+        self.assert_no_storage_url(response, issue)
+        content = response.content.decode()
+        assert "This file is not a PDF" in content
+        assert 'type="file"' in content
+
+    def test_admin_change_form_renders_with_existing_pdf(
+        self, client, users, publication, make_issue
+    ):
+        """The admin change form must not crash either: its default
+        FileField widget also probes value.url."""
+        issue = make_issue()
+        client.force_login(users["superuser"])
+        response = client.get(
+            reverse("admin:newsletters_newsletterissue_change", args=[issue.pk])
+        )
+        assert response.status_code == 200
+        self.assert_no_storage_url(response, issue)
+        assert 'type="file"' in response.content.decode()
+
+
 class TestPublishUnpublish:
     def test_write_actions_are_post_only(self, client, users, publication, make_issue):
         issue = make_issue()

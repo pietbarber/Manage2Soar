@@ -11,7 +11,7 @@
     {% if is_draft_preview %}
         <div class="alert alert-warning">
             <strong>Draft preview</strong> — this issue has not been published yet. Only
-            newsletter editors and webmasters can see this notice.
+            this newsletter's editors, webmasters, and superusers can see this notice.
         </div>
     {% endif %}
 
@@ -33,7 +33,13 @@
 
     {# Viewer shown expanded on the issue page (issue #1235). The embed and
        download link always point at the access-controlled PDF endpoint;
-       direct storage URLs are never rendered. #}
-    {% include 'cms/includes/pdf_viewer.html' with pdf_url=pdf_url download_url=pdf_url container_id="newsletterIssueViewer" title=issue.headline|default:publication.display_name %}
+       direct storage URLs are never rendered. Gated on issue.pdf so an
+       anomalous row without an attachment explains itself instead of
+       rendering a viewer whose endpoint 404s. #}
+    {% if issue.pdf %}
+        {% include 'cms/includes/pdf_viewer.html' with pdf_url=pdf_url download_url=pdf_url container_id="newsletterIssueViewer" title=issue.headline|default:publication.display_name %}
+    {% else %}
+        <p class="text-muted">No PDF is attached to this issue.</p>
+    {% endif %}
 </div>
 {% endblock %}

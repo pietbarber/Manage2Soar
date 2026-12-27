@@ -336,28 +336,28 @@ def issue_edit(request, issue_pk):
 
 
 def _get_manageable_issue(request, issue_pk):
-    """Return ``(issue, publication)`` or the 403 response to return as-is.
+    """Fetch an issue for a managed action, or ``(None, response)`` when forbidden.
 
-    The union return keeps type checkers from inferring ``None`` members on
-    the success path: callers narrow with ``isinstance(managed, tuple)``.
+    The publication is reachable as ``issue.publication`` (loaded by
+    ``select_related``), so it is not returned separately; callers should
+    branch on ``issue is None`` to let type checkers narrow both values.
     """
     issue = get_object_or_404(
         NewsletterIssue.objects.select_related("publication"), pk=issue_pk
     )
     denied = _manage_gate(request, issue.publication)
     if denied:
-        return denied
-    return issue, issue.publication
+        return None, denied
+    return issue, None
 
 
 @active_member_required
 @require_POST
 def issue_publish(request, issue_pk):
     """Publish a draft (POST-only action)."""
-    managed = _get_manageable_issue(request, issue_pk)
-    if not isinstance(managed, tuple):
-        return managed
-    issue, publication = managed
+    issue, denied = _get_manageable_issue(request, issue_pk)
+    if issue is None:
+        return denied
     try:
         issue.publish(request.user)
         messages.success(request, f"Issue {issue} published.")
@@ -370,20 +370,23 @@ def issue_publish(request, issue_pk):
         else:
             detail = "; ".join(exc.messages)
         messages.error(request, f"Could not publish: {detail}")
-    return redirect("newsletters:manage_issue_list", publication_pk=publication.pk)
+    return redirect(
+        "newsletters:manage_issue_list", publication_pk=issue.publication.pk
+    )
 
 
 @active_member_required
 @require_POST
 def issue_unpublish(request, issue_pk):
     """Revert a published issue to draft (POST-only action)."""
-    managed = _get_manageable_issue(request, issue_pk)
-    if not isinstance(managed, tuple):
-        return managed
-    issue, publication = managed
+    issue, denied = _get_manageable_issue(request, issue_pk)
+    if issue is None:
+        return denied
     issue.unpublish()
     messages.success(request, f"Issue {issue} reverted to draft.")
-    return redirect("newsletters:manage_issue_list", publication_pk=publication.pk)
+    return redirect(
+        "newsletters:manage_issue_list", publication_pk=issue.publication.pk
+    )
 
 
 @active_member_required
@@ -394,10 +397,9 @@ def issue_move(request, issue_pk):
     ``direction`` is "newer" or "older"; reordering is serialized by the
     publication-row lock in ``NewsletterIssue.move``.
     """
-    managed = _get_manageable_issue(request, issue_pk)
-    if not isinstance(managed, tuple):
-        return managed
-    issue, publication = managed
+    issue, denied = _get_manageable_issue(request, issue_pk)
+    if issue is None:
+        return denied
     direction = request.POST.get("direction")
     if direction not in ("newer", "older"):
         messages.error(request, "Invalid reorder direction.")
@@ -406,4 +408,6 @@ def issue_move(request, issue_pk):
             messages.success(request, f"Issue {issue} moved {direction}.")
         else:
             messages.info(request, f"Issue {issue} is already at the {direction} edge.")
-    return redirect("newsletters:manage_issue_list", publication_pk=publication.pk)
+    return redirect(
+        "newsletters:manage_issue_list", publication_pk=issue.publication.pk
+    )
