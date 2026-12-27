@@ -633,6 +633,39 @@ class TestIssueMove:
         ]
         assert errors
 
+    def test_list_disables_arrows_without_adjacent_edition(
+        self, client, users, publication, editions, make_issue
+    ):
+        """Move arrows are disabled when no sibling edition exists to swap
+        with, so the common single-edition month renders no dead buttons."""
+        solo = make_issue(year=2025, month=11, edition_order=1)
+        first, _second, third = editions  # December, orders 1..3
+        client.force_login(users["editor"])
+        response = client.get(
+            reverse("newsletters:manage_issue_list", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        by_pk = {issue.pk: issue for issue in response.context["issues"]}
+        # Newest edition of December: no newer sibling, one older.
+        assert by_pk[third.pk].has_newer is False
+        assert by_pk[third.pk].has_older is True
+        # Oldest edition of December: the mirror image.
+        assert by_pk[first.pk].has_newer is True
+        assert by_pk[first.pk].has_older is False
+        # A month with a single edition: both arrows disabled, and the
+        # template can say why.
+        assert by_pk[solo.pk].has_newer is False
+        assert by_pk[solo.pk].has_older is False
+        assert by_pk[solo.pk].solo_edition is True
+
+        content = response.content.decode()
+        # Four of the eight arrows are disabled: up on `third`, down on
+        # `first`, and both on the solo edition.
+        assert content.count("aria-disabled") == 4
+        assert "Only edition this month" in content
+        assert "Already the newest edition this month" in content
+        assert "Already the oldest edition this month" in content
+
     def test_move_never_crosses_months(self, client, users, publication, make_issue):
         december = make_issue(year=2025, month=12, edition_order=1)
         january = make_issue(year=2026, month=1, edition_order=1)
