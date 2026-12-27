@@ -25,9 +25,11 @@
                 <p class="mb-3">
                     <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">Read this issue</a>
                 </p>
-                {# Viewer shown expanded on the current-issue card (issue
-                   #1235), gated on issue.pdf so an attachment-less row
-                   cannot render a viewer whose endpoint 404s. #}
+                {# Viewer shown expanded on the current-issue card (issue #1235). #}
+                {% comment %}
+                Gated on issue.pdf so an attachment-less row cannot render a
+                viewer whose endpoint 404s.
+                {% endcomment %}
                 {% if current_issue.pdf %}
                     {% include 'cms/includes/pdf_viewer.html' with pdf_url=current_pdf_url download_url=current_pdf_url container_id="newsletterCurrentViewer" title=publication.display_name %}
                 {% else %}

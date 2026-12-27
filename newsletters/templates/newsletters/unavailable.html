@@ -3,9 +3,11 @@
 {% block title %}{{ publication.display_name }} — unavailable{% endblock %}
 
 {% block content %}
-{# Rendered when a publication is disabled (issue #1235). Disabling is an
-   availability control, not an error page and never an authorization
-   bypass: this reveals no issue data and no storage details. #}
+{% comment %}
+Rendered when a publication is disabled (issue #1235). Disabling is an
+availability control, not an error page and never an authorization bypass:
+this reveals no issue data and no storage details.
+{% endcomment %}
 <div class="container my-4">
     <h1>{{ publication.display_name }}</h1>
     <div class="alert alert-secondary mt-3">
