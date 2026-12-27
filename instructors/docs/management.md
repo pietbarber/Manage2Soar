@@ -32,6 +32,7 @@ python manage.py import_legacy_instruction [--date YYYY-MM-DD]
 
 * Reads the legacy PostgreSQL database configured as `settings.DATABASES['legacy']`.
 * Imports flight instruction reports (`InstructionReport` and associated `LessonScore` entries) and ground instruction sessions.
+* Writes each flight report and its scores in one transaction. The `StudentProgressSnapshot` of the student is recomputed after each report or session is committed (see [signals.md](signals.md)), so `backfill_student_progress_snapshot` does not have to be run afterwards.
 * Handles date parsing and duplicate avoidance.
 * Options:
 
@@ -76,7 +77,7 @@ python manage.py import_legacy_syllabus
 ### General Tips
 
 * Ensure your Django settings point to the correct database when importing.
-* After imports, consider running `backfill_student_progress_snapshot` to refresh snapshots.
+* `import_legacy_instruction` refreshes the snapshots of the students it imports, so it needs no backfill. Run `backfill_student_progress_snapshot` after adding or deleting a `TrainingLesson` that has `far_requirement` or `pts_reference` set, or changing either field on a lesson (in Django admin, for example): those change the totals every student's progress is measured against, and nothing recomputes the snapshots for them. `import_legacy_syllabus` sets only `description` and, for a new lesson, `title`; a lesson it creates has neither requirement field set, so it does not change those totals. The backfill covers members with an active status only.
 * Review logs for errors and duplicate warnings.
 
 ---
