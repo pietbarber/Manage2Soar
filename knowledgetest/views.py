@@ -56,6 +56,7 @@ from django.utils.html import format_html
 from django.views.generic import DetailView, FormView, ListView, View
 
 from instructors.models import InstructionReport
+from instructors.utils import lock_student_progress_snapshot
 from knowledgetest.forms import QuestionForm, TestBuilderForm, TestSubmissionForm
 from knowledgetest.models import (
     Question,
@@ -824,6 +825,12 @@ class WrittenTestSubmitView(View):
                 # earlier written test), the result joins it as a new
                 # paragraph; creating a second row would violate the unique
                 # constraint and roll the whole submission back.
+                #
+                # The student's snapshot row is locked first, because saving
+                # the report refreshes the snapshot and the instructor's own
+                # save of this report (instructors.views) locks the two rows
+                # in that order; the other order here could deadlock.
+                lock_student_progress_snapshot(request.user)
                 (
                     report,
                     created,

@@ -34,6 +34,19 @@
       <script src="{% static 'js/tinymce-youtube-fix.js' %}"></script>
       <form method="post" class="needs-validation" novalidate>
         {% csrf_token %}
+        <input type="hidden" name="report_version" value="{{ report_version }}">
+        {% if changed_report %}
+          <div class="alert alert-warning" role="alert">
+            <strong>This report changed after you opened this form, so your changes were not saved.</strong>
+            The saved report now reads:
+            <div class="border rounded bg-white p-2 my-2">{{ changed_report.report_text|safe }}</div>
+            Your own text and scores are still in the form below. Include
+            what you want to keep from the saved report, then save again.
+            {% if qualification_not_saved %}
+              <strong>The qualification you entered was not saved either; please enter it again.</strong>
+            {% endif %}
+          </div>
+        {% endif %}
         {{ formset.management_form }}
         {% for form in formset %}
           {{ form.non_field_errors }}
