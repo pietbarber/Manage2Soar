@@ -16,8 +16,9 @@ caller's transaction.
 saves whose report date is at least seven days old. It dismisses the
 instructor's overdue-SPR notifications once
 ``get_instructor_has_overdue_sprs`` reports none left. It finds them by
-``OVERDUE_SPR_NOTIFICATION_FRAGMENT``, so that constant and the message
-written by the ``notify_late_sprs`` command have to stay in step.
+``OVERDUE_SPR_NOTIFICATION_FRAGMENT`` in the message, which the
+``notify_late_sprs`` command builds from that constant
+(``instructors.spr_reminders.overdue_spr_message``).
 
 Other receivers keep ``StudentProgressSnapshot`` current (Issue #1335). A
 save or delete of an ``InstructionReport``, ``GroundInstruction``,

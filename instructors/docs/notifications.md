@@ -21,17 +21,31 @@ In addition to in-app notifications, instruction reports trigger email delivery:
 Instructor SPR reminders now happen in three layers:
 
 - **Immediate in-app reminder on landed flight**: `logsheet.signals.notify_instructor_on_flight_created()` creates a dashboard notification when an instruction flight lands. This remains the fastest in-product cue that a report is needed.
-- **Daily consolidated email reminder**: `notify_pending_sprs` sends one email per instructor for missing Student Progress Reports from the most recent finalized flying day within its lookback window that still has pending reports. This reduces noise for instructors who flew with multiple students in one day.
+- **Daily consolidated reminder**: `notify_pending_sprs` sends one reminder per instructor for missing Student Progress Reports from the most recent finalized flying day within its lookback window that still has an instructor to remind. This reduces noise for instructors who flew with multiple students in one day.
 - **Weekly overdue escalation**: `notify_late_sprs` still handles unresolved reports once they become overdue.
+
+Both commands give the instructor an in-app notification and, when the instructor has an email address, an email. An instructor without an address gets the notification alone. The shared rules are in `instructors/spr_reminders.py`.
 
 ### Pending SPR digest behavior
 
 - **Recipient**: The flight instructor
 - **Cadence**: Daily CronJob
-- **Grouping**: One email per instructor per flight date
+- **Grouping**: One reminder per instructor per flight date
 - **Source data**: Finalized logsheets only
 - **Content**: Student list plus direct links to each report form and the instructor dashboard
-- **Deduplication**: Uses the existing notification table to avoid resending the same day-specific reminder on reruns
+- **Deduplication**: One reminder per instructor and flight date, recognised from the instructor's existing notification for that date (dismissed or not), for as long as that notification exists. A rerun sends nothing more. Notifications are deleted only when the `cleanup_old_notifications` command is run; it deletes those older than its `--days` (default 60), which is beyond the default 30-day lookback, so afterwards only a run aimed at an older date could remind again. `--resend` overrides the check
+- **One day per run**: Without `--flight-date` or `--days-ago` a run handles a single flying day, the most recent one with an instructor not yet reminded. An older day that also needs reminders waits for the next run. A scheduler's retry of a failed job is a run in this sense
+- **Failed sends**: An email that raises an error while sending, or that the mail backend does not accept, leaves no notification for that instructor. The other instructors are still tried, the job exits non-zero naming the failures, and a later run that reaches that day retries them without repeating reminders already sent
+- **A day whose sends all fail**: When a default run reminds nobody for its day because every send still owed for it failed (instructors reminded on an earlier run do not count), it goes on to the next day that needs reminders, in the same run, and repeats this until a day reminds somebody or none is left. A run therefore gets reminders out for at most one day, and a run in which every send fails tries every day in the lookback that needs reminders. Every later run that reaches the failing day tries it again and exits non-zero, until the report is filed, the address is corrected or the day passes out of the lookback. A run does not reach it when a newer day reminds somebody: the run ends at that day, and exits zero if no send failed there. An explicit `--flight-date` or `--days-ago` run never moves to another day, and neither does a run with `--resend`, which would otherwise repeat older days' reminders one after another. A run in which a send failed exits non-zero, and a scheduler's retry of it is another run (the root `k8s-cronjobs.yaml` sets `backoffLimit: 2`), so while a send keeps failing one scheduled slot can get reminders out for more than one older day, one per run. No reminder is duplicated by this
+
+### Overdue SPR reminder behavior
+
+- **Which reports**: Instruction flights on finalized logsheets, 7 to `--max-days` (default 30) days old on the day of the run, with no report filed
+- **Grouping**: One reminder per instructor listing all their overdue reports by escalation level
+- **Cadence**: A run reminds every instructor who still has an overdue report, except as held back under Deduplication. One weekly run never holds back the next
+- **Deduplication**: A reminder is not repeated within 12 hours while the instructor's overdue reports and their levels are unchanged. This is meant for retries and reruns, and it applies to any run: a run by hand (or with `--resend`) less than 12 hours before a scheduled run holds that scheduled run's reminder back for an instructor whose reports and levels are unchanged. A new overdue report or a higher level is not held back and is sent by the next run; so is a shorter list after one of several reports is completed. `--resend` overrides the hold
+- **Cleanup**: Completing the last overdue report dismisses these notifications (`instructors.signals`), and they are not displayed once nothing is overdue (`notifications.services`). Both recognise the reminder by `OVERDUE_SPR_NOTIFICATION_FRAGMENT` in its message
+- **Failed sends**: An email that raises an error while sending, or that the mail backend does not accept, leaves no notification for that instructor. The other instructors are still tried and the job exits non-zero naming the failures. A rerun within the 12 hours retries the failures and does not repeat the reminders already sent, unless that instructor's overdue reports or levels have changed in the meantime. A run after the 12 hours, such as the next weekly run, reminds everybody again
 
 ### Timezone note
 
@@ -75,7 +89,9 @@ Email delivery is automatic and requires no configuration beyond:
 
 ## Deduplication rules
 
-Notifications use a simple message-based dedupe: if an undismissed notification exists for the same user with an identical message, a new notification is not created. Messages include instructor/date context so multiple instructors creating records for the same student on the same day will produce distinct messages.
+This section is about the notifications created by the signal receivers in `instructors/signals.py` (instruction reports, ground instruction, qualifications and badges). The SPR reminder commands follow the rules in "Instructor SPR Reminder Flow" above instead.
+
+The signal receivers use a simple message-based dedupe: if an undismissed notification exists for the same user with an identical message, a new notification is not created. Messages include instructor/date context so multiple instructors creating records for the same student on the same day will produce distinct messages.
 
 This avoids schema changes while still preventing immediate duplicates.
 

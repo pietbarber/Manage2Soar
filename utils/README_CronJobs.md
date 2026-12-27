@@ -48,8 +48,11 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
 
 #### `notify_pending_sprs` (7:00 AM UTC)
-- **Purpose**: Send one consolidated reminder email per instructor for missing Student Progress Reports from the most recent finalized flying day with pending reports, scanning back up to `--max-days`
-- **Recipients**: Flight instructors with missing reports
+- **Purpose**: Send one consolidated reminder per instructor for missing Student Progress Reports from the most recent finalized flying day that still has an instructor to remind, scanning back up to `--max-days`
+- **Recipients**: Flight instructors with missing reports: an in-app notification, plus an email when the instructor has an email address. An instructor without one gets the notification alone
+- **Repeat runs**: One reminder per instructor and flight date for as long as the instructor's notification for that date exists; a rerun sends nothing more. Notifications are deleted only when the `cleanup_old_notifications` command is run; it deletes those older than its `--days` (default 60), so afterwards only a run aimed at an older date (`--flight-date`, `--days-ago`, or `--max-days` above that) could remind again. `--resend` overrides the check
+- **One day per run**: Without `--flight-date` or `--days-ago`, a run handles the most recent day that still has an instructor to remind and stops. If the run reminds nobody for that day because every send still owed for it failed, it goes on to the next such day in the same run, so a day whose sends keep failing does not hold older days back. A run therefore gets reminders out for at most one day; a run in which every send fails tries every day in the look-back that needs reminders. A later run tries the failing day again, and exits non-zero, only if it reaches that day: a newer day that reminds somebody ends the run there, with exit status zero if no send failed for it. A run with `--resend` never goes on to another day. A run in which a send failed exits non-zero, and a scheduler's retry of it is another run (the root `k8s-cronjobs.yaml` sets `backoffLimit: 2`), so while a send keeps failing one scheduled slot can get reminders out for more than one older day, one per run. No reminder is duplicated by this
+- **Failed sends**: An email that raises an error while sending, or that the mail backend does not accept, leaves no notification for that instructor; the other instructors are still tried and the job then exits non-zero, naming the failures. A rerun retries them and does not repeat reminders already sent
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
 - **Note**: UTC-first schedule until tenant-specific timezone support exists; by default the command looks back only within its `--max-days` bound
@@ -66,16 +69,19 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 
 #### `notify_late_sprs` (Monday 10:00 AM UTC)
 - **Purpose**: Escalating notifications for overdue Student Progress Reports
-- **Escalation Levels**:
-  - 7 days: NOTICE
-  - 14 days: REMINDER
-  - 21 days: WARNING
-  - 25 days: URGENT (subject prefixed `URGENT:`)
-  - 30+ days: FINAL (subject prefixed `FINAL NOTICE:`)
-- **Recipients**: The instructor only (email plus an in-app notification); nobody is CC'd
+- **Which reports**: Instruction flights on finalized logsheets, from 7 to `--max-days` (default 30) days old on the day of the run, with no report filed. A flight older than `--max-days` is no longer included
+- **Escalation Levels** (by the flight's age on the day of the run; one message per instructor, labelled with the highest level among their reports):
+  - 7-13 days: NOTICE
+  - 14-20 days: REMINDER
+  - 21-24 days: WARNING
+  - 25-29 days: URGENT (subject prefixed `URGENT:`)
+  - 30 days and older: FINAL (subject prefixed `FINAL NOTICE:`)
+- **FINAL and the look-back**: With the default `--max-days 30` a flight is FINAL only on the one day it is exactly 30 days old. On the weekly Monday schedule that day is a run day only for flights flown on a Saturday; a Sunday flight is URGENT at 29 days on its last run and is never FINAL. More generally, a weekly run sees each flight at only three or four ages between 7 and 30 days, so a flight does not pass through every level: a Saturday flight is seen at 9, 16, 23 and 30 days and goes from WARNING to FINAL with no URGENT reminder, and a Tuesday flight is seen at 13, 20 and 27 days only (NOTICE, REMINDER, URGENT). These weekdays assume the run's local date is the Monday of the schedule. A larger `--max-days` keeps a report FINAL until that age
+- **Recipients**: The instructor only (an in-app notification, plus an email when the instructor has an email address); nobody is CC'd
+- **Repeat runs**: A run reminds every instructor who still has an overdue report, except that within 12 hours of a reminder a run does not repeat it unless the instructor's overdue reports or their levels have changed; this covers retries and reruns by hand. One weekly run never holds back the next, but a run by hand (or with `--resend`) less than 12 hours before a scheduled run holds that scheduled run's reminder back for an instructor whose reports and levels are unchanged. `--resend` overrides the hold
+- **Failed sends**: An email that raises an error while sending, or that the mail backend does not accept, leaves no notification for that instructor; the other instructors are still tried and the job then exits non-zero, naming the failures. A rerun within the 12 hours retries them and does not repeat reminders already sent, unless that instructor's overdue reports or levels have changed. A run after the 12 hours, such as the next weekly run, reminds everybody again
 - **Frequency**: Weekly
 - **Timeout**: 20 minutes
-- **Testing**: Found 1 FINAL level overdue SPR in production data
 
 #### `send_maintenance_digest` (Sunday 9:00 AM UTC)
 - **Purpose**: Weekly maintenance status digest
