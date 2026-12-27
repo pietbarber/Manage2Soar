@@ -45,10 +45,15 @@
                     </div>
                 {% endfor %}
                 {% if editing and issue.pdf %}
+                    {# Link the current PDF via the authorized download endpoint, #}
+                    {# never via a storage URL (the private storage refuses to #}
+                    {# generate one). #}
                     <p class="text-muted small">
-                        Uploading a PDF here replaces the current one. The replaced
-                        copy is kept privately for a recovery window, then removed;
-                        nothing is deleted when you save without a new upload.
+                        <a href="{% url 'newsletters:issue_pdf' issue.pk %}"
+                           target="_blank" rel="noopener">Open the current PDF</a>
+                        — uploading a PDF here replaces it. The replaced copy is
+                        kept privately for a recovery window, then removed; nothing
+                        is deleted when you save without a new upload.
                     </p>
                 {% endif %}
                 <button type="submit" class="btn btn-primary">

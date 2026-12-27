@@ -8,7 +8,9 @@ newsletter-specific authorization helpers in ``newsletters.authorization``
 govern the web UI, not this screen.
 """
 
+from django import forms
 from django.contrib import admin
+from django.db import models
 
 from .models import (
     NewsletterImportBatch,
@@ -56,6 +58,13 @@ class NewsletterIssueAdmin(admin.ModelAdmin):
     list_filter = ("status", "publication", "year")
     search_fields = ("headline", "edition_label", "publication__display_name")
     ordering = ("-year", "-month", "-edition_order")
+    # The admin's default FileField widget extends ClearableFileInput, which
+    # probes value.url while rendering an existing file; the private
+    # newsletters storage raises NotImplementedError from url(), so the
+    # change form must use a plain FileInput (issue #1235 review).
+    formfield_overrides = {
+        models.FileField: {"widget": forms.FileInput},
+    }
     autocomplete_fields = ("publication",)
     readonly_fields = (
         "created_by",
