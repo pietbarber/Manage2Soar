@@ -207,13 +207,33 @@ def configure_edit(request, publication_pk):
 @active_member_required
 @require_GET
 def manage_issue_list(request, publication_pk):
-    """List a publication's issues (drafts included) with management actions."""
+    """List a publication's issues (drafts included) with management actions.
+
+    Annotates each issue with ``has_newer``/``has_older``/``solo_edition``
+    flags so the template can disable move arrows that have no adjacent
+    edition to swap with.
+    """
     publication = get_object_or_404(NewsletterPublication, pk=publication_pk)
     denied = _manage_gate(request, publication)
     if denied:
         return denied
     # Model ordering: newest year/month first, then newest edition first.
-    issues = publication.issues.all()
+    issues = list(publication.issues.all())
+    # The move arrows swap editions only within one (year, month) group, so
+    # an issue with no adjacent edition in its group cannot move; the
+    # template disables those arrows instead of rendering a dead button.
+    # Computed here in a single pass (months carry only a handful of
+    # editions) rather than via a query per row.
+    orders_by_group = {}
+    for issue in issues:
+        orders_by_group.setdefault((issue.year, issue.month), set()).add(
+            issue.edition_order
+        )
+    for issue in issues:
+        group = orders_by_group[(issue.year, issue.month)]
+        issue.solo_edition = len(group) == 1
+        issue.has_newer = issue.edition_order < max(group)
+        issue.has_older = issue.edition_order > min(group)
     return _no_store(
         render(
             request,
