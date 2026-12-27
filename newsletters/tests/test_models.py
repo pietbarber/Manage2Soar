@@ -158,7 +158,9 @@ class TestPdfReplacementOnPublishedIssue:
 
         issue.save()
         issue.refresh_from_db()
-        with issue.pdf.storage.open(issue.pdf.name, "rb") as stored:
+        stored_name = issue.pdf.name
+        assert stored_name is not None
+        with issue.pdf.storage.open(stored_name, "rb") as stored:
             assert stored.read() == replacement
 
     @pytest.mark.parametrize("content", [b"%PDF-1.7 ok", b"PK\x03\x04not a pdf"])
@@ -265,10 +267,10 @@ class TestPdfStorageLocation:
     def test_upload_path_keyed_by_publication_and_month(self, publication):
         issue = NewsletterIssue(publication=publication, year=2025, month=11)
         issue.pdf.save("../../escape.pdf", pdf_file())
-        assert issue.pdf.name.startswith(
-            f"newsletters/issues/{publication.pk}/2025-11/"
-        )
-        assert ".." not in issue.pdf.name.split("/")
+        stored_name = issue.pdf.name
+        assert stored_name is not None
+        assert stored_name.startswith(f"newsletters/issues/{publication.pk}/2025-11/")
+        assert ".." not in stored_name.split("/")
 
 
 def test_missing_alias_resolution_fails_loudly(publication):
@@ -277,7 +279,11 @@ def test_missing_alias_resolution_fails_loudly(publication):
     # public default storage. (Field storage is bound at import time; this
     # covers any code path that resolves the alias per-call.)
     handler = StorageHandler(
-        backends={"default": {"BACKEND": "django.core.files.storage.FileSystemStorage"}}
+        # StorageHandler accepts config dicts at runtime; its stubs only
+        # describe the pre-instantiated Storage form.
+        backends={  # type: ignore[arg-type]
+            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"}
+        }
     )
     with pytest.raises(InvalidStorageError):
         handler["newsletters"]
