@@ -625,10 +625,16 @@ startxref
         assert frame.locator(".textLayer").count() == 1
         assert frame.locator("#status").text_content() == ""
 
-        before = frame.locator("#pages canvas").bounding_box()["width"]
+        # bounding_box() returns Optional[Dict]: assert presence before
+        # subscripting (Pylance reportOptionalSubscript).
+        before_box = frame.locator("#pages canvas").bounding_box()
+        assert before_box is not None
+        before = before_box["width"]
         frame.locator("#zoomIn").click()
         self.page.wait_for_timeout(300)
-        after = frame.locator("#pages canvas").bounding_box()["width"]
+        after_box = frame.locator("#pages canvas").bounding_box()
+        assert after_box is not None
+        after = after_box["width"]
         assert after > before
 
         self.page.locator(".pdf-container iframe").evaluate(

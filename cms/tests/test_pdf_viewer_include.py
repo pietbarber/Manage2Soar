@@ -54,14 +54,17 @@ def test_legacy_global_selector_script_removed(client, page_with_documents):
     assert "container.dataset.viewerBound" in content
 
 
-def test_viewer_container_ids_do_not_collide_with_document_ids(
-    client, page_with_documents
-):
-    # Container numbering is positional (1-based), independent of document
-    # primary keys, so ids stay stable regardless of deletion order.
-    page, _ = page_with_documents
+def test_viewer_title_with_quotes_is_escaped_for_script_context(client, db):
+    # Titles flow into an inline <script> block through escapejs; quote
+    # characters must not be able to terminate the JS string literal.
+    # escapejs emits \u0027/\u0022 for the two quote kinds (Django 5.x).
+    page = Page.objects.create(title="Quoted", slug="viewer-quoted")
+    Document.objects.create(
+        page=page, title='Club\'s "Winter" issue', file="cms/viewer-quoted/one.pdf"
+    )
     response = client.get(reverse("cms:cms_page", kwargs={"path": page.slug}))
 
+    assert response.status_code == 200
     content = response.content.decode()
-    assert 'id="pdfContainer1"' in content
-    assert 'id="pdfContainer2"' in content
+    # escapejs neutralises both quote kinds inside the embed assignment.
+    assert "embed.title = 'Club\\u0027s \\u0022Winter\\u0022 issue';" in content

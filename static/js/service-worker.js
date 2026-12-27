@@ -14,8 +14,12 @@
  * time, so offline replay of a cached copy would undermine access controls.
  */
 
-// v21: bump forces activate-handler deletion of previously cached pages so
-// any cached newsletter content (if one predates the exclusion) is dropped.
+// Cache busting is automatic in production: service_worker_view
+// (manage2soar/urls.py) regex-replaces this literal with a build-hash name
+// at serve time, and the activate handler deletes every cache whose name
+// differs. The string below is therefore only the fallback used when the
+// file is served verbatim (e.g. collectstatic); the v21 bump additionally
+// purges legacy caches on any client that still holds an old name.
 const CACHE_NAME = 'manage2soar-v21';
 const OFFLINE_URL = '/offline/';
 
@@ -136,6 +140,18 @@ self.addEventListener('fetch', (event) => {
                 .then((response) => {
                     // Cache successful responses for offline use
                     if (response.ok) {
+                        // Cache Storage ignores Cache-Control on put() and
+                        // keys entries by the ORIGINAL request URL, so a
+                        // redirected response must never be stored when its
+                        // final URL is a newsletter route (issue #1235):
+                        // private content would otherwise be replayable
+                        // offline under the original, non-newsletter URL.
+                        if (
+                            response.redirected &&
+                            isNewsletterRequest(new URL(response.url).pathname)
+                        ) {
+                            return response;
+                        }
                         const responseClone = response.clone();
                         caches.open(CACHE_NAME).then((cache) => {
                             cache.put(request, responseClone);

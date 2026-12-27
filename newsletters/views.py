@@ -1,10 +1,13 @@
 """Reader-facing newsletter views (issue #1235, PR 2/5).
 
-Every response in this module -- HTML pages, redirects, and PDF streams --
-carries ``Cache-Control: private, no-store``: newsletter content is
-access-controlled and can be unpublished, replaced, or have its audience
-revoked at any time, so no cache (browser, proxy, or the PWA service
-worker) may retain a copy. The service worker additionally bypasses
+Every response this module returns directly -- HTML pages, redirects, 403s,
+and PDF streams -- carries ``Cache-Control: private, no-store``: newsletter
+content is access-controlled and can be unpublished, replaced, or have its
+audience revoked at any time, so no cache (browser, proxy, or the PWA
+service worker) may retain a copy. The raised ``Http404``s and
+``require_GET``'s 405 are the exception: Django renders those error pages
+through the default handler, without the header -- they carry no
+newsletter content. The service worker additionally bypasses
 ``/newsletters/`` entirely (see static/js/service-worker.js); the header
 covers every other cache layer.
 
@@ -21,11 +24,16 @@ Access rules (settled policy, issue #1235 revision):
   issue.
 
 PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
-check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with the same-origin
-native embed -- deliberately WITHOUT the pdf.js CORS headers that endpoint
-uses -- plus the no-store policy. Direct storage URLs are never rendered,
-redirected to, or embedded anywhere.
+check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three
+deliberate divergences: no pdf.js CORS headers (the viewer embed is
+same-origin only, unlike the pdf.js iframe which may be configured for a
+separate origin), the mandatory ``Cache-Control: private, no-store``, and a
+404 (not 403) when the stored object cannot be opened, so storage failures
+are indistinguishable from a missing issue. Direct storage URLs are never
+rendered, redirected to, or embedded anywhere.
 """
+
+import logging
 
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
@@ -40,18 +48,37 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET
 
 from newsletters.authorization import can_access_publication, can_manage_newsletters
-from newsletters.models import NewsletterIssue, NewsletterPublication
+from newsletters.models import (
+    MAX_YEAR,
+    MIN_YEAR,
+    NewsletterIssue,
+    NewsletterPublication,
+)
 
-# Model year-field bounds; archive year/decade routes validate against the
-# same range so a bogus year can never produce an empty-but-valid page.
-MIN_YEAR = 1900
-MAX_YEAR = 2100
+logger = logging.getLogger(__name__)
+
+# MIN_YEAR/MAX_YEAR come from the model so the archive year/decade route
+# validation and the model field validators cannot drift apart; a bogus
+# year can never produce an empty-but-valid page.
 
 
 def _no_store(response):
     """Apply the newsletter privacy cache policy to ``response`` and return it."""
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+def _with_pdf_headers(response):
+    """Apply the PDF security headers and the privacy policy, and return it.
+
+    Used for every response the PDF endpoint returns directly (success
+    stream and the not-a-PDF 403) so the 403 cannot become a vector for
+    sniffing or framing.
+    """
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Frame-Options"] = "SAMEORIGIN"
+    response["Content-Security-Policy"] = "frame-ancestors 'self'"
+    return _no_store(response)
 
 
 def _access_denied(request):
@@ -109,9 +136,9 @@ def _get_issue(request, issue_pk):
 def publication_landing(request, publication_pk):
     """Landing page: intro, current issue (viewer expanded), archive links.
 
-    The current issue is the newest published issue by the model's ordering
-    (year, month, then edition order), so historical imports can never
-    displace it.
+    The current issue is the newest published issue under the model's
+    ``Meta.ordering`` (descending year, month, then edition order), so
+    historical imports can never displace it.
     """
     publication = get_object_or_404(
         NewsletterPublication.objects.select_related("page"),
@@ -187,8 +214,11 @@ def issue_pdf(request, issue_pk):
 
     Mirrors ``cms.views.document_pdf``'s response policy, except:
     - no CORS headers (the viewer embed is same-origin only, unlike the
-      pdf.js iframe which may be configured for a separate origin), and
-    - ``Cache-Control: private, no-store`` is mandatory (issue #1235).
+      pdf.js iframe which may be configured for a separate origin),
+    - ``Cache-Control: private, no-store`` is mandatory (issue #1235), and
+    - an unopenable stored object 404s (document_pdf returns 403), so
+      storage failures are indistinguishable from a missing issue; the
+      OSError is logged with the storage path instead of surfaced.
 
     Draft PDFs stream only to newsletter managers; a disabled publication
     404s rather than rendering an HTML page as if it were a PDF.
@@ -204,18 +234,27 @@ def issue_pdf(request, issue_pk):
             HttpResponseForbidden("This newsletter issue has not been published.")
         )
     if not issue.pdf:
+        # The field is required on every form, but rows written through
+        # fixtures, imports, or raw queries could still carry an empty name.
         raise Http404("This newsletter issue has no PDF attached.")
 
     stored_name = issue.pdf.name
-    if not stored_name:
-        raise Http404("This newsletter issue has no PDF attached.")
+    stored_file = None
     try:
         stored_file = issue.pdf.open("rb")
         # Magic-header check before trusting the attachment, mirroring
         # document_pdf: never stream a non-PDF as application/pdf.
         if stored_file.read(5) != b"%PDF-":
             stored_file.close()
-            return _no_store(HttpResponseForbidden("This file is not a valid PDF."))
+            logger.warning(
+                "Newsletter issue %s: stored attachment is not a PDF (%s); "
+                "refusing to stream it.",
+                issue.pk,
+                stored_name,
+            )
+            return _with_pdf_headers(
+                HttpResponseForbidden("This file is not a valid PDF.")
+            )
         stored_file.seek(0)
         response = FileResponse(
             stored_file,
@@ -224,15 +263,20 @@ def issue_pdf(request, issue_pk):
             content_type="application/pdf",
         )
     except OSError:
-        # The stored object is missing or unreadable: report a plain 404
-        # rather than leaking storage details.
+        # The stored object is missing or unreadable: close any handle that
+        # did open, log the storage path for diagnosis, but report a plain
+        # 404 so readers (and attackers) see no storage details.
+        if stored_file is not None:
+            stored_file.close()
+        logger.warning(
+            "Newsletter issue %s: stored PDF could not be opened (%s).",
+            issue.pk,
+            stored_name,
+            exc_info=True,
+        )
         raise Http404("This newsletter issue is unavailable.")
 
-    response["X-Content-Type-Options"] = "nosniff"
-    response["X-Frame-Options"] = "SAMEORIGIN"
-    response["Content-Security-Policy"] = "frame-ancestors 'self'"
-    response["Cache-Control"] = "private, no-store"
-    return response
+    return _with_pdf_headers(response)
 
 
 @require_GET

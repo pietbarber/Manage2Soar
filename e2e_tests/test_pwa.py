@@ -240,6 +240,21 @@ class TestServiceWorkerView:
             "isNewsletterRequest(url.pathname)"
         ) < fetch_handler.index("request.mode === 'navigate'")
 
+    def test_newsletter_redirects_are_not_cached(self):
+        """A redirect into /newsletters/ must not be cached (issue #1235).
+
+        Cache Storage keys entries by the ORIGINAL request URL and ignores
+        Cache-Control on put(), so the navigate branch must skip caching
+        whenever a redirected response's final URL is a newsletter route.
+        """
+        content = (
+            Path(__file__).resolve().parents[1] / "static/js/service-worker.js"
+        ).read_text()
+        navigate = content[content.index("request.mode === 'navigate'") :]
+        guard = navigate[: navigate.index("cache.put(request")]
+        assert "response.redirected" in guard
+        assert "isNewsletterRequest(new URL(response.url).pathname)" in guard
+
     def test_newsletter_bypass_matches_encoded_and_malformed_paths(self):
         """The newsletter matcher decodes defensively like the download one."""
         node = shutil.which("node")
