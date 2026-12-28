@@ -40,7 +40,7 @@ jobs:
             --env "POSTGRES_PASSWORD=$password" \
             postgres:17
           for attempt in {1..30}; do
-            if docker exec manage2soar-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d manage2soar; then
+            if docker exec manage2soar-ci-postgres pg_isready -U postgres -d manage2soar; then
               exit 0
             fi
             sleep 2
