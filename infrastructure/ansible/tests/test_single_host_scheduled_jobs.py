@@ -1,15 +1,24 @@
 """Keep single-host systemd jobs in sync with the active GKE CronJobs."""
 
-import re
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import yaml
-from jinja2 import Template
+from jinja2 import Environment, StrictUndefined, Template
 
 ANSIBLE = Path(__file__).resolve().parents[1]
 ROLE = ANSIBLE / "roles" / "m2s-app"
+ROOT = ANSIBLE.parents[1]
+GKE = ANSIBLE / "roles" / "gke-deploy"
 
 CRON_TO_CALENDAR = {
+    "0 * * * *": "*-*-* *:00:00 UTC",
+    "10 3 * * *": "*-*-* 03:10:00 UTC",
+    "20 3 * * *": "*-*-* 03:20:00 UTC",
+    "0 7 * * *": "*-*-* 07:00:00 UTC",
+    "0 9 * * 0": "Sun *-*-* 09:00:00 UTC",
     "0 3 * * *": "*-*-* 03:00:00 UTC",
     "0 8 * * *": "*-*-* 08:00:00 UTC",
     "*/10 * * * *": "*-*-* *:00/10:00 UTC",
@@ -20,30 +29,65 @@ CRON_TO_CALENDAR = {
 }
 
 
-def test_single_host_matches_active_gke_jobs():
-    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+def _cronjobs(manifest):
+    jobs = {}
+    for document in filter(None, yaml.safe_load_all(manifest)):
+        assert document["kind"] == "CronJob"
+        spec = document["spec"]
+        job = spec["jobTemplate"]["spec"]
+        container = job["template"]["spec"]["containers"][0]
+        assert spec["timeZone"] == "UTC"
+        assert spec["concurrencyPolicy"] == "Forbid"
+        assert container["command"][:2] == ["python", "manage.py"]
+        command, *arguments = container["command"][2:]
+        assert command not in jobs
+        jobs[command] = spec["schedule"], job["activeDeadlineSeconds"], arguments
+    return jobs
+
+
+def test_deployment_schedules_agree():
+    import pytest
+
+    pytest.importorskip("ansible", reason="Requires Ansible template evaluation")
+    defaults = _role_defaults()
     jobs = defaults["m2s_scheduled_jobs"]
     single_host = {job.get("command", job["name"]): job for job in jobs}
-    assert len(single_host) == len(
-        jobs
-    ), "Every scheduled service needs a unique command"
+    assert len(single_host) == len(jobs)
     assert len({job["name"] for job in jobs}) == len(jobs)
 
-    manifest = (
-        ANSIBLE / "roles" / "gke-deploy" / "templates" / "k8s-cronjobs.yml.j2"
-    ).read_text()
-    gke = {}
-    for section in manifest.split("\n---"):
-        if not re.search(r"(?m)^kind: CronJob$", section):
-            continue  # Disabled/commented-out jobs are not deployed.
-        schedule = re.search(r'(?m)^  schedule: "([^"]+)"', section)
-        assert "- manage.py" in section
-        command = re.search(r"(?m)^\s+- (\w+)$", section.split("- manage.py", 1)[1])
-        assert schedule and command
-        gke[command[1]] = (schedule[1], section)
+    environment = Environment(undefined=StrictUndefined)
+    environment.filters["bool"] = bool
+    template = environment.from_string(
+        (GKE / "templates" / "k8s-cronjobs.yml.j2").read_text()
+    )
+    gke = _cronjobs(
+        template.render(
+            scheduled_jobs=defaults["m2s_schedule_catalog"],
+            gke_club_prefix="testclub",
+            gke_deployment_name="test-app",
+            gke_namespace="test-ns",
+            gke_multi_tenant=True,
+            gke_cronjobs_suspended=False,
+            gke_image_name="example/app",
+            gke_computed_image_tag="test",
+            gke_secret_name="test-env",
+            gke_gcp_credentials_path="/app/gcp-credentials.json",
+            gke_gcp_credentials_filename="gcp-credentials.json",
+            gke_gcp_sa_secret_name="gcp-sa-key",
+        )
+    )
+    root = _cronjobs((ROOT / "k8s-cronjobs.yaml").read_text())
+    assert gke == root | {"clearsessions": ("0 3 * * *", 300, [])}
+    for command, schedule in {
+        "close_billing_periods": "*/15 * * * *",
+        "notify_pending_sprs": "0 7 * * *",
+        "expire_past_swap_requests": "10 3 * * *",
+        "remind_open_swap_requests": "20 3 * * *",
+        "send_maintenance_digest": "0 9 * * 0",
+    }.items():
+        assert gke[command][0] == schedule
 
-    cleanup_schedule, _cleanup_section = gke.pop("cleanup_login_attempts")
-    assert cleanup_schedule == "0 * * * *"
+    cleanup_schedule, cleanup_timeout, cleanup_args = gke.pop("cleanup_login_attempts")
     assert set(single_host) == set(gke)
 
     service_template = Template(
@@ -53,12 +97,7 @@ def test_single_host_matches_active_gke_jobs():
         (ROLE / "templates" / "scheduled-job.timer.j2").read_text()
     )
     for command, job in single_host.items():
-        schedule, section = gke[command]
-        assert job["calendar"] == CRON_TO_CALENDAR[schedule]
-        deadline = re.search(r"activeDeadlineSeconds: (\d+)", section)
-        assert deadline and job["timeout"] == int(deadline[1])
-        if job.get("arguments"):
-            assert f"- {job['arguments']}" in section
+        schedule, deadline, arguments = gke[command]
 
         context = dict(
             item=job,
@@ -70,32 +109,82 @@ def test_single_host_matches_active_gke_jobs():
         )
         service = service_template.render(**context)
         timer = timer_template.render(**context)
-        assert (
-            f'ExecStart=/usr/local/bin/m2s-scheduled-job "/var/log/m2s/cron.log" '
-            f"/usr/local/bin/m2s-env-exec /opt/m2s/venv/bin/python manage.py {command}"
-        ) in service
+        exec_start = next(
+            line for line in service.splitlines() if line.startswith("ExecStart=")
+        )
+        assert shlex.split(exec_start.removeprefix("ExecStart=")) == [
+            "/usr/local/bin/m2s-scheduled-job",
+            "/var/log/m2s/cron.log",
+            "/usr/local/bin/m2s-env-exec",
+            "/opt/m2s/venv/bin/python",
+            "manage.py",
+            command,
+            *(arguments if command != "clearsessions" else ["--verbosity=1"]),
+        ]
         assert "User=m2s" in service
         assert "UMask=0027" in service
         assert "StandardOutput=append:" not in service
         assert "StandardError=append:" not in service
         assert "--verbosity=1" in service
         assert "EnvironmentFile=" not in service
-        assert f"TimeoutStartSec={job['timeout']}s" in service
-        assert f"OnCalendar={job['calendar']}" in timer
+        assert f"TimeoutStartSec={deadline}s" in service
+        assert f"OnCalendar={CRON_TO_CALENDAR[schedule]}" in timer
         assert f"Unit=m2s-{job['name']}.service" in timer
         assert "Persistent=true" in timer
 
-    cleanup_service = (
-        ROLE / "templates" / "m2s-cleanup-login-attempts.service.j2"
-    ).read_text()
-    cleanup_timer = (
-        ROLE / "templates" / "m2s-cleanup-login-attempts.timer.j2"
-    ).read_text()
+    context = dict(
+        m2s_cleanup_login_attempts_job=defaults["m2s_cleanup_login_attempts_job"],
+        m2s_app_user="m2s",
+        m2s_app_group="m2s",
+        m2s_app_home="/opt/m2s",
+        m2s_venv_path="/opt/m2s/venv",
+    )
+    cleanup_service = environment.from_string(
+        (ROLE / "templates" / "m2s-cleanup-login-attempts.service.j2").read_text()
+    ).render(**context)
+    cleanup_timer = environment.from_string(
+        (ROLE / "templates" / "m2s-cleanup-login-attempts.timer.j2").read_text()
+    ).render(**context)
     assert "/usr/local/bin/m2s-env-exec" in cleanup_service
-    assert "cleanup_login_attempts --verbosity=1" in cleanup_service
+    assert f"cleanup_login_attempts {' '.join(cleanup_args)}" in cleanup_service
     assert "EnvironmentFile=" not in cleanup_service
-    assert "TimeoutStartSec=300" in cleanup_service
-    assert "OnCalendar=*-*-* *:00:00 UTC" in cleanup_timer
+    assert f"TimeoutStartSec={cleanup_timeout}" in cleanup_service
+    assert f"OnCalendar={CRON_TO_CALENDAR[cleanup_schedule]}" in cleanup_timer
+
+
+def test_standalone_manifest_is_generated_from_schedule_catalog():
+    rendered = subprocess.check_output(
+        [sys.executable, str(ROOT / "infrastructure/scripts/render-k8s-cronjobs.py")],
+        text=True,
+    )
+    assert (ROOT / "k8s-cronjobs.yaml").read_text() == rendered
+
+
+def _role_defaults():
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.plugins.loader import init_plugin_loader, lookup_loader
+    from ansible.template import Templar
+
+    if lookup_loader.get("ansible.builtin.file") is None:
+        init_plugin_loader()
+    loader = DataLoader()
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    schedule_keys = (
+        "m2s_schedule_catalog",
+        "m2s_scheduled_jobs",
+        "m2s_cleanup_login_attempts_job",
+    )
+    try:
+        from ansible.template import trust_as_template
+    except ImportError:
+        pass
+    else:
+        for name in schedule_keys:
+            defaults[name] = trust_as_template(defaults[name])
+    templar = Templar(loader=loader, variables=defaults | {"role_path": str(ROLE)})
+    for name in schedule_keys:
+        defaults[name] = templar.template(defaults[name])
+    return defaults
 
 
 def test_stats_dump_exports_are_blocked_in_all_media_serving_nginx_templates():
@@ -129,7 +218,7 @@ def test_job_filter_respects_global_individual_and_stats_controls():
     from ansible.parsing.dataloader import DataLoader
     from ansible.template import Templar
 
-    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    defaults = _role_defaults()
     tasks = yaml.safe_load((ROLE / "tasks" / "scheduled_jobs.yml").read_text())
     expression = tasks[0]["ansible.builtin.set_fact"]["m2s_enabled_scheduled_jobs"]
     try:
@@ -166,9 +255,6 @@ def test_cron_log_setup_runs_without_root_privileges():
 
 
 def test_scheduled_job_wrapper_preserves_arguments_output_and_failure(tmp_path):
-    import subprocess
-    import sys
-
     wrapper = ROLE / "templates" / "scheduled-job-wrapper.sh.j2"
     log = tmp_path / "cron log"
     for _ in range(2):

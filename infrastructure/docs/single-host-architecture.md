@@ -166,10 +166,6 @@ Known single-host gaps are tracked below and are not changed by this work.
 These are recorded so they are not mistaken for parity. They are deliberately
 out of scope for the roles/permissions change:
 
-- Neither Ansible deployment schedules the root `k8s-cronjobs.yaml` jobs for
-  billing close, pending-SPR notifications, swap expiry/reminders, or the
-  maintenance digest. Otherwise the single-host systemd timers match the
-  active GKE Ansible template.
 - `m2s_git_branch` defaults to `main`; single-host is not pinned to a release
   artifact or commit, and the deployed commit is not reported.
 - Single-host uses `python3.12`; the container image uses Python 3.14.

@@ -19,7 +19,6 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
-from django.core.management.base import BaseCommand
 from django.db.models import Q
 from django.template.loader import render_to_string
 
@@ -35,18 +34,21 @@ from siteconfig.models import SiteConfiguration
 from siteconfig.timezone_utils import get_club_today
 from siteconfig.utils import get_role_title
 from utils.email import enforce_noreply_from_email, get_dev_mode_info
+from utils.management.commands.base_cronjob import BaseCronJobCommand
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
 
-class Command(BaseCommand):
+class Command(BaseCronJobCommand):
+    job_name = "send_duty_preop_emails"
     help = "Send pre-op duty email showing grounded aircraft, students, and upcoming maintenance"
 
     def add_arguments(self, parser):
+        super().add_arguments(parser)
         parser.add_argument(
             "--date", type=str, help="Target date for pre-op report (YYYY-MM-DD)"
         )
 
-    def handle(self, *args, **options):
+    def execute_job(self, *args, **options):
         # Show dev mode status
         if settings.EMAIL_DEV_MODE:
             redirect_to = settings.EMAIL_DEV_MODE_REDIRECT_TO
@@ -127,6 +129,13 @@ class Command(BaseCommand):
                 participant_emails.append(reservation.member.email)
         # Remove duplicates and any emails already in crew_emails
         participant_emails = sorted(set(participant_emails) - set(crew_emails))
+
+        if self.dry_run:
+            self.stdout.write(
+                f"Would send pre-op emails to {len(crew_with_roles)} crew "
+                f"and {len(participant_emails)} participants for {target_date}."
+            )
+            return
 
         # Render templates — two variants: crew (default) and participant.
         # Participant emails use the same template but with is_participant=True

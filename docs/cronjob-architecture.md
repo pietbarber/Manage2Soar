@@ -206,6 +206,10 @@ Rule of thumb for future jobs:
 ## kubectl Commands Reference
 
 ### 🚀 Deployment Commands
+
+The standalone example below is generated from the shared schedule catalog.
+See [schedule maintenance and target differences](../utils/README_CronJobs.md#scheduled-commands).
+
 ```bash
 # Deploy all CronJobs to Kubernetes cluster
 kubectl apply -f k8s-cronjobs.yaml

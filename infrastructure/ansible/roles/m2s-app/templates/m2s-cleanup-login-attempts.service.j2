@@ -1,21 +1,4 @@
-# Systemd oneshot service that runs the django-axes cleanup management
-# command (Issue #1110).  Mirrors the ``cleanup-login-attempts`` CronJob in
-# ``k8s-cronjobs.yaml`` so single-host deployments enforce the same 24-hour
-# retention window on ``axes_accessattempt``/``axes_accessfailurelog`` rows
-# (previously only the K8s deployment scheduled the cleanup, so stale rows
-# from one-off usernames/IPs accumulated indefinitely on single-host).
-#
-# The shared environment wrapper parses app/.env as literal KEY=VALUE lines,
-# matching the management command entry point.
-#
-# The command is the app's virtualenv Python run directly against
-# ``manage.py`` — the same shape as the ``Run Django migrations`` /
-# ``Collect static files`` tasks in ``tasks/main.yml``.
-#
-# Executed as the unprivileged application user (``{{ m2s_app_user }}``).
-# BaseCronJobCommand's Postgres-backed distributed lock means concurrent runs
-# (e.g. manual + timer) are serialized safely.
-#
+# Systemd service for django-axes cleanup (issue #1110).
 # Managed by Ansible - DO NOT EDIT MANUALLY
 
 [Unit]
@@ -29,9 +12,8 @@ Type=oneshot
 User={{ m2s_app_user }}
 Group={{ m2s_app_group }}
 WorkingDirectory={{ m2s_app_home }}/app
-ExecStart=/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python {{ m2s_app_home }}/app/manage.py cleanup_login_attempts --verbosity=1
-# Same 5-minute budget as the K8s CronJob's activeDeadlineSeconds.
-TimeoutStartSec=300
+ExecStart=/usr/local/bin/m2s-env-exec {{ m2s_venv_path }}/bin/python {{ m2s_app_home }}/app/manage.py {{ m2s_cleanup_login_attempts_job.command }} --verbosity=1
+TimeoutStartSec={{ m2s_cleanup_login_attempts_job.timeout }}
 
 [Install]
 WantedBy=multi-user.target

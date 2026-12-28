@@ -1,0 +1,95 @@
+---
+# Default UTC schedules for GKE, standalone Kubernetes, and single-host systemd.
+# Keep the cron schedule and its equivalent systemd calendar together.
+- name: clearsessions
+  command: clearsessions
+  schedule: "0 3 * * *"
+  calendar: "*-*-* 03:00:00 UTC"
+  timeout: 300
+  standalone: false
+  kubernetes_verbosity: false
+- name: close-billing-periods
+  command: close_billing_periods
+  schedule: "*/15 * * * *"
+  calendar: "*-*-* *:00/15:00 UTC"
+  timeout: 300
+  standalone_gcp_credentials: false
+- name: notify-aging-logsheets
+  command: notify_aging_logsheets
+  schedule: "0 8 * * *"
+  calendar: "*-*-* 08:00:00 UTC"
+  timeout: 900
+- name: process-finalization-email-outbox
+  command: process_finalization_email_outbox
+  schedule: "*/10 * * * *"
+  calendar: "*-*-* *:00/10:00 UTC"
+  timeout: 600
+  arguments: "--limit=200"
+- name: process-stats-dump-outbox
+  command: process_stats_dump_outbox
+  schedule: "*/10 * * * *"
+  calendar: "*-*-* *:00/10:00 UTC"
+  timeout: 1200
+  arguments: "--limit=20"
+  kubernetes_medium_resources: true
+- name: send-duty-preop-emails
+  command: send_duty_preop_emails
+  schedule: "0 6 * * *"
+  calendar: "*-*-* 06:00:00 UTC"
+  timeout: 600
+- name: notify-pending-sprs
+  command: notify_pending_sprs
+  schedule: "0 7 * * *"
+  calendar: "*-*-* 07:00:00 UTC"
+  timeout: 600
+- name: send-instructor-summary-emails
+  command: send_instructor_summary_emails
+  schedule: "0 6 * * *"
+  calendar: "*-*-* 06:00:00 UTC"
+  timeout: 600
+  arguments: "--hours-ahead=48"
+- name: expire-ad-hoc-days
+  command: expire_ad_hoc_days
+  schedule: "*/15 * * * *"
+  calendar: "*-*-* *:00/15:00 UTC"
+  timeout: 300
+- name: expire-past-swap-requests
+  command: expire_past_swap_requests
+  schedule: "10 3 * * *"
+  calendar: "*-*-* 03:10:00 UTC"
+  timeout: 300
+- name: remind-open-swap-requests
+  command: remind_open_swap_requests
+  schedule: "20 3 * * *"
+  calendar: "*-*-* 03:20:00 UTC"
+  timeout: 900
+- name: send-obligation-reminders
+  command: send_obligation_reminders
+  schedule: "0 8 * * *"
+  calendar: "*-*-* 08:00:00 UTC"
+  timeout: 900
+- name: notify-late-sprs
+  command: notify_late_sprs
+  schedule: "0 10 * * 1"
+  calendar: "Mon *-*-* 10:00:00 UTC"
+  timeout: 1200
+  kubernetes_medium_resources: true
+- name: send-maintenance-digest
+  command: send_maintenance_digest
+  schedule: "0 9 * * 0"
+  calendar: "Sun *-*-* 09:00:00 UTC"
+  timeout: 600
+- name: report-duty-delinquents
+  command: report_duty_delinquents
+  schedule: "0 7 1 * *"
+  calendar: "*-*-01 07:00:00 UTC"
+  timeout: 1800
+  kubernetes_medium_resources: true
+- name: cleanup-login-attempts
+  command: cleanup_login_attempts
+  schedule: "0 * * * *"
+  calendar: "*-*-* *:00:00 UTC"
+  timeout: 300
+  kubernetes_gcp_credentials: false
+  kubernetes_backoff_limit: 1
+  standalone_app_label: manage2soar

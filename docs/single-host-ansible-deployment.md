@@ -404,12 +404,11 @@ The names match `name` entries in `m2s_scheduled_jobs`. Redeploy with the
 `scheduled_jobs` tag to stop and disable excluded timers. The separate
 `m2s_stats_dump_outbox_enabled` safety switch still takes precedence, and the
 separately managed django-axes cleanup timer is unaffected by these controls.
-To change a schedule, override `m2s_scheduled_jobs`; all default calendars use UTC.
+To change a schedule for one inventory, override `m2s_scheduled_jobs`.
+The [shared schedule catalog](../infrastructure/ansible/scheduled-jobs.yml)
+defines the UTC defaults for both Ansible targets and the standalone manifest.
 
-`send_maintenance_digest`, `cleanup_old_notifications`, and
-`cleanup_applications_cronjob` are not scheduled here because they are not active
-in the GKE Ansible deployment. The maintenance command exists in `duty_roster`;
-the GKE template's disabled example references an outdated location.
+`cleanup_old_notifications` and `cleanup_applications_cronjob` remain unscheduled.
 PostgreSQL backup cron and systemd-tmpfiles cleanup are separate from these timers.
 
 Before closing issue #437, validate on the test VM: deploy twice and confirm the

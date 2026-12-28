@@ -1,5 +1,6 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from datetime import timezone as dt_timezone
+from io import StringIO
 
 import pytest
 from django.core.management import call_command
@@ -7,6 +8,7 @@ from django.core.management import call_command
 from logsheet.models import AircraftMeister, Glider, MaintenanceIssue
 from members.models import Member
 from siteconfig.models import SiteConfiguration
+from utils.models import CronJobLock
 
 
 @pytest.mark.django_db
@@ -57,6 +59,18 @@ def test_send_maintenance_digest_uses_club_local_today_for_subject(monkeypatch):
         "duty_roster.management.commands.send_maintenance_digest.send_mail",
         _mock_send_mail,
     )
+
+    lock = CronJobLock.objects.create(
+        job_name="send_maintenance_digest",
+        locked_by="another-worker",
+        expires_at=frozen_utc + timedelta(minutes=5),
+    )
+    for flags, expected in [((), "already running"), (("--dry-run",), "Would send")]:
+        out = StringIO()
+        call_command("send_maintenance_digest", *flags, stdout=out)
+        assert expected in out.getvalue()
+        assert not captured
+    lock.delete()
 
     call_command("send_maintenance_digest", verbosity=0)
 
