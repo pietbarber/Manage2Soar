@@ -225,10 +225,7 @@ Deployment docs:
 
 ## Documentation
 
-- Workflow and business-process docs: [docs/workflows/](docs/workflows/)
-- App-level technical docs: each app's `docs/` directory
-- Additional operational runbooks and guides: [docs/](docs/)
-- Production workstation checklist: [docs/checklists/production-setup.md](docs/checklists/production-setup.md)
+- [Documentation index](docs/README.md) for guides, workflows, runbooks, and reference
 - Deployment and diagnostic scripts: [infrastructure/scripts/](infrastructure/scripts/)
 - Roadmap and contribution opportunities: [roadmap.md](roadmap.md)
 
