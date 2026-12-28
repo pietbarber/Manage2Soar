@@ -377,6 +377,16 @@ class TestIssueDetail:
         response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
         assert response.status_code == 200
         assert b"Draft preview" in response.content
+        # The draft-preview banner links back to the editorial area so a
+        # previewing editor can reach the approve/publish actions again.
+        assert (
+            reverse("newsletters:manage_issue_list", args=[publication.pk]).encode()
+            in response.content
+        )
+        assert (
+            reverse("newsletters:issue_edit", args=[issue.pk]).encode()
+            in response.content
+        )
         assert_no_store(response)
 
     def test_draft_preview_revocation_is_immediate(
