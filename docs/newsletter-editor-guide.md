@@ -125,15 +125,18 @@ opt-in per slug, reversible, and never modifies the legacy pages.
 
    The import also enforces an **audience guard** in both the dry run and
    `--apply`: an imported issue publishes under the whole publication's
-   audience (the app has no per-issue access control), so a record is
-   BLOCKED when its legacy source chain (`cms_page_slug`, falling back to
-   `cms_document_id`) is unknown or narrower than the publication's —
-   importing would then let readers who could not open the legacy source
-   fetch the issue and its PDF directly. Importing into an equal-or-
-   narrower audience passes without a decision. Resolve a block only
-   after reviewing it, by recording `"audience_conflict": "resolved"` in
-   the reconciliation entry (separate from `privacy_conflict`, which
-   clears a different decision).
+   audience (the app has no per-issue access control), so a record passes
+   without review only when its legacy source audience is provably
+   equal-or-narrower — every supplied provenance field (`cms_page_slug`
+   and/or `cms_document_id`) resolves, and each source chain is fully
+   public or nested inside the publication's own page chain. Unknown,
+   unresolvable or conflicting provenance, and any other restricted
+   source, are BLOCKED: importing could let readers who could not open
+   the legacy source fetch the issue and its PDF directly, and
+   sampling today's users cannot rule that out for future members or
+   kiosk sessions. Resolve a block only after reviewing it, by recording
+   `"audience_conflict": "resolved"` in the reconciliation entry
+   (separate from `privacy_conflict`, which clears a different decision).
 4. **Apply (approved)** —
    `python manage.py import_legacy_newsletters ... --batch <label> --apply`.
    The PDFs are *copied* into private storage with provenance rows; legacy
@@ -276,5 +279,5 @@ app paths *and* on the legacy page's own rules.
 
 | Command | Purpose |
 |---|---|
-| `import_legacy_newsletters` | Inventory-driven archive import; dry-run default; audience guard (blocks imports that broaden access or have unknown source provenance until an `audience_conflict` decision resolves them); provenance + reconciliation + batch rollback (`--rollback-batch`) |
+| `import_legacy_newsletters` | Inventory-driven archive import; dry-run default; audience guard (accepts only provably equal-or-narrower source audiences; blocks unknown, conflicting or restricted provenance until an `audience_conflict` decision resolves them); provenance + reconciliation + batch rollback (`--rollback-batch`) |
 | `purge_retired_newsletter_pdfs` | Delete PDFs retired past the 30-day recovery window; dry-run default |

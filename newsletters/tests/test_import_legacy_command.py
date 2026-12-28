@@ -15,6 +15,7 @@ from unittest import mock
 
 import pytest
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.files.storage import storages
 from django.core.management import call_command
@@ -324,10 +325,18 @@ def test_dry_run_rejects_batch_label(publication, legacy_buckets, tmp_path):
 def test_apply_imports_copies_and_records_provenance(
     publication, legacy_buckets, tmp_path
 ):
-    # The record's own (multi-segment) slug must resolve for the audience
-    # guard; the provenance row then records exactly this path.
+    # The record's own (multi-segment) slug and cited document must both
+    # resolve for the audience guard; the provenance row then records
+    # exactly these values.
     parent = Page.objects.create(title="Newsletters", slug="newsletters")
     Page.objects.create(title="December 2020", slug="dec-2020", parent=parent)
+    document = Document.objects.create(
+        page=Page.objects.create(
+            title="Legacy Newsletter Docs", slug="legacy-newsletter-docs"
+        ),
+        title="December 2020",
+        file="cms/legacy-newsletter-docs/2020-12.pdf",
+    )
     write_legacy_pdf(legacy_buckets["legacy-a"], "skyline/2020-12.pdf")
     inventory = write_inventory(
         tmp_path,
@@ -340,7 +349,7 @@ def test_apply_imports_copies_and_records_provenance(
                 "sha256": PDF_SHA256,
                 "headline": "December 2020",
                 "summary": "<script>alert(1)</script><p>Hi</p>",
-                "cms_document_id": 42,
+                "cms_document_id": document.pk,
                 "cms_page_slug": "newsletters/dec-2020",
             }
         ],
@@ -373,7 +382,7 @@ def test_apply_imports_copies_and_records_provenance(
     assert source.batch.label == "b1"
     assert source.bucket == "legacy-a"
     assert source.object_key == "skyline/2020-12.pdf"
-    assert source.cms_document_id == 42
+    assert source.cms_document_id == document.pk
     assert source.cms_page_slug == "newsletters/dec-2020"
     assert source.content_sha256 == PDF_SHA256
 
@@ -875,13 +884,13 @@ def test_privacy_conflict_blocks_until_resolved(publication, legacy_buckets, tmp
 def test_audience_conflict_blocks_until_resolved(publication, legacy_buckets, tmp_path):
     """A restricted source must not import into a broader destination.
 
-    The guard compares the source page's audience against the destination
-    publication's: a members-only source cannot be imported into a fully
-    public anchor, where anonymous readers could then fetch the issue and
-    its PDF directly. The block applies in the dry run *and* ``--apply``
-    (before apply, not just before redirects), and only an explicit
-    reviewed ``audience_conflict`` decision clears it -- a privacy
-    resolution is a different decision and does not.
+    A members-only source outside the publication's own page chain cannot
+    be proven equal-or-narrower, so it is blocked even though the fully
+    public anchor would let anonymous readers fetch the issue and its PDF
+    directly. The block applies in the dry run *and* ``--apply`` (before
+    apply, not just before redirects), and only an explicit reviewed
+    ``audience_conflict`` decision clears it -- a privacy resolution is a
+    different decision and does not.
     """
     Page.objects.create(
         title="Members Only Archive", slug="members-only-archive", is_public=False
@@ -907,7 +916,7 @@ def test_audience_conflict_blocks_until_resolved(publication, legacy_buckets, tm
     )
     assert "[BLOCKED]" in dry
     assert "audience conflict" in dry
-    assert "anonymous" in dry  # the broadened requester is named
+    assert "source audience is restricted" in dry
     assert "blocked (privacy/audience): 1" in dry
 
     args = (
@@ -963,16 +972,18 @@ def test_audience_conflict_blocks_until_resolved(publication, legacy_buckets, tm
     assert NewsletterIssue.objects.count() == 1
 
 
-def test_audience_conflict_compares_roles_not_just_public_flags(
-    publication, legacy_buckets, tmp_path, make_member
+def test_audience_guard_blocks_restricted_source_without_user_enumeration(
+    publication, legacy_buckets, tmp_path
 ):
-    """Role-restricted sources are compared with the runtime access rules.
+    """A restricted source blocks even when today's users prove nothing.
 
-    A director-only source into a members-only destination broadens
-    access for ordinary members (who pass the destination but fail the
-    source's role restriction), so the guard blocks and names one of
-    them; anonymous is not a conflict here because it fails the
-    destination too.
+    Regression for the guard's first design, which compared policies by
+    sampling current users: with every current member a director, a
+    directors-only source shows no counterexample against a
+    members-only destination, yet the next ordinary member to join would
+    gain access to the published issue and PDF. The guard therefore
+    never samples users -- a restricted source outside the publication's
+    own page chain always requires a reviewed decision.
     """
     source = Page.objects.create(
         title="Directors Archive", slug="directors-archive", is_public=False
@@ -980,7 +991,9 @@ def test_audience_conflict_compares_roles_not_just_public_flags(
     PageRolePermission.objects.create(page=source, role_name="director")
     publication.page.is_public = False
     publication.page.save(update_fields=["is_public"])
-    member = make_member("ordinary-member")
+    # Make every existing user an officer: user sampling would now find
+    # no counterexample and (incorrectly) pass the record.
+    get_user_model().objects.update(director=True)
     write_legacy_pdf(legacy_buckets["legacy-a"], "board.pdf")
     inventory = write_inventory(
         tmp_path,
@@ -1000,7 +1013,7 @@ def test_audience_conflict_compares_roles_not_just_public_flags(
         "--inventory", inventory, "--publication", str(publication.pk)
     )
     assert "audience conflict" in output
-    assert member.username in output
+    assert "source audience is restricted" in output
 
     # An explicit reviewed decision imports the record despite the
     # mismatch (the operator has confirmed the broadening is intended).
@@ -1017,6 +1030,118 @@ def test_audience_conflict_compares_roles_not_just_public_flags(
         "--apply",
         "--batch",
         "roles",
+    )
+    assert "[IMPORTED]" in output
+
+
+def test_audience_guard_blocks_conflicting_provenance(
+    publication, legacy_buckets, tmp_path
+):
+    """A public page slug must not mask a restricted document's chain.
+
+    The legacy site enforced the document PDF endpoint on the document's
+    own ancestor chain, so a record citing both a public page and a
+    restricted document's id has ambiguous provenance: importing it could
+    publish a formerly restricted PDF. The guard evaluates every supplied
+    provenance field and blocks the disagreement.
+    """
+    restricted_page = Page.objects.create(
+        title="Board Docs", slug="board-docs", is_public=False
+    )
+    document = Document.objects.create(
+        page=restricted_page,
+        title="board-1999",
+        file="cms/board-docs/board-1999.pdf",
+    )
+    write_legacy_pdf(legacy_buckets["legacy-a"], "board.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "board.pdf",
+                "year": 1999,
+                "month": 12,
+                # The default cms_page_slug is fully public; the cited
+                # document lives on a restricted page.
+                "cms_document_id": document.pk,
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+
+    dry = run_import_blocked(
+        "--inventory", inventory, "--publication", str(publication.pk)
+    )
+    assert "conflicting source provenance" in dry
+
+    with pytest.raises(SystemExit):
+        run_import(
+            "--inventory",
+            inventory,
+            "--publication",
+            str(publication.pk),
+            "--apply",
+            "--batch",
+            "cfl1",
+        )
+    assert not NewsletterIssue.objects.exists()
+
+    resolution = write_reconciliation(
+        tmp_path, {"legacy-a/board.pdf": {"audience_conflict": "resolved"}}
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--reconciliation",
+        resolution,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "cfl2",
+    )
+    assert "[IMPORTED]" in output
+
+
+def test_audience_guard_passes_source_nested_in_destination_chain(
+    publication, legacy_buckets, tmp_path
+):
+    """A restricted source nested in the publication's chain passes.
+
+    When the source pages are a subset of the publication anchor's own
+    chain, anyone who passes the destination provably passes the source
+    too -- under any access rules, for any requester -- so no decision
+    is needed even though the source is not public.
+    """
+    area = Page.objects.create(
+        title="Members Area", slug="members-area", is_public=False
+    )
+    publication.page.parent = area
+    publication.page.is_public = False
+    publication.page.save()
+    write_legacy_pdf(legacy_buckets["legacy-a"], "nested.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "nested.pdf",
+                "year": 2001,
+                "month": 5,
+                "cms_page_slug": "members-area",
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "nest1",
     )
     assert "[IMPORTED]" in output
 

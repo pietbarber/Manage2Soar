@@ -49,11 +49,14 @@ content until explicitly resolved.
 Audience guard: imported issues are published under the target
 publication's whole-page audience (the reader app has no per-issue access
 control), so before importing -- in both dry run and ``--apply`` -- the
-command proves the import cannot *broaden* access. A record whose legacy
-source chain (``cms_page_slug``, falling back to ``cms_document_id``'s
-page) is unknown or narrower than the publication's audience is BLOCKED
-until reconciliation marks ``"audience_conflict": "resolved"``. An
-equal-or-narrower destination audience passes.
+command accepts a record only when its legacy source audience is provably
+equal-or-narrower: every supplied provenance field (``cms_page_slug``
+and/or ``cms_document_id``) must resolve, and each source chain must be
+fully public or nested inside the publication's own page chain. Unknown,
+unresolvable or conflicting provenance, and any other restricted source,
+are BLOCKED until reconciliation marks ``"audience_conflict":
+"resolved"`` -- sampling today's users cannot prove equivalence for
+future members or kiosk sessions.
 
 Reruns are idempotent: a (bucket, object_key) with a ``NewsletterIssueSource``
 row is never imported twice, and issues edited since import are skipped and
@@ -74,7 +77,6 @@ as a failure.
 import calendar
 import contextlib
 import hashlib
-import itertools
 import json
 import os
 import sys
@@ -82,7 +84,6 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
@@ -91,7 +92,6 @@ from django.db import transaction
 from django.utils import timezone
 
 from cms.models import Document
-from newsletters.authorization import can_access_publication
 from newsletters.cutover import resolve_legacy_chain
 from newsletters.models import (
     NewsletterImportBatch,
@@ -140,20 +140,27 @@ def _has_editorial_changes(issue):
     return (issue.updated_at - issue.created_at) > timedelta(seconds=1)
 
 
-def _source_chain(record):
-    """Return the record's legacy CMS page chain (root last), or None.
+def _source_chains(record):
+    """Return ``(chains, unresolved)`` for the record's legacy provenance.
 
-    Prefers the inventory's ``cms_page_slug`` (the slash path of the legacy
-    page that linked the issue, resolved exactly as the cutover redirect
-    resolves it); falls back to ``cms_document_id``'s page and its
-    ancestors. Returns None when neither resolves, meaning the source
-    audience is unknown.
+    Evaluates *every* provenance field the record supplies instead of
+    preferring one over another: ``cms_page_slug`` resolves like the
+    cutover redirect's chain, and ``cms_document_id`` resolves to its
+    document's page and ancestors. The legacy site enforced both access
+    paths independently (a page link's chain and ``document_pdf``'s own
+    ancestor chain), so a resolvable public slug must not mask a
+    restricted document's chain. ``unresolved`` is True when a supplied
+    field resolves to no CMS page, making the source audience ambiguous.
     """
+    chains = []
+    unresolved = False
     slug = (record.get("cms_page_slug") or "").strip()
     if slug:
         chain = resolve_legacy_chain(slug)
-        if chain is not None:
-            return chain
+        if chain is None:
+            unresolved = True
+        else:
+            chains.append(chain)
     if record.get("cms_document_id"):
         document = (
             Document.objects.filter(pk=record["cms_document_id"])
@@ -166,68 +173,90 @@ def _source_chain(record):
             while node is not None:
                 chain.append(node)
                 node = node.parent
-            return chain
-    return None
+            chains.append(chain)
+        else:
+            unresolved = True
+    return chains, unresolved
 
 
 def _audience_conflict(record, publication):
-    """Return a conflict description when importing would broaden access.
+    """Return a conflict description when the import's audience is unproven.
 
-    Imported issues publish under the target publication's audience: the
-    reader app gates every issue and PDF on the publication anchor's full
-    ancestor chain (``can_access_publication``) and has no per-issue
-    access control, so the publication *is* the issue's audience. A
-    conflict exists when some requester could open the imported issue but
-    could not have opened the legacy source: a user who passes the
-    destination chain yet fails any page of the source chain. Importing
-    into an equal-or-narrower destination audience is safe and passes --
-    the guarantee is "no broadening", not literal equivalence.
+    Imported issues publish under the target publication's whole-page
+    audience: the reader app gates every issue and PDF on the publication
+    anchor's full ancestor chain (``can_access_publication``) and has no
+    per-issue access control, so the publication *is* the issue's
+    audience. The guard accepts a record only when its legacy source
+    audience is provably equal-or-narrower, so that no requester --
+    current or future, anonymous or kiosk -- could open the imported
+    issue without having been able to open the legacy source. That holds
+    when every supplied provenance chain resolves and each is either
 
-    Unknown provenance (no resolvable source chain) is itself a conflict:
-    the guard is deliberately conservative, and an operator decision
-    (reconciliation key ``"audience_conflict": "resolved"``) is the only
-    way through. The checks reuse the runtime access predicates so the
-    guard cannot drift from the access model, at the cost of enumerating
-    users -- acceptable for a one-shot import. Both sides are evaluated
-    without a request, so kiosk-session access is not credited; an
-    operator reviewing a resolution should confirm kiosk audiences
-    separately.
+    - fully public (every requester could already read the source), or
+    - nested inside the publication's own page chain: anyone who passes
+      the destination passes every page of the anchor chain, hence the
+      source chain, under any access rules.
+
+    Anything else -- unknown, unresolvable or conflicting provenance, or
+    a restricted source outside the anchor chain -- is BLOCKED for a
+    reviewed decision (reconciliation key ``"audience_conflict":
+    "resolved"``).
+
+    The guard deliberately does not sample today's users to compare
+    policies: with every current member a director, a directors-only
+    source shows no counterexample against a members-only destination
+    yet broadens access for the next ordinary member, and kiosk rules
+    vary per page. Sampling cannot prove equivalence, so restricted or
+    ambiguous sources wait for the operator's explicit decision, who
+    confirms the broadening -- kiosk audiences included -- is intended.
     """
-    chain = _source_chain(record)
-    if chain is None:
+    chains, unresolved = _source_chains(record)
+    if unresolved:
         return (
-            "source audience unknown (no resolvable cms_page_slug or "
-            "cms_document_id), so the import cannot be proven not to "
-            "broaden access"
+            "source audience unknown (a supplied cms_page_slug or "
+            "cms_document_id resolves to no CMS page), so the record's "
+            "source cannot be checked"
         )
-    if all(page.is_public for page in chain):
-        # A fully public source is readable by every requester, so no
-        # destination audience can broaden it.
-        return None
-    user_model = get_user_model()
-    requesters = itertools.chain(
-        [AnonymousUser()], user_model.objects.order_by("pk").iterator()
-    )
-    examples = []
-    for user in requesters:
-        if not can_access_publication(user, None, publication):
+    if not chains:
+        return (
+            "source audience unknown (no cms_page_slug or "
+            "cms_document_id supplied), so the import cannot be proven "
+            "not to broaden access"
+        )
+    # The destination's anchor chain: every page can_access_publication
+    # requires of a requester.
+    anchor_ids = set()
+    node = publication.page
+    while node is not None:
+        anchor_ids.add(node.pk)
+        node = node.parent
+    public_chains = 0
+    restricted = False
+    for chain in chains:
+        if all(page.is_public for page in chain):
+            # Fully public: every requester could already read it.
+            public_chains += 1
+        elif {page.pk for page in chain} <= anchor_ids:
+            # Nested inside the destination's own chain: passing the
+            # destination implies passing this source chain, for any
+            # requester and any request -- provably equal-or-narrower.
             continue
-        if all(page.can_user_access(user, None) for page in chain):
-            continue
-        # AnonymousUser.username raises NotImplementedError; label it instead.
-        if getattr(user, "is_anonymous", False):
-            examples.append("anonymous")
         else:
-            examples.append(user.username or "anonymous")
-        if len(examples) == 3:
-            break
-    if not examples:
-        return None
-    shown = ", ".join(examples)
-    return (
-        f"destination audience is broader than the source's (e.g. {shown} "
-        "could open the imported issue but not the legacy source)"
-    )
+            restricted = True
+    if restricted and public_chains:
+        return (
+            "conflicting source provenance: one supplied chain is fully "
+            "public while another is restricted, so the record's real "
+            "audience is ambiguous"
+        )
+    if restricted:
+        return (
+            "source audience is restricted (a non-public CMS page not "
+            "nested in the publication's own page chain), so the import "
+            "cannot be proven equal-or-narrower for future members or "
+            "kiosk sessions"
+        )
+    return None
 
 
 class Command(BaseCommand):
