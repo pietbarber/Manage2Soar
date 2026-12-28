@@ -129,9 +129,9 @@ EMAIL_HOST_PASSWORD=<smtp-password>
 
 ### Settings source of truth
 
-`manage2soar/settings.py` remains the default settings module and the one used
-by the GKE deployment. Single-host is an explicit deployment variant, not a
-replacement default.
+`manage2soar/settings.py` is the default settings module for local development
+and GKE. `manage2soar/settings_single_host.py` configures single-host deployments.
+Both import shared settings from `manage2soar/settings_common.py`.
 
 For single-host deployments, `manage2soar/settings_single_host.py` in the
 application checkout is the authoritative settings module for development and
@@ -141,6 +141,14 @@ over that path on the host, as it always has. The template is therefore a
 required second copy and must be updated in the same change as the checked-in
 module.
 
+Both variants honor `DJANGO_TIMEZONE` and default to `America/New_York`.
+They use the same application order and template context processors.
+GKE adds `storages` for Google Cloud Storage. Single-host adds WhiteNoise and
+social-auth exception middleware. The explicit `EMAIL_PORT` and
+`DEFAULT_FROM_EMAIL` overrides work in both variants. GKE falls back to port
+587 and `noreply@manage2soar.com`. Single-host falls back to port 25 and
+`noreply@example.com`.
+
 Drift is prevented by:
 
 - `infrastructure/ansible/roles/m2s-app/tests/test_settings_single_host_template.py`,
@@ -149,17 +157,12 @@ Drift is prevented by:
 - `infrastructure/ansible/roles/m2s-app/tests/test_settings_contract.py`,
   which asserts that the role deploys the template, that the deployment uses
   the single-host settings module, that required environment variables are
-  present, and that the base/GKE and single-host settings both retain the kiosk
-  middleware, qualification permission backend, cookie/HSTS trust settings,
-  TinyMCE static URL, and protected social-auth fields.
+  present, and that both variants resolve shared application and security
+  settings consistently under synthetic configuration.
 
-To change a shared setting, edit `manage2soar/settings.py`,
-`manage2soar/settings_single_host.py`, and the single-host template together,
-then extend the contract test if the setting is security- or
-authorization-relevant. Keeping the deployment system unchanged means the
-template copy is deliberate; the tests are the guard against it drifting again.
-
-Known single-host gaps are tracked below and are not changed by this work.
+Edit shared behavior in `manage2soar/settings_common.py`. Update the checked-in
+single-host module and its Ansible template together when changing a single-host
+override. Run Django's system and migration checks with both settings modules.
 
 ### Known single-host gaps (follow-up)
 
@@ -169,8 +172,6 @@ out of scope for the roles/permissions change:
 - `m2s_git_branch` defaults to `main`; single-host is not pinned to a release
   artifact or commit, and the deployed commit is not reported.
 - Single-host uses `python3.12`; the container image uses Python 3.14.
-- The settings contract test checks presence and selected literal values, not
-  full behavioral parity.
 - CI does not currently run the settings contract test, the Ansible syntax
   check, or a single-host application smoke test.
 

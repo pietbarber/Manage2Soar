@@ -86,38 +86,6 @@ def test_gunicorn_can_write_private_application_storage():
     )
 
 
-def test_rendered_single_host_settings_protect_social_auth_user_fields():
-    rendered_settings = _render_template()
-    settings_tree = ast.parse(rendered_settings)
-    protected_fields_assignment = next(
-        node
-        for node in settings_tree.body
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name)
-            and target.id == "SOCIAL_AUTH_PROTECTED_USER_FIELDS"
-            for target in node.targets
-        )
-    )
-
-    assert ast.literal_eval(protected_fields_assignment.value) == [
-        "first_name",
-        "last_name",
-        "email",
-    ]
-    assert "EMAIL_DEV_MODE = os.getenv(" in rendered_settings
-    assert 'EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "20"))' in rendered_settings
-    assert (
-        '"CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300"))' in rendered_settings
-    )
-    assert 'if os.getenv("DB_SSLMODE"):' in rendered_settings
-    assert (
-        'DATABASES["default"]["OPTIONS"] = {"sslmode": os.environ["DB_SSLMODE"]}'
-        in rendered_settings
-    )
-    assert "EMAIL_DEV_MODE_REDIRECT_TO = os.getenv(" in rendered_settings
-
-
 def test_rendered_axes_cleanup_timer_and_service():
     """The single-host role ships an hourly django-axes cleanup timer +
     oneshot service that run the cleanup command as the app user (issue
