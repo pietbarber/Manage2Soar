@@ -106,6 +106,16 @@ m2s_csrf_trusted_origins: "{{ m2s_site_url }}"
 m2s_django_static_root: "/var/www/m2s/static"
 m2s_django_media_root: "/var/www/m2s/media"
 
+# Newsletter cutover redirects (issue #1235): optional mapping of legacy
+# CMS page paths to newsletter-app routes for the 302 cutover redirects.
+# The m2s-app role serializes this dict with tojson into a properly
+# escaped NEWSLETTER_CUTOVER_REDIRECTS env value -- do NOT pass the JSON
+# through m2s_extra_env_vars below (verbatim rendering corrupts it).
+# When omitted or empty, no entry is emitted and legacy pages keep serving.
+# m2s_newsletter_cutover_redirects:
+#   "newsletter": {"publication": 1, "target": "landing"}
+#   "newsletter-archive": {"publication": 1, "target": "archive"}
+
 # Trusted PDF origins used by the TinyMCE embed allowlist.
 m2s_extra_env_vars:
   TINYMCE_PDF_TRUSTED_URL_PREFIXES: "{{ m2s_site_url }}/cms/document-pdf/"

@@ -87,6 +87,16 @@ all:
         # shared noreply@<mail_domain> sender with the tenant's own domain.
         # If omitted, the global gke_default_from_email is used.
         # default_from_email: "noreply@skylinesoaring.org"
+        # Newsletter cutover redirects (issue #1235): optional
+        # tenant-scoped mapping of legacy CMS page paths to
+        # newsletter-app routes. The gke-deploy role serializes it with
+        # tojson into a properly escaped NEWSLETTER_CUTOVER_REDIRECTS
+        # secret value -- do NOT pass the JSON through gke_extra_env
+        # (verbatim rendering corrupts it). When omitted or empty, no
+        # entry is emitted and legacy pages keep serving.
+        # newsletter_cutover_redirects:
+        #   "newsletter": {"publication": 1, "target": "landing"}
+        #   "newsletter-archive": {"publication": 1, "target": "archive"}
 
       - prefix: "masa"
         name: "Mid-Atlantic Soaring Association"

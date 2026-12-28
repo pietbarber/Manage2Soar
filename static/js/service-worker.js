@@ -8,9 +8,22 @@
  * Note: Static assets (CSS, JS, images) are served from GCS with proper caching
  * headers, so we don't cache them here. We focus on HTML pages and the offline
  * fallback experience.
+ *
+ * Newsletter routes (/newsletters/) never enter Cache Storage (issue #1235):
+ * their content is access-controlled and can be unpublished or revoked at any
+ * time, so offline replay of a cached copy would undermine access controls.
+ * The same applies to newsletter cutover redirects: a legacy /cms/<slug>/ URL
+ * that 302s to /newsletters/ is never cached, because fetch() would otherwise
+ * store the final newsletter HTML under the legacy key.
  */
 
-const CACHE_NAME = 'manage2soar-v20';
+// Cache busting is automatic in production: service_worker_view
+// (manage2soar/urls.py) regex-replaces this literal with a build-hash name
+// at serve time, and the activate handler deletes every cache whose name
+// differs. The string below is therefore only the fallback used when the
+// file is served verbatim (e.g. collectstatic); the v21 bump additionally
+// purges legacy caches on any client that still holds an old name.
+const CACHE_NAME = 'manage2soar-v21';
 const OFFLINE_URL = '/offline/';
 
 // Pages to cache on install - these are served by Django, not GCS
@@ -94,6 +107,14 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
+    // Newsletter pages and PDFs (issue #1235) must never be cached: content
+    // is access-controlled and revocable, so Cache Storage must not retain
+    // any copy. Returning before respondWith() leaves the request to the
+    // network untouched.
+    if (isNewsletterRequest(url.pathname)) {
+        return;
+    }
+
     // Only handle GET requests for caching
     // POST requests for offline API are handled separately
     if (request.method !== 'GET') {
@@ -122,6 +143,18 @@ self.addEventListener('fetch', (event) => {
                 .then((response) => {
                     // Cache successful responses for offline use
                     if (response.ok) {
+                        // Cache Storage ignores Cache-Control on put() and
+                        // keys entries by the ORIGINAL request URL, so a
+                        // redirected response must never be stored when its
+                        // final URL is a newsletter route (issue #1235):
+                        // private content would otherwise be replayable
+                        // offline under the original, non-newsletter URL.
+                        if (
+                            response.redirected &&
+                            isNewsletterRequest(new URL(response.url).pathname)
+                        ) {
+                            return response;
+                        }
                         const responseClone = response.clone();
                         caches.open(CACHE_NAME).then((cache) => {
                             cache.put(request, responseClone);
@@ -271,6 +304,24 @@ function isDownloadRequest(pathname) {
         decodedPathname.startsWith('/logsheet/stats-dump/') ||
         (decodedPathname.startsWith('/logsheet/') &&
             decodedPathname.includes('/export/download/'))
+    );
+}
+
+// Check if request targets the newsletter app, which must bypass Cache
+// Storage entirely (issue #1235). Decodes defensively like
+// isDownloadRequest: a percent-encoded or malformed path may still route to
+// the newsletter views after normalization, so it bypasses too.
+function isNewsletterRequest(pathname) {
+    let decodedPathname;
+    try {
+        decodedPathname = decodeURIComponent(pathname);
+    } catch {
+        return true;
+    }
+
+    return (
+        decodedPathname.startsWith('/newsletters/') ||
+        decodedPathname === '/newsletters'
     );
 }
 
