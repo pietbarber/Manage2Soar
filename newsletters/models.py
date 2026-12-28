@@ -341,12 +341,14 @@ class NewsletterIssue(models.Model):
         self.published_at = None
         self.save(update_fields=["status", "published_at", "updated_at"])
 
-    def move(self, newer: bool) -> bool:
+    def move(self, newer: bool, user=None) -> bool:
         """Swap this edition's position with the adjacent edition in its group.
 
         ``newer=True`` swaps with the next-newer edition (higher
         ``edition_order``); ``False`` swaps with the next-older one. Returns
         False when already at the requested edge of the (year, month) group.
+        Pass ``user`` to record who reordered; both swapped rows are stamped
+        with ``updated_at`` (and ``updated_by`` when ``user`` is given).
 
         Concurrency: takes the same publication-row lock as
         ``next_edition_order()`` so concurrent reorders and inserts serialize,
@@ -356,6 +358,11 @@ class NewsletterIssue(models.Model):
         two-row assignment would violate ``unique_newsletter_edition_order``
         mid-transaction. ``edition_order`` is 1-based, so sentinel 0 cannot
         collide with any other row while the lock is held.
+
+        The swap uses ``QuerySet.update()``, which never fires ``auto_now``,
+        so the stamps must be passed explicitly: reordering is an editorial
+        change, and the legacy import rollback relies on these stamps to
+        keep reordered issues from being deleted as untouched data.
         """
         with transaction.atomic():
             NewsletterPublication.objects.select_for_update().get(
@@ -382,9 +389,20 @@ class NewsletterIssue(models.Model):
             if sibling is None:
                 return False
             mine, theirs = current.edition_order, sibling.edition_order
-            NewsletterIssue.objects.filter(pk=self.pk).update(edition_order=0)
-            NewsletterIssue.objects.filter(pk=sibling.pk).update(edition_order=mine)
-            NewsletterIssue.objects.filter(pk=self.pk).update(edition_order=theirs)
+            # Stamp every touched row (including the swapped sibling, which
+            # only changes order, not its own metadata). updated_by is only
+            # written when an actor is known, so a None here never clears an
+            # existing stamp.
+            stamps = {"updated_at": timezone.now()}
+            if user is not None:
+                stamps["updated_by"] = user
+            NewsletterIssue.objects.filter(pk=self.pk).update(edition_order=0, **stamps)
+            NewsletterIssue.objects.filter(pk=sibling.pk).update(
+                edition_order=mine, **stamps
+            )
+            NewsletterIssue.objects.filter(pk=self.pk).update(
+                edition_order=theirs, **stamps
+            )
             self.refresh_from_db()
             return True
 
