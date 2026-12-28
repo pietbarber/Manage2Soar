@@ -128,8 +128,9 @@ opt-in per slug, reversible, and never modifies the legacy pages.
    objects are retained untouched.
 5. **Validate** — spot-check landing, annual, decade, issue, and PDF URLs;
    confirm permissions and the no-store headers.
-6. **Activate redirects** — set `NEWSLETTER_CUTOVER_REDIRECTS` (a JSON
-   object) in the deployment environment and restart. Example:
+6. **Activate redirects** — set the mapping in the deployment inventory
+   and redeploy with the standard playbook; never hand-edit the live
+   Secret or env file. The mapping is a JSON object — example:
 
    ```json
    {
@@ -139,6 +140,27 @@ opt-in per slug, reversible, and never modifies the legacy pages.
      "newsletter-archive": {"publication": 1, "target": "archive"}
    }
    ```
+
+   Supply it through the supported, tenant-scoped variable — never
+   through the generic extra-env pass-throughs (`gke_extra_env` /
+   `m2s_extra_env_vars`), which render values verbatim and corrupt the
+   JSON double quotes:
+
+   - **GKE, multi-tenant**: `newsletter_cutover_redirects` on the
+     matching entry of `gke_tenants` (legacy slugs belong to one club,
+     so there is deliberately no global variable).
+   - **GKE, single-tenant**: `gke_newsletter_cutover_redirects`.
+   - **Single host**: `m2s_newsletter_cutover_redirects`.
+
+   The deployment role serializes the dict with `tojson` into a properly
+   quoted scalar, so the rendered `NEWSLETTER_CUTOVER_REDIRECTS`
+   round-trips the exact mapping (render/parse tests guard this). When
+   the variable is unset or empty, no entry is emitted at all and the
+   app boots with no redirects — legacy pages keep serving. Apply the
+   change by re-running the normal deployment (the gke-deploy role
+   renders and applies the Secret; the m2s-app role renders the env
+   file and restarts gunicorn); roll back the same way — remove the
+   entry or the variable from the inventory and redeploy.
 
    Slugs and publication ids come from the inventory — nothing is hardcoded
    in the application. `manage.py check` reports malformed entries as
@@ -191,11 +213,15 @@ app paths *and* on the legacy page's own rules.
 
 ### Rollback
 
-- **Per slug or entirely**: remove the entry (or the variable) from
-  `NEWSLETTER_CUTOVER_REDIRECTS` and restart. Legacy serving resumes; the
-  app data is untouched.
-- **Whole publication**: disable it in the configuration UI — redirects
-  switch off and legacy pages resume serving immediately.
+- **Per slug or entirely**: remove the entry (or the whole variable) from
+  the deployment inventory mapping (`newsletter_cutover_redirects` on the
+  tenant, `gke_newsletter_cutover_redirects`, or
+  `m2s_newsletter_cutover_redirects`) and redeploy with the standard
+  playbook — never hand-edit the live Secret or env file. Legacy serving
+  resumes; the app data is untouched.
+- **Whole publication, immediately (no redeploy)**: disable it in the
+  configuration UI — redirects switch off and legacy pages resume serving
+  on the next request.
 - **Bad import batch**:
   `python manage.py import_legacy_newsletters --rollback-batch <label> --apply`
   deletes only that batch's rows whose issues have no subsequent edits
@@ -203,6 +229,11 @@ app paths *and* on the legacy page's own rules.
 
 ### Manual verification checklist (after activating redirects)
 
+- [ ] The redirect mapping was set through the supported deployment
+      inventory variable (tenant `newsletter_cutover_redirects`,
+      `gke_newsletter_cutover_redirects`, or
+      `m2s_newsletter_cutover_redirects`) and applied by the standard
+      playbook — no hand-edited live Secret or env file.
 - [ ] Legacy landing/annual/decade URLs return 302 to `/newsletters/...`
       with `Cache-Control: private, no-store`.
 - [ ] Following a redirect as a member without page access lands on the
