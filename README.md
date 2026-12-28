@@ -50,6 +50,12 @@ At minimum, set values for:
 - `DJANGO_SECRET_KEY`
 - `DB_PASSWORD`
 
+The [.env.example](.env.example) file lists settings for both the default and
+single-host variants. Optional assignments stay commented so that local setup
+uses the settings defaults. When adding a settings environment variable,
+document it there and supply a safe fallback or wire it into the applicable
+Ansible deployment template.
+
 Ensure the local PostgreSQL database and user already exist before running the script.
 If not, complete the database creation step in Option B first.
 
