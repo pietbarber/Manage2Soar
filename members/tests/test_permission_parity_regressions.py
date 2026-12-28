@@ -462,3 +462,15 @@ def test_status_rename_keeps_member_identity_and_later_revocation(
         mapping.enabled = False
         mapping.save()
     assert not member.groups.filter(pk=role.pk).exists()
+
+
+def test_member_edit_link_requires_admin_entry(member):
+    from members.context_processors import authorization
+
+    grant(member, "members.change_member")
+    request = RequestFactory().get("/")
+    request.user = Member.objects.get(pk=member.pk)
+    request.user.is_staff = False
+    assert not authorization(request)["role_access"]["member_admin"]
+    request.user.is_staff = True
+    assert authorization(request)["role_access"]["member_admin"]

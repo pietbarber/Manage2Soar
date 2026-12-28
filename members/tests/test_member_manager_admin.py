@@ -28,6 +28,7 @@ def manager():
     user = Member.objects.create_user(
         username="manager1211", membership_status="Full Member", member_manager=True
     )
+    user._sync_groups()
     user.user_permissions.add(
         Permission.objects.get(
             content_type__app_label="members", codename="change_member"
@@ -228,6 +229,7 @@ def test_manager_cannot_assign_own_roles(manager):
 def test_group_authority_and_generic_editor(manager, target):
     manager.member_manager = False
     manager.save()
+    manager._sync_groups()
     edit(manager, target, membership_status="Inactive", secretary="on")
     target.refresh_from_db()
     assert target.is_active and not target.secretary
@@ -371,3 +373,30 @@ def test_profile_only_import_preserves_historical_identity(
     assert target.first_name == "Updated"
     assert target.username == username
     assert target.email == email
+
+
+@pytest.mark.parametrize("extra", ["permission", "source"])
+def test_delegated_operational_authority_is_protected(target, extra):
+    from members.services.member_administration import has_protected_authority
+
+    target.duty_officer = True
+    target.save()
+    target._sync_groups()
+    group = target.groups.get(role_metadata__key="duty_officers")
+    assert not has_protected_authority(target)
+    if extra == "permission":
+        group.permissions.add(
+            Permission.objects.get(
+                content_type__app_label="members", codename="change_member"
+            )
+        )
+    else:
+        target.role_assignments.create(group=group, source="manual", source_key="extra")
+    assert has_protected_authority(target)
+
+
+def test_renamed_role_allows_manager_edits(manager, target):
+    from members.services.member_administration import validate_changes
+
+    Group.objects.filter(role_metadata__key="directors").update(name="Club Board")
+    validate_changes(manager, target, {"director": True})

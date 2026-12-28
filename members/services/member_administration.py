@@ -6,7 +6,11 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 
 from members.models import RoleMetadata
-from members.role_definitions import CANONICAL_ROLES, legacy_sync_group_names
+from members.role_definitions import (
+    CANONICAL_ROLES,
+    OPERATIONAL_ACCESS_FLAGS,
+    legacy_sync_group_names,
+)
 from members.services.status_role_reconciliation import plan
 from members.utils.membership import get_active_membership_statuses
 
@@ -50,15 +54,47 @@ def can_manage_members(actor):
         actor.is_superuser
         or (
             actor.has_perm("members.change_member")
-            and (
-                actor.member_manager
-                or actor.groups.filter(
-                    Q(role_metadata__key="member_managers")
-                    | Q(name="Member Managers", role_metadata__isnull=True)
-                ).exists()
-            )
+            and actor.groups.filter(role_metadata__key="member_managers").exists()
         )
     )
+
+
+# Only the original workflow grants are equivalent to the legacy flags.
+WORKFLOW_GRANTS = {
+    "towpilots": {"logsheet.can_view_tow_logbook"},
+    "assistant_duty_officers": set(),
+    "duty_officers": {
+        "members.can_manage_visiting_pilots",
+        "logsheet.can_issue_commercial_tickets",
+        "logsheet.add_membercharge",
+    },
+    "visiting_pilot_managers": {"members.can_manage_visiting_pilots"},
+    "written_test_administrators": {
+        "knowledgetest.start_unassigned_written_test",
+        "knowledgetest.view_recent_written_tests",
+        "knowledgetest.delete_any_written_test_attempt",
+        "knowledgetest.delete_any_pending_written_test_assignment",
+    },
+}
+
+
+def _has_delegated_workflow_access(member):
+    groups = member.groups.filter(
+        role_metadata__key__in=WORKFLOW_GRANTS
+    ).select_related("role_metadata")
+    for group in groups:
+        key = group.role_metadata.key
+        flag = OPERATIONAL_ACCESS_FLAGS.get(key)
+        expected = ("legacy", flag) if flag else ("manual", "migration")
+        sources = member.role_assignments.filter(group=group).values_list(
+            "source", "source_key"
+        )
+        if set(sources) != {expected}:
+            return True
+        grants = group.permissions.values_list("content_type__app_label", "codename")
+        if any(f"{app}.{code}" not in WORKFLOW_GRANTS[key] for app, code in grants):
+            return True
+    return False
 
 
 def has_protected_authority(member):
@@ -68,12 +104,14 @@ def has_protected_authority(member):
         or member.webmaster
         or (member.is_staff and not member.is_active)
         or member.groups.exclude(
-            Q(role_metadata__key__in=CLUB_GROUPS)
+            Q(role_metadata__key__in=WORKFLOW_GRANTS)
+            | Q(role_metadata__key__in=CLUB_GROUPS)
             | Q(
                 role_metadata__isnull=True,
                 name__in=CLUB_GROUPS.values(),
             )
         ).exists()
+        or _has_delegated_workflow_access(member)
         or member.groups.filter(name="Webmasters").exists()
         or member.user_permissions.exists()
     )
@@ -106,7 +144,7 @@ def restricted_fields(actor, member):
 
 
 def validate_role_groups(member, changes):
-    """Legacy sync uses Group names. Refuse ambiguous names or renamed roles."""
+    """Check label collisions only where synchronization falls back to names."""
     flags = legacy_sync_group_names()
     flags["Stats Mongers"] = "stats_monger"
     names = {
@@ -122,7 +160,14 @@ def validate_role_groups(member, changes):
         .filter(Q(group__name__in=names) | Q(key__in=keys))
         .values_list("key", "group__name")
     )
-    if any(CLUB_GROUPS.get(key) != name for key, name in metadata):
+    by_key = dict(metadata)
+    fallback_names = {
+        CLUB_GROUPS[key] for key in keys if key not in by_key or key == "stats_mongers"
+    }
+    if any(
+        name in fallback_names and CLUB_GROUPS.get(key) != name
+        for key, name in metadata
+    ):
         raise ValidationError(
             "A club role conflicts with its configured group. Contact a superuser."
         )

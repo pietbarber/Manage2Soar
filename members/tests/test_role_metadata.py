@@ -226,6 +226,15 @@ def test_metadata_migration_preserves_groups_memberships_and_permissions():
     after = ("members", "0034_role_metadata")
 
     try:
+        # Rewinding through 0034 drops role metadata but preserves auth groups.
+        # Keep later built-ins outside the historical registry so restoring the
+        # leaf migrations cannot mistake them for tenant-created name collisions.
+        for role in RoleMetadata.objects.filter(
+            key__in=("towpilots", "duty_officers", "assistant_duty_officers",
+                     "visiting_pilot_managers", "written_test_administrators"),
+            is_builtin=True,
+        ):
+            Group.objects.filter(pk=role.group_id).update(name=f"test-reserved-{role.pk}")
         executor.migrate([before])
         old_apps = executor.loader.project_state([before]).apps
         OldGroup = old_apps.get_model("auth", "Group")
@@ -279,3 +288,20 @@ def test_metadata_migration_preserves_groups_memberships_and_permissions():
         ).exists()
     finally:
         MigrationExecutor(connection).migrate(original_leaf_targets)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "key,flag", [("directors", "director"), ("duty_officers", "duty_officer")]
+)
+def test_group_sync_follows_renamed_role_and_revokes_legacy_source(key, flag):
+    role = RoleMetadata.objects.get(key=key)
+    old_name = role.group.name
+    Group.objects.filter(pk=role.group_id).update(name=f"Renamed {key}")
+    member = Member.objects.create_user(username=f"sync-{key}", **{flag: True})
+    member._sync_groups()
+    assert member.groups.filter(pk=role.group_id).exists()
+    assert not Group.objects.filter(name=old_name).exists()
+    Member.objects.filter(pk=member.pk).update(**{flag: False})
+    member._sync_groups()
+    assert not member.groups.filter(pk=role.group_id).exists()

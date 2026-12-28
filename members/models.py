@@ -764,20 +764,39 @@ class Member(AbstractUser):
             locked_member = (
                 type(self).objects.using(using).select_for_update().get(pk=self.pk)
             )
-            from members.role_definitions import legacy_sync_group_names
+            from members.role_definitions import (
+                LEGACY_SYNC_ROLES,
+                OPERATIONAL_ACCESS_FLAGS,
+            )
 
-            legacy_groups = legacy_sync_group_names()
-            legacy_groups["Stats Mongers"] = "stats_monger"
-            desired = {
-                name: key
-                for name, key in legacy_groups.items()
-                if getattr(locked_member, key)
-            }
-            for name, source_key in desired.items():
-                group, _ = Group.objects.using(using).get_or_create(name=name)
+            group_ids = dict(
+                RoleMetadata.objects.using(using).values_list("key", "group_id")
+            )
+            desired = {}
+            for role in LEGACY_SYNC_ROLES:
+                if not getattr(locked_member, role.legacy_flag):
+                    continue
+                group_id = group_ids.get(role.key)
+                if group_id is None:
+                    # Compatibility for databases predating role metadata.
+                    group, _ = Group.objects.using(using).get_or_create(
+                        name=role.group_name
+                    )
+                    group_id = group.pk
+                desired[role.legacy_flag] = group_id
+            if locked_member.stats_monger:
+                group, _ = Group.objects.using(using).get_or_create(
+                    name="Stats Mongers"
+                )
+                desired["stats_monger"] = group.pk
+            for key, flag in OPERATIONAL_ACCESS_FLAGS.items():
+                if key in group_ids and getattr(locked_member, flag):
+                    desired[flag] = group_ids[key]
+
+            for source_key, group_id in desired.items():
                 MemberRoleAssignment.objects.using(using).get_or_create(
                     member=locked_member,
-                    group=group,
+                    group_id=group_id,
                     source="legacy",
                     source_key=source_key,
                 )
@@ -785,9 +804,9 @@ class Member(AbstractUser):
             stale = MemberRoleAssignment.objects.using(using).filter(
                 member_id=locked_member.pk, source="legacy"
             )
-            if desired:
-                stale = stale.exclude(source_key__in=desired.values())
             for assignment in stale.select_related("group"):
+                if desired.get(assignment.source_key) == assignment.group_id:
+                    continue
                 assignment.delete(using=using)
                 if (
                     not MemberRoleAssignment.objects.using(using)
@@ -1447,6 +1466,7 @@ class VisitingPilotVisit(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        permissions = [("can_manage_visiting_pilots", "Can manage visiting pilots")]
         verbose_name = "Visiting Pilot Visit"
         verbose_name_plural = "Visiting Pilot Visits"
         ordering = ["-visit_date", "-created_at"]
