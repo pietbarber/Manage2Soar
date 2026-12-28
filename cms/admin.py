@@ -4,7 +4,7 @@ Things to know before changing it:
 
 - ``PageAdmin.has_change_permission`` delegates object-level checks to
   ``Page.can_user_edit``. The navbar promotion fields are read-only unless
-  ``has_webmaster_compatibility_access`` is true for the user.
+  the user has ``cms.can_promote_page_to_navbar``.
 - ``PageAdmin.save_model`` catches ``ValidationError`` (which
   ``Page.save`` can raise through ``full_clean``) and reports it with the
   messages framework instead of re-raising.
@@ -19,14 +19,9 @@ Things to know before changing it:
 """
 
 from django.contrib import admin
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Prefetch
 from django.utils.html import format_html
-
-from members.authorization import (
-    has_admin_model_permission,
-    has_webmaster_compatibility_access,
-)
 
 from .models import (
     Document,
@@ -39,7 +34,12 @@ from .models import (
     SiteFeedback,
     VisitorContact,
 )
-from .permissions import has_cms_edit_access, has_legacy_cms_officer_access
+from .permissions import (
+    can_create_in_directory,
+    can_move_page,
+    has_cms_edit_access,
+    has_cms_view_access,
+)
 
 # --- CMS Arbitrary Page and Document Admin ---
 
@@ -92,10 +92,14 @@ class PageAdmin(admin.ModelAdmin):
         return super().changelist_view(request, extra_context=extra_context)
 
     def _can_manage_navbar_promotion(self, request):
-        return has_webmaster_compatibility_access(request.user)
+        return request.user.has_perm("cms.can_promote_page_to_navbar")
 
     def _has_page_permission(self, request, action):
-        return has_admin_model_permission(request.user, "cms", "page", action)
+        if action == "change":
+            return has_cms_edit_access(request.user)
+        if action == "view":
+            return has_cms_view_access(request.user)
+        return request.user.has_perm(f"cms.{action}_page")
 
     def get_queryset(self, request):
         """Prefetch role and member permissions to prevent N+1 queries in list view"""
@@ -172,7 +176,7 @@ class PageAdmin(admin.ModelAdmin):
                 "fields": ("promote_to_navbar", "navbar_title", "navbar_rank"),
                 "description": (
                     "Promoted pages appear in the top navbar Resources drawer. "
-                    "Only webmasters and superusers can modify these fields."
+                    "These fields require the navbar promotion permission."
                 ),
             },
         ),
@@ -227,42 +231,25 @@ class PageAdmin(admin.ModelAdmin):
             return f"{len(members)} members"
 
     def has_module_permission(self, request):
-        """Allow webmasters access to CMS admin."""
-        return self._has_page_permission(request, "view")
+        """Expose Pages to users with an applicable model permission."""
+        return any(
+            self._has_page_permission(request, action)
+            for action in ("view", "change", "add", "delete")
+        )
 
     def has_view_permission(self, request, obj=None):
-        """Allow webmasters to view CMS pages."""
         return self._has_page_permission(request, "view")
 
     def has_add_permission(self, request):
-        """Allow webmasters to add CMS pages."""
         return self._has_page_permission(request, "add")
 
     def has_change_permission(self, request, obj=None):
-        """
-        Allow webmasters, directors, secretaries, and members with explicit
-        permissions to edit CMS pages.
-
-        For object-level checks, delegate to Page.can_user_edit(), which already
-        handles superuser access and role-based permissions.
-        """
-        # If editing a specific page, use its can_user_edit() method
-        # (which handles superuser checks internally)
+        """Use page capabilities and scoped editor grants for page changes."""
         if obj is not None:
             return obj.can_user_edit(request.user)
-
-        # For list view, allow superusers and users with any edit rights
-        if request.user.is_superuser or self._has_page_permission(request, "change"):
-            return True
-
-        return request.user.is_authenticated and (
-            has_admin_model_permission(request.user, "cms", "page", "change")
-            or has_cms_edit_access(request.user)
-            or has_legacy_cms_officer_access(request.user)
-        )
+        return self._has_page_permission(request, "change")
 
     def has_delete_permission(self, request, obj=None):
-        """Allow webmasters to delete CMS pages."""
         return self._has_page_permission(request, "delete")
 
     def get_readonly_fields(self, request, obj=None):
@@ -274,6 +261,17 @@ class PageAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         """Add validation when saving"""
         try:
+            if change:
+                source = Page.objects.select_related("parent").get(pk=obj.pk).parent
+                if source != obj.parent and not can_move_page(
+                    request.user, source, obj.parent
+                ):
+                    raise PermissionDenied(
+                        "You cannot move this page between these directories."
+                    )
+            elif not can_create_in_directory(request.user, obj.parent):
+                raise PermissionDenied("You cannot create pages in this directory.")
+
             if (
                 change
                 and not self._can_manage_navbar_promotion(request)
@@ -282,7 +280,7 @@ class PageAdmin(admin.ModelAdmin):
                 )
             ):
                 raise ValidationError(
-                    "Only webmasters or superusers can change navbar promotion settings."
+                    "Changing navbar promotion requires the navbar permission."
                 )
 
             super().save_model(request, obj, form, change)
@@ -303,12 +301,10 @@ class PageAdmin(admin.ModelAdmin):
 
 
 class CmsModelPermissionAdmin(admin.ModelAdmin):
-    """CMS model permission checks with the legacy webmaster fallback."""
+    """Use the configured Django permission for each CMS model action."""
 
     def _has_cms_permission(self, request, action):
-        return has_admin_model_permission(
-            request.user, "cms", self.model._meta.model_name, action
-        )
+        return request.user.has_perm(f"cms.{action}_{self.model._meta.model_name}")
 
     def has_module_permission(self, request):
         return self._has_cms_permission(request, "view")
@@ -341,23 +337,18 @@ class PageRolePermissionAdmin(CmsModelPermissionAdmin):
         return super().get_queryset(request).select_related("page")
 
     def has_module_permission(self, request):
-        """Allow webmasters access to CMS role permissions."""
         return self._has_cms_permission(request, "view")
 
     def has_view_permission(self, request, obj=None):
-        """Allow webmasters to view role permissions."""
         return self._has_cms_permission(request, "view")
 
     def has_add_permission(self, request):
-        """Allow webmasters to add role permissions."""
         return self._has_cms_permission(request, "add")
 
     def has_change_permission(self, request, obj=None):
-        """Allow webmasters to edit role permissions."""
         return self._has_cms_permission(request, "change")
 
     def has_delete_permission(self, request, obj=None):
-        """Allow webmasters to delete role permissions."""
         return self._has_cms_permission(request, "delete")
 
 
@@ -379,23 +370,18 @@ class DocumentAdmin(CmsModelPermissionAdmin):
     )
 
     def has_module_permission(self, request):
-        """Allow webmasters access to CMS documents."""
         return self._has_cms_permission(request, "view")
 
     def has_view_permission(self, request, obj=None):
-        """Allow webmasters to view documents."""
         return self._has_cms_permission(request, "view")
 
     def has_add_permission(self, request):
-        """Allow webmasters to add documents."""
         return self._has_cms_permission(request, "add")
 
     def has_change_permission(self, request, obj=None):
-        """Allow webmasters to edit documents."""
         return self._has_cms_permission(request, "change")
 
     def has_delete_permission(self, request, obj=None):
-        """Allow webmasters to delete documents."""
         return self._has_cms_permission(request, "delete")
 
     def save_model(self, request, obj, form, change):
@@ -417,19 +403,13 @@ class ExternalPdfCacheAdmin(admin.ModelAdmin):
     readonly_fields = ("url", "file", "content_hash", "size_bytes", "fetched_at")
 
     def has_module_permission(self, request):
-        return has_admin_model_permission(
-            request.user, "cms", "externalpdfcache", "view"
-        )
+        return request.user.has_perm("cms.view_externalpdfcache")
 
     def has_view_permission(self, request, obj=None):
-        return has_admin_model_permission(
-            request.user, "cms", "externalpdfcache", "view"
-        )
+        return request.user.has_perm("cms.view_externalpdfcache")
 
     def has_delete_permission(self, request, obj=None):
-        return has_admin_model_permission(
-            request.user, "cms", "externalpdfcache", "delete"
-        )
+        return request.user.has_perm("cms.delete_externalpdfcache")
 
     def has_add_permission(self, request):
         return False
@@ -461,23 +441,18 @@ class HomePageContentAdmin(CmsModelPermissionAdmin):
     )
 
     def has_module_permission(self, request):
-        """Allow webmasters access to homepage content."""
         return self._has_cms_permission(request, "view")
 
     def has_view_permission(self, request, obj=None):
-        """Allow webmasters to view homepage content."""
         return self._has_cms_permission(request, "view")
 
     def has_add_permission(self, request):
-        """Allow webmasters to add homepage content."""
         return self._has_cms_permission(request, "add")
 
     def has_change_permission(self, request, obj=None):
-        """Allow webmasters to edit homepage content."""
         return self._has_cms_permission(request, "change")
 
     def has_delete_permission(self, request, obj=None):
-        """Allow webmasters to delete homepage content."""
         return self._has_cms_permission(request, "delete")
 
 
@@ -489,23 +464,18 @@ class HomePageImageAdmin(CmsModelPermissionAdmin):
     )
 
     def has_module_permission(self, request):
-        """Allow webmasters access to homepage images."""
         return self._has_cms_permission(request, "view")
 
     def has_view_permission(self, request, obj=None):
-        """Allow webmasters to view homepage images."""
         return self._has_cms_permission(request, "view")
 
     def has_add_permission(self, request):
-        """Allow webmasters to add homepage images."""
         return self._has_cms_permission(request, "add")
 
     def has_change_permission(self, request, obj=None):
-        """Allow webmasters to edit homepage images."""
         return self._has_cms_permission(request, "change")
 
     def has_delete_permission(self, request, obj=None):
-        """Allow webmasters to delete homepage images."""
         return self._has_cms_permission(request, "delete")
 
     def changelist_view(self, request, extra_context=None):
