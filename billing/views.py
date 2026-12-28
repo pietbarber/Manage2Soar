@@ -298,6 +298,7 @@ def ledger_detail(request, member_id):
         "override_form": OpeningBalanceOverrideForm(),
         "balance": get_balance(ledger) if ledger else 0,
         "remittance_form": GuestRemittanceForm() if club_books else None,
+        "club_books": club_books,
     }
 
     if request.method == "POST":

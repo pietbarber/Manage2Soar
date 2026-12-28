@@ -31,6 +31,7 @@ from billing.ledger_forms import (
     JournalHeaderForm,
     JournalLineFormSet,
     MemberPaidExpenseForm,
+    MemberReimbursementForm,
     ReverseJournalForm,
     TransferForm,
 )
@@ -50,11 +51,13 @@ from billing.ledger_services import (
     post_income,
     post_journal_entry,
     post_member_paid_expense,
+    post_member_reimbursement,
     reverse_journal_entry,
     verify_books,
 )
-from billing.models import Account, JournalEntry, JournalLine
-from billing.services import member_label
+from billing.models import Account, JournalEntry, JournalLine, Ledger
+from billing.services import get_balance, member_label
+from members.models import Member
 from siteconfig.timezone_utils import get_club_today
 from utils.csv import sanitize_csv_cell
 
@@ -329,6 +332,25 @@ def account_edit(request, account_id=None):
     )
 
 
+def _reimbursement_initial(request):
+    """Prefill the member, and their credit as the amount, from ``?member=``.
+
+    The member ledger page links here this way.
+    """
+    member_id = request.GET.get("member", "")
+    if not member_id.isdigit():
+        return {}
+    member = Member.objects.filter(pk=member_id).first()
+    if member is None:
+        return {}
+    initial = {"member": member.pk}
+    ledger = Ledger.objects.filter(member=member).first()
+    balance = get_balance(ledger) if ledger else Decimal("0")
+    if balance < 0:
+        initial["amount"] = -balance
+    return initial
+
+
 ENTRY_FORMS = {
     "expense": {
         "form": ExpenseForm,
@@ -344,6 +366,18 @@ ENTRY_FORMS = {
             "behalf of the Club"
         ),
         "post": lambda actor, data: post_member_paid_expense(actor=actor, **data),
+    },
+    "member_reimbursement": {
+        "form": MemberReimbursementForm,
+        "title": "Reimburse a member",
+        "help": (
+            "Cash paid back directly to a club member from their account balance."
+        ),
+        "initial": _reimbursement_initial,
+        "post": lambda actor, data: post_member_reimbursement(
+            actor=actor,
+            **{k: v for k, v in data.items() if k != "confirm_overdraw"},
+        ),
     },
     "income": {
         "form": IncomeForm,
@@ -362,7 +396,8 @@ ENTRY_FORMS = {
 
 def _record_entry(request, kind):
     config = ENTRY_FORMS[kind]
-    form = config["form"](request.POST or None)
+    initial = config["initial"](request) if "initial" in config else {}
+    form = config["form"](request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         try:
             entry = config["post"](request.user, form.cleaned_data)
@@ -395,6 +430,12 @@ def record_expense(request):
 @books_started_required
 def record_member_expense(request):
     return _record_entry(request, "member_expense")
+
+
+@club_books_view
+@books_started_required
+def record_member_reimbursement(request):
+    return _record_entry(request, "member_reimbursement")
 
 
 @club_books_view

@@ -1,5 +1,6 @@
 import csv
 from datetime import timedelta
+from decimal import Decimal
 from io import StringIO
 
 import pytest
@@ -8,6 +9,7 @@ from django.urls import reverse
 
 from billing.ledger_services import account_balance, post_expense
 from billing.models import Account, JournalEntry
+from billing.services import get_balance, post_manual_credit
 from members.models import Member
 from siteconfig.timezone_utils import get_club_today
 
@@ -18,6 +20,7 @@ GET_PAGES = (
     "billing:account_create",
     "billing:record_expense",
     "billing:record_member_expense",
+    "billing:record_member_reimbursement",
     "billing:record_income",
     "billing:cash_transfer",
     "billing:general_journal",
@@ -387,6 +390,7 @@ def go_live_post(**extra):
     (
         "billing:record_expense",
         "billing:record_member_expense",
+        "billing:record_member_reimbursement",
         "billing:record_income",
         "billing:cash_transfer",
         "billing:general_journal",
@@ -458,3 +462,91 @@ def test_record_member_expense_posts_both_sides(client, treasurer, member):
     assert response.status_code == 302
     assert response["Location"] == reverse("billing:journal_detail", args=[entry.pk])
     assert entry.member_entry.ledger.member == member
+
+
+def _start_books_today(client):
+    client.post(
+        reverse("billing:go_live"),
+        go_live_post(start_date=get_club_today().isoformat()),
+    )
+
+
+def _reimbursement_post(member, amount, **extra):
+    return {
+        "date": get_club_today().isoformat(),
+        "member": member.pk,
+        "amount": amount,
+        "paid_from": Account.objects.get(code="110").pk,
+        "memo": "Refund of unused credit",
+        **extra,
+    }
+
+
+def test_record_member_reimbursement_posts_both_sides(client, treasurer, member):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    post_manual_credit(
+        member=member,
+        actor=treasurer,
+        amount="80",
+        effective_date=get_club_today(),
+        description="Overpaid dues",
+        reason="Test",
+    )
+
+    response = client.post(
+        reverse("billing:record_member_reimbursement"),
+        _reimbursement_post(member, "80.00"),
+    )
+
+    entry = JournalEntry.objects.get(member_entry__kind="reimbursement")
+    assert response.status_code == 302
+    assert response["Location"] == reverse("billing:journal_detail", args=[entry.pk])
+    assert get_balance(entry.member_entry.ledger) == 0
+    assert account_balance(Account.objects.get(code="110")) == Decimal("4920.00")
+
+
+def test_member_reimbursement_warns_before_member_owes(client, treasurer, member):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    url = reverse("billing:record_member_reimbursement")
+    assert "Post it anyway" not in client.get(url).content.decode()
+
+    response = client.post(url, _reimbursement_post(member, "30.00"))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert "leaves them owing the club $30.00" in content
+    assert 'type="checkbox" name="confirm_overdraw"' in content
+    assert "Post it anyway" in content
+    assert not JournalEntry.objects.filter(member_entry__isnull=False).exists()
+
+    response = client.post(
+        url, _reimbursement_post(member, "30.00", confirm_overdraw="on")
+    )
+
+    entry = JournalEntry.objects.get(member_entry__kind="reimbursement")
+    assert response.status_code == 302
+    assert get_balance(entry.member_entry.ledger) == Decimal("30.00")
+
+
+def test_member_ledger_links_to_prefilled_reimbursement(client, treasurer, member):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    post_manual_credit(
+        member=member,
+        actor=treasurer,
+        amount="45",
+        effective_date=get_club_today(),
+        description="Overpaid dues",
+        reason="Test",
+    )
+    url = reverse("billing:record_member_reimbursement")
+    link = f"{url}?member={member.pk}"
+
+    ledger_page = client.get(reverse("billing:ledger_detail", args=[member.pk]))
+    assert link in ledger_page.content.decode()
+
+    form = client.get(link).context["form"]
+    assert form.initial == {"member": member.pk, "amount": Decimal("45.00")}
+    assert client.get(f"{url}?member=nope").context["form"].initial == {}

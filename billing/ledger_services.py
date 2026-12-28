@@ -394,6 +394,72 @@ def post_member_paid_expense(
     return JournalEntry.objects.get(member_entry=member_entry)
 
 
+def member_balance_after_reimbursement(member, amount):
+    """The member's balance once ``amount`` is paid out to them.
+
+    Positive means the member owes the club; negative means the club still
+    owes the member. Use it to warn before a reimbursement leaves the member
+    owing the club.
+    """
+    from billing.models import Ledger
+    from billing.services import get_balance
+
+    ledger = Ledger.objects.filter(member=member).first()
+    balance = get_balance(ledger) if ledger else ZERO
+    return balance + _money(amount)
+
+
+@transaction.atomic
+def post_member_reimbursement(
+    *,
+    actor,
+    date,
+    member,
+    paid_from,
+    amount,
+    memo,
+    reference="",
+    internal_note="",
+):
+    """Record cash the club paid a member out of their account balance.
+
+    The member's ledger is debited (the club owes them less, or they owe
+    more) and the books debit Member Receivables for that member against the
+    bank or cash account the money left. Both post together; reverse it from
+    the member's ledger.
+
+    Paying out more than the member's credit is allowed; the form warns
+    first, using ``member_balance_after_reimbursement``.
+    """
+    from billing.services import post_entry
+
+    _require_club_accounting()
+    require_manual_transaction_access(actor)
+    if not member_books_live():
+        raise ValidationError(
+            "Finish Finances Setup before recording member reimbursements."
+        )
+    if not paid_from.is_cash:
+        raise ValidationError(
+            "Reimbursements must be paid from a cash or bank account."
+        )
+    memo = require_audit_text(memo, "memo")
+    member_entry = post_entry(
+        member=member,
+        actor=actor,
+        kind=LedgerEntry.Kind.REIMBURSEMENT,
+        effect=LedgerEntry.Effect.DEBIT,
+        amount=amount,
+        effective_date=date,
+        description=memo,
+        internal_note=(internal_note or "").strip()
+        or f"Reimbursed from {paid_from.name}.",
+        book_account=paid_from,
+        book_reference=reference,
+    )
+    return JournalEntry.objects.get(member_entry=member_entry)
+
+
 def member_books_live():
     """True once member-ledger entries post to the books.
 
@@ -411,6 +477,7 @@ DEFAULT_OFFSET_ROLES = {
     LedgerEntry.Kind.GUEST_PAYMENT_PENDING: Account.Role.GUEST_FLIGHT_REVENUE,
     LedgerEntry.Kind.PAYMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.GUEST_REMITTANCE: Account.Role.UNDEPOSITED_FUNDS,
+    LedgerEntry.Kind.REIMBURSEMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.CREDIT: Account.Role.MEMBER_CREDITS,
     LedgerEntry.Kind.OPENING_BALANCE: Account.Role.GENERAL_FUND,
 }
@@ -419,7 +486,11 @@ FLIGHT_REVENUE_ROLES = (
     ("rental_amount", Account.Role.RENTAL_REVENUE),
     ("instruction_amount", Account.Role.INSTRUCTION_REVENUE),
 )
-CASH_KINDS = {LedgerEntry.Kind.PAYMENT, LedgerEntry.Kind.GUEST_REMITTANCE}
+CASH_KINDS = {
+    LedgerEntry.Kind.PAYMENT,
+    LedgerEntry.Kind.GUEST_REMITTANCE,
+    LedgerEntry.Kind.REIMBURSEMENT,
+}
 
 
 def _is_opening_adjustment(entry):
@@ -438,7 +509,9 @@ def check_member_offset_account(kind, account):
         raise ValidationError(f"{account} is inactive.")
     if kind in CASH_KINDS:
         if not account.is_cash:
-            raise ValidationError("Payments must go to a cash or bank account.")
+            raise ValidationError(
+                "Payments and reimbursements use a cash or bank account."
+            )
     elif kind == LedgerEntry.Kind.CREDIT:
         if account.type not in {Account.Type.EXPENSE, Account.Type.INCOME}:
             raise ValidationError("Credits come from an expense or income account.")

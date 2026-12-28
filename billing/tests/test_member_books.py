@@ -12,7 +12,9 @@ from billing.ledger_services import (
     BankBalance,
     account_balance,
     go_live,
+    member_balance_after_reimbursement,
     post_expense,
+    post_member_reimbursement,
     reverse_journal_entry,
     verify_books,
 )
@@ -535,3 +537,69 @@ def test_ledger_page_posts_to_chosen_account(client, treasurer, member, live):
     response = client.post(url, {**data, "book_account": account("110").pk})
     assert response.status_code == 302
     assert account_balance(account("110")) == D("1040.00")
+
+
+def reimburse(member, treasurer, amount="60", paid_from=None):
+    return post_member_reimbursement(
+        actor=treasurer,
+        date=TODAY(),
+        member=member,
+        paid_from=paid_from or account("110"),
+        amount=amount,
+        memo="Reimbursed overpayment",
+        reference="Check 1042",
+    )
+
+
+def test_reimbursement_pays_out_member_credit(treasurer, member, live):
+    payment(member, treasurer, "100", book_account=account("110"))
+
+    journal = reimburse(member, treasurer, "60")
+
+    entry = journal.member_entry
+    assert entry.kind == LedgerEntry.Kind.REIMBURSEMENT
+    assert entry.effect == LedgerEntry.Effect.DEBIT
+    assert journal.reference == "Check 1042"
+    assert get_balance(entry.ledger) == D("-40.00")
+    assert account_balance(account("110")) == D("1040.00")
+    assert account_balance(receivables()) == D("-40.00")
+    assert verify_books() == []
+
+
+def test_reimbursement_may_leave_member_owing(treasurer, member, live):
+    payment(member, treasurer, "20", book_account=account("110"))
+    assert member_balance_after_reimbursement(member, "50") == D("30.00")
+
+    journal = reimburse(member, treasurer, "50")
+
+    assert get_balance(journal.member_entry.ledger) == D("30.00")
+    assert account_balance(receivables()) == D("30.00")
+    assert verify_books() == []
+
+
+def test_balance_after_reimbursement_without_a_ledger(member):
+    assert member_balance_after_reimbursement(member, "25") == D("25.00")
+
+
+def test_reimbursement_must_come_from_cash(treasurer, member, live):
+    with pytest.raises(ValidationError):
+        reimburse(member, treasurer, paid_from=account("400"))
+    assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REIMBURSEMENT).exists()
+
+
+def test_reimbursement_waits_for_finances_setup(treasurer, member):
+    with pytest.raises(ValidationError, match="Finish Finances Setup"):
+        reimburse(member, treasurer, paid_from=account("110"))
+
+
+def test_reversing_a_reimbursement_restores_both_sides(treasurer, member, live):
+    payment(member, treasurer, "100", book_account=account("110"))
+    entry = reimburse(member, treasurer, "60").member_entry
+
+    reverse_manual_entry(
+        entry=entry, actor=treasurer, effective_date=TODAY(), reason="Check voided"
+    )
+
+    assert get_balance(entry.ledger) == D("-100.00")
+    assert account_balance(account("110")) == D("1100.00")
+    assert verify_books() == []

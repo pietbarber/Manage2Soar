@@ -16,8 +16,12 @@ from decimal import Decimal
 from django import forms
 from django.core.exceptions import ValidationError
 
-from billing.ledger_services import bank_accounts
+from billing.ledger_services import (
+    bank_accounts,
+    member_balance_after_reimbursement,
+)
 from billing.models import Account, JournalEntry
+from billing.services import member_label
 from members.models import Member
 from members.utils.membership import get_active_membership_statuses
 from siteconfig.timezone_utils import get_club_today
@@ -151,6 +155,73 @@ class MemberPaidExpenseForm(_EntryDetailsForm):
         self.fields["expense_account"].queryset = Account.objects.filter(
             is_active=True, type=Account.Type.EXPENSE
         )
+
+
+class MemberReimbursementForm(_EntryDetailsForm):
+    """Cash the club pays a member out of their account balance.
+
+    Paying out more than the member's credit is allowed, but only after the
+    treasurer ticks ``confirm_overdraw``. The box stays hidden until the
+    first submit that would leave the member owing the club.
+    """
+
+    member = forms.ModelChoiceField(
+        queryset=Member.objects.none(),
+        label="Paid to member",
+        help_text="Their member account is debited for this amount.",
+    )
+    amount = forms.DecimalField(**AMOUNT_FIELD)
+    paid_from = forms.ModelChoiceField(queryset=Account.objects.none())
+    confirm_overdraw = forms.BooleanField(
+        required=False,
+        widget=forms.HiddenInput,
+        label="Post it anyway; the member will owe the club",
+    )
+
+    field_order = (
+        "date",
+        "member",
+        "amount",
+        "paid_from",
+        "memo",
+        "reference",
+        "internal_note",
+        "confirm_overdraw",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["memo"].help_text = "Shown on the member's statement."
+        self.fields["member"].queryset = Member.objects.filter(
+            membership_status__in=get_active_membership_statuses()
+        ).order_by("last_name", "first_name")
+        self.fields["paid_from"].queryset = cash_accounts()
+
+    def clean(self):
+        cleaned = super().clean()
+        member, amount = cleaned.get("member"), cleaned.get("amount")
+        if member is None or amount is None:
+            return cleaned
+        after = member_balance_after_reimbursement(member, amount)
+        if after > 0 and not cleaned.get("confirm_overdraw"):
+            self.fields["confirm_overdraw"].widget = forms.CheckboxInput()
+            before = after - amount
+            now = (
+                f"${-before:,.2f} in credit"
+                if before < 0
+                else (
+                    f"${before:,.2f} owed to the club"
+                    if before > 0
+                    else "a zero balance"
+                )
+            )
+            self.add_error(
+                None,
+                f"{member_label(member)} has {now}. Paying ${amount:,.2f} "
+                f"leaves them owing the club ${after:,.2f}. Tick the box below "
+                "to post it anyway.",
+            )
+        return cleaned
 
 
 class IncomeForm(_EntryDetailsForm):

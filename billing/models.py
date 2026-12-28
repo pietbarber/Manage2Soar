@@ -118,8 +118,9 @@ class LedgerEntry(models.Model):
 
     ``kind`` says what the entry is and ``effect`` whether it is a debit or a
     credit. ``amount`` is always positive; ``signed_amount`` gives it with a
-    sign. Charges and pending guest payments are debits; payments, credits
-    and guest remittances are credits. An opening balance may be either, and
+    sign. Charges, pending guest payments and reimbursements (money the club
+    paid out to the member) are debits; payments, credits and guest
+    remittances are credits. An opening balance may be either, and
     a reversal takes the opposite effect of the entry it reverses.
 
     Some kinds carry required links: a flight charge must reference its
@@ -138,6 +139,7 @@ class LedgerEntry(models.Model):
         OPENING_BALANCE = "opening_balance", "Opening balance"
         GUEST_PAYMENT_PENDING = "guest_payment_pending", "Guest payment pending"
         GUEST_REMITTANCE = "guest_remittance", "Guest payment remittance"
+        REIMBURSEMENT = "reimbursement", "Reimbursement paid"
         REVERSAL = "reversal", "Reversal"
 
     class Effect(models.TextChoices):
@@ -220,6 +222,7 @@ class LedgerEntry(models.Model):
                             "misc_charge",
                             "manual_charge",
                             "guest_payment_pending",
+                            "reimbursement",
                         ),
                         effect="debit",
                     )
@@ -281,6 +284,7 @@ class LedgerEntry(models.Model):
             self.Kind.FLIGHT_CHARGE,
             self.Kind.MISC_CHARGE,
             self.Kind.MANUAL_CHARGE,
+            self.Kind.REIMBURSEMENT,
         }
         credit_kinds = {self.Kind.PAYMENT, self.Kind.CREDIT}
         if self.kind == self.Kind.GUEST_PAYMENT_PENDING:
@@ -309,7 +313,7 @@ class LedgerEntry(models.Model):
                 "Only a guest remittance may reference a collection via remits."
             )
         if self.kind in debit_kinds and self.effect != self.Effect.DEBIT:
-            raise ValidationError("Charge entries must be debits.")
+            raise ValidationError("Charges and reimbursements must be debits.")
         if self.kind in credit_kinds and self.effect != self.Effect.CREDIT:
             raise ValidationError("Payment and credit entries must be credits.")
         if self.kind == self.Kind.REVERSAL and not self.reverses_id:

@@ -20,6 +20,9 @@
         <div class="display-6 mb-0 {% if balance > 0 %}text-danger{% elif balance < 0 %}text-success{% endif %}">
           {{ balance|money }}
         </div>
+        {% if club_books %}
+        <a class="btn btn-sm btn-outline-primary mt-2" href="{% url 'billing:record_member_reimbursement' %}?member={{ member.pk }}"><i class="bi bi-cash-coin me-1"></i>Reimburse member</a>
+        {% endif %}
       </div>
     </div>
   </div>
