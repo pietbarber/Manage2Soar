@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import yaml
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 ANSIBLE = Path(__file__).resolve().parents[1] / "ansible"
 
@@ -14,6 +14,11 @@ def render_manifest():
     environment = Environment(
         loader=FileSystemLoader(ANSIBLE / "roles/gke-deploy/templates"),
         undefined=StrictUndefined,
+        autoescape=select_autoescape(
+            enabled_extensions=("html", "htm", "xml"),
+            default_for_string=False,
+            default=False,
+        ),
         trim_blocks=True,
         keep_trailing_newline=True,
     )
