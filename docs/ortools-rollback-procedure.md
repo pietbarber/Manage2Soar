@@ -240,7 +240,7 @@ kubectl logs <pod> | tail -5
 1. **Root Cause Analysis:**
    - Review collected logs
    - Identify failure pattern
-   - Run `test_ortools_vs_legacy` in staging to reproduce
+   - Run `compare_ortools_vs_legacy` in staging to reproduce
    - Document findings in issue tracker
 
 2. **Bug Report:**
@@ -348,7 +348,7 @@ When ready to re-enable after fixes:
 2. **Test in Staging:**
    - Enable flag in staging
    - Run full E2E tests
-   - Run `test_ortools_vs_legacy` comparison
+   - Run `compare_ortools_vs_legacy` comparison
    - Verify performance and quality
 
 3. **Gradual Re-Enable:**

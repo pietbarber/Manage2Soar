@@ -5,9 +5,9 @@ This command runs both schedulers on the same input data and produces a detailed
 comparison report including solve times, solution quality metrics, and differences.
 
 Usage:
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3 --json
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3 --roles=instructor,towpilot
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3 --json
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3 --roles=instructor,towpilot
 """
 
 import json
