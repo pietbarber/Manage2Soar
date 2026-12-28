@@ -98,22 +98,43 @@ def validate_cutover_entry(slug, entry):
     return None
 
 
+def resolve_legacy_chain(path):
+    """Return the legacy pages of a slash-separated slug path, or None.
+
+    Walks ``path`` segment by segment (root down) and returns the list of
+    :class:`~cms.models.Page` objects the path traverses, in order.
+    Returns None as soon as a segment matches no page under the current
+    parent, so callers can distinguish "the whole chain exists" from
+    "provenance is unresolvable". An empty path resolves to an empty
+    list (every chain trivially satisfied) -- callers that must reject a
+    missing path check the input first. Shared by the cutover redirect's
+    privacy gate and the legacy import's audience guard so both judge the
+    same chain identically.
+    """
+    parent = None
+    chain = []
+    for slug in [s for s in path.split("/") if s]:
+        page = Page.objects.filter(slug=slug, parent=parent).first()
+        if page is None:
+            return None
+        chain.append(page)
+        parent = page
+    return chain
+
+
 def _legacy_chain_allows(path, user, request):
     """True when ``user`` passes the legacy page's own access rules.
 
-    Mirrors ``cms.views.cms_page``: walks the slash-separated slug chain
-    and requires access to every page and ancestor, so a public legacy
-    page hidden under a restricted parent stays restricted. A missing
-    page returns False -- the view then serves its normal 404 and the
-    cutover never redirects a slug that has no legacy page to preserve.
+    Mirrors ``cms.views.cms_page``: requires access to every page and
+    ancestor of the slash-separated slug chain, so a public legacy page
+    hidden under a restricted parent stays restricted. A missing page
+    returns False -- the view then serves its normal 404 and the cutover
+    never redirects a slug that has no legacy page to preserve.
     """
-    parent = None
-    for slug in [s for s in path.split("/") if s]:
-        page = Page.objects.filter(slug=slug, parent=parent).first()
-        if page is None or not page.can_user_access(user, request):
-            return False
-        parent = page
-    return True
+    chain = resolve_legacy_chain(path)
+    if chain is None:
+        return False
+    return all(page.can_user_access(user, request) for page in chain)
 
 
 def resolve_cutover_redirect(path, request):

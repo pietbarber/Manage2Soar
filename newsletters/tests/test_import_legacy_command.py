@@ -20,8 +20,9 @@ from django.core.files.storage import storages
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import override_settings
+from django.urls import reverse
 
-from cms.models import Page
+from cms.models import Document, Page, PageRolePermission
 from newsletters.models import (
     NewsletterImportBatch,
     NewsletterIssue,
@@ -31,6 +32,21 @@ from newsletters.models import (
 
 PDF_BYTES = b"%PDF-1.4\n% fake legacy newsletter for tests\n"
 PDF_SHA256 = hashlib.sha256(PDF_BYTES).hexdigest()
+
+# Legacy page every inventory record defaults to: the import's audience
+# guard blocks records whose source audience is unknown, so the plain
+# import tests need a resolvable (here, fully public) source chain.
+LEGACY_PATH = "legacy-newsletters-archive"
+
+
+@pytest.fixture(autouse=True)
+def legacy_source_page(db):
+    """Public legacy page backing the default ``cms_page_slug``.
+
+    Tests exercising restricted or unknown sources use their own slug or
+    pass ``cms_page_slug: ""`` to override the inventory default.
+    """
+    return Page.objects.create(title="Legacy Newsletter Archive", slug=LEGACY_PATH)
 
 
 @pytest.fixture
@@ -97,6 +113,10 @@ def write_legacy_pdf(root, key, data=PDF_BYTES):
 
 
 def write_inventory(tmp_path, issues, bucket_aliases=None, name="inventory.json"):
+    # Default every record's source provenance to the fixture's public
+    # legacy page unless the record asserts its own (an explicit ""
+    # exercises the unknown-source block).
+    issues = [{"cms_page_slug": LEGACY_PATH, **issue} for issue in issues]
     payload = {"issues": issues}
     if bucket_aliases is not None:
         payload["bucket_aliases"] = bucket_aliases
@@ -115,6 +135,15 @@ def run_import(*args):
     """Run the command with captured output; returns the printed report."""
     out = StringIO()
     call_command("import_legacy_newsletters", *args, stdout=out, stderr=out)
+    return out.getvalue()
+
+
+def run_import_blocked(*args):
+    """Run the command, require the blocked-record non-zero exit, and
+    return the printed report (the exit would otherwise discard it)."""
+    out = StringIO()
+    with pytest.raises(SystemExit):
+        call_command("import_legacy_newsletters", *args, stdout=out, stderr=out)
     return out.getvalue()
 
 
@@ -295,6 +324,10 @@ def test_dry_run_rejects_batch_label(publication, legacy_buckets, tmp_path):
 def test_apply_imports_copies_and_records_provenance(
     publication, legacy_buckets, tmp_path
 ):
+    # The record's own (multi-segment) slug must resolve for the audience
+    # guard; the provenance row then records exactly this path.
+    parent = Page.objects.create(title="Newsletters", slug="newsletters")
+    Page.objects.create(title="December 2020", slug="dec-2020", parent=parent)
     write_legacy_pdf(legacy_buckets["legacy-a"], "skyline/2020-12.pdf")
     inventory = write_inventory(
         tmp_path,
@@ -832,6 +865,294 @@ def test_privacy_conflict_blocks_until_resolved(publication, legacy_buckets, tmp
     )
     assert "[IMPORTED]" in output
     assert NewsletterIssue.objects.count() == 1
+
+
+# ---------------------------------------------------------------------
+# Audience guard (PR review, issue #1235)
+# ---------------------------------------------------------------------
+
+
+def test_audience_conflict_blocks_until_resolved(publication, legacy_buckets, tmp_path):
+    """A restricted source must not import into a broader destination.
+
+    The guard compares the source page's audience against the destination
+    publication's: a members-only source cannot be imported into a fully
+    public anchor, where anonymous readers could then fetch the issue and
+    its PDF directly. The block applies in the dry run *and* ``--apply``
+    (before apply, not just before redirects), and only an explicit
+    reviewed ``audience_conflict`` decision clears it -- a privacy
+    resolution is a different decision and does not.
+    """
+    Page.objects.create(
+        title="Members Only Archive", slug="members-only-archive", is_public=False
+    )
+    write_legacy_pdf(legacy_buckets["legacy-a"], "restricted.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "restricted.pdf",
+                "year": 2005,
+                "month": 6,
+                "cms_page_slug": "members-only-archive",
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+
+    # Dry run blocks too: the report must show the conflict before apply.
+    dry = run_import_blocked(
+        "--inventory", inventory, "--publication", str(publication.pk)
+    )
+    assert "[BLOCKED]" in dry
+    assert "audience conflict" in dry
+    assert "anonymous" in dry  # the broadened requester is named
+    assert "blocked (privacy/audience): 1" in dry
+
+    args = (
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "aud1",
+    )
+    with pytest.raises(SystemExit):
+        run_import(*args)
+    assert not NewsletterIssue.objects.exists()
+    assert not NewsletterIssueSource.objects.exists()
+    assert dest_files() == set()  # nothing was copied to private storage
+
+    # A privacy resolution does not clear an audience conflict.
+    privacy_resolution = write_reconciliation(
+        tmp_path, {"legacy-a/restricted.pdf": {"privacy_conflict": "resolved"}}
+    )
+    with pytest.raises(SystemExit):
+        run_import(
+            "--inventory",
+            inventory,
+            "--reconciliation",
+            privacy_resolution,
+            "--publication",
+            str(publication.pk),
+            "--apply",
+            "--batch",
+            "aud2",
+        )
+    assert not NewsletterIssue.objects.exists()
+
+    # The audience decision itself clears the block (the reviewed choice
+    # to broaden, e.g. because the content is declassified).
+    resolution = write_reconciliation(
+        tmp_path, {"legacy-a/restricted.pdf": {"audience_conflict": "resolved"}}
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--reconciliation",
+        resolution,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "aud3",
+    )
+    assert "[IMPORTED]" in output
+    assert NewsletterIssue.objects.count() == 1
+
+
+def test_audience_conflict_compares_roles_not_just_public_flags(
+    publication, legacy_buckets, tmp_path, make_member
+):
+    """Role-restricted sources are compared with the runtime access rules.
+
+    A director-only source into a members-only destination broadens
+    access for ordinary members (who pass the destination but fail the
+    source's role restriction), so the guard blocks and names one of
+    them; anonymous is not a conflict here because it fails the
+    destination too.
+    """
+    source = Page.objects.create(
+        title="Directors Archive", slug="directors-archive", is_public=False
+    )
+    PageRolePermission.objects.create(page=source, role_name="director")
+    publication.page.is_public = False
+    publication.page.save(update_fields=["is_public"])
+    member = make_member("ordinary-member")
+    write_legacy_pdf(legacy_buckets["legacy-a"], "board.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "board.pdf",
+                "year": 2003,
+                "month": 11,
+                "cms_page_slug": "directors-archive",
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+
+    output = run_import_blocked(
+        "--inventory", inventory, "--publication", str(publication.pk)
+    )
+    assert "audience conflict" in output
+    assert member.username in output
+
+    # An explicit reviewed decision imports the record despite the
+    # mismatch (the operator has confirmed the broadening is intended).
+    resolution = write_reconciliation(
+        tmp_path, {"legacy-a/board.pdf": {"audience_conflict": "resolved"}}
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--reconciliation",
+        resolution,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "roles",
+    )
+    assert "[IMPORTED]" in output
+
+
+def test_audience_guard_blocks_unknown_source(publication, legacy_buckets, tmp_path):
+    """Unknown provenance is blocked, never guessed -- even under --apply."""
+    write_legacy_pdf(legacy_buckets["legacy-a"], "orphan.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "orphan.pdf",
+                "year": 1998,
+                "month": 3,
+                # No slug and a document id that matches nothing: the
+                # source audience cannot be resolved.
+                "cms_page_slug": "",
+                "cms_document_id": 999999,
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    args = ("--inventory", inventory, "--publication", str(publication.pk))
+
+    dry = run_import_blocked(*args)
+    assert "source audience unknown" in dry
+
+    with pytest.raises(SystemExit):
+        run_import(*args, "--apply", "--batch", "unk1")
+    assert not NewsletterIssue.objects.exists()
+
+    resolution = write_reconciliation(
+        tmp_path, {"legacy-a/orphan.pdf": {"audience_conflict": "resolved"}}
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--reconciliation",
+        resolution,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "unk2",
+    )
+    assert "[IMPORTED]" in output
+
+
+def test_audience_guard_document_fallback(publication, legacy_buckets, tmp_path):
+    """``cms_document_id`` resolves the source audience when no slug is set."""
+    document_page = Page.objects.create(title="Legacy Docs", slug="legacy-docs")
+    document = Document.objects.create(
+        page=document_page, title="1999-04", file="cms/legacy-docs/1999-04.pdf"
+    )
+    write_legacy_pdf(legacy_buckets["legacy-a"], "d.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "d.pdf",
+                "year": 1999,
+                "month": 4,
+                "cms_page_slug": "",
+                "cms_document_id": document.pk,
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "doc1",
+    )
+    assert "[IMPORTED]" in output
+
+
+def test_narrower_destination_imports_and_enforces_direct_urls(
+    publication, legacy_buckets, tmp_path, client, make_member
+):
+    """Importing into a narrower audience passes and stays enforced.
+
+    Narrowing is safe (no requester gains access), so the guard passes
+    it without a decision. The imported issue is then reachable only
+    through the destination's own audience on the *direct* app and PDF
+    URLs -- the paths a restricted-source leak would use -- not merely
+    through the cutover redirects.
+    """
+    publication.page.is_public = False
+    publication.page.save(update_fields=["is_public"])
+    write_legacy_pdf(legacy_buckets["legacy-a"], "public-1995.pdf")
+    inventory = write_inventory(
+        tmp_path,
+        [
+            {
+                "bucket": "legacy-a",
+                "object_key": "public-1995.pdf",
+                "year": 1995,
+                "month": 8,
+            }
+        ],
+        bucket_aliases={"legacy-a": "legacy-a"},
+    )
+    output = run_import(
+        "--inventory",
+        inventory,
+        "--publication",
+        str(publication.pk),
+        "--apply",
+        "--batch",
+        "narrow",
+    )
+    assert "[IMPORTED]" in output  # public source into members-only anchor
+
+    issue = NewsletterIssue.objects.get()
+    detail_url = reverse("newsletters:issue_detail", args=[issue.pk])
+    pdf_url = reverse("newsletters:issue_pdf", args=[issue.pk])
+
+    # Anonymous cannot fetch the issue or its PDF directly...
+    assert client.get(detail_url).status_code == 302
+    assert client.get(pdf_url).status_code == 302
+
+    # ...while an active member can (the destination's own audience).
+    member = make_member("narrow-reader")
+    client.force_login(member)
+    response = client.get(detail_url)
+    assert response.status_code == 200
+    pdf_response = client.get(pdf_url)
+    assert pdf_response.status_code == 200
+    assert pdf_response["Content-Type"] == "application/pdf"
+    assert b"".join(pdf_response.streaming_content) == PDF_BYTES
 
 
 def test_reconciliation_corrects_metadata(publication, legacy_buckets, tmp_path):
