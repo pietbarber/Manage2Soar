@@ -2,6 +2,16 @@
 
 We welcome contributions! This project is designed for soaring clubs worldwide to fork and customize for their needs.
 
+### Documentation
+
+Update the existing guide, runbook, or app reference when behavior changes.
+Add a page only when a lasting reader need has no suitable home. Link it from
+the relevant guide and check affected links when moving or retiring a page.
+
+Keep task plans, review work orders, screenshots, test logs, and completion
+summaries in the issue or pull request, or locally under ignored `.agent-notes/`.
+Git history preserves retired documents. Avoid maintaining a second issue archive.
+
 ### Quick Start for Contributors
 
 1. **Fork and clone** the repository

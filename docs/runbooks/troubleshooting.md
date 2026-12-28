@@ -641,8 +641,6 @@ gcloud compute ssh m2s-database --zone=us-east1-b \
 kubectl rollout restart deployment/django-app-ssc -n tenant-ssc
 ```
 
-**See**: [docs/performance-optimization-issue-285.md](../performance-optimization-issue-285.md)
-
 ---
 
 ### High Memory Usage

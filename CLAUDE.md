@@ -1,5 +1,12 @@
 # Claude Code Rules
 
+## Documentation and temporary files
+
+Follow [the contributor guide](CONTRIBUTING.md#documentation). Update existing docs for lasting changes.
+Unless explicitly requested, keep plans, handoffs, issue summaries, screenshots,
+and validation logs in the response or ignored `.agent-notes/` at the repo root.
+Never stage scratch files. Check `git status --short` and the staged diff before committing.
+
 ## Git Workflow — NEVER commit directly to main
 
 - **Always create a feature branch** before making any changes. Never commit or push directly to `main`.

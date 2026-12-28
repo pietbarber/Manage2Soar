@@ -31,3 +31,9 @@ ingress.yaml
 
 # Exclude infrastructure (not needed in Docker image)
 infrastructure/
+
+# Local agent notes and legacy review output
+.agent-notes/
+docs/ai-tasks/
+docs/pr-artifacts/
+docs/resolved-issues/
