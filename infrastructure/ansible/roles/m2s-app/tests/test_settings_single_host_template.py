@@ -27,7 +27,11 @@ ROLE_DEFAULTS = ROLE_DIR / "defaults" / "main.yml"
 # Role variables the settings template interpolates. The render context must
 # supply each one (resolved from the role defaults, exactly as ansible does at
 # deploy time) or the rendered module diverges from the checked-in module.
-TEMPLATE_ROLE_VARS = ("m2s_import_export_tmp_dir", "m2s_stats_dump_root")
+TEMPLATE_ROLE_VARS = (
+    "m2s_import_export_tmp_dir",
+    "m2s_stats_dump_root",
+    "m2s_newsletter_storage_root",
+)
 
 
 def _render_context() -> dict:
@@ -77,7 +81,7 @@ def test_template_uses_the_deployment_import_export_variable():
 def test_gunicorn_can_write_private_application_storage():
     service = (TEMPLATE_DIR / "gunicorn.service.j2").read_text(encoding="utf-8")
     assert (
-        "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }}"
+        "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }} {{ m2s_newsletter_storage_root }}"
         in service
     )
 

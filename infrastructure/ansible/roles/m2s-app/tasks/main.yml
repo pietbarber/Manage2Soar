@@ -116,6 +116,46 @@
   become: true
   become_user: "{{ m2s_app_user }}"
 
+- name: Validate private newsletter storage path
+  # Fail the deploy when an override points NEWSLETTER_STORAGE_ROOT at (or
+  # inside) any path nginx serves or the app checkout lives in: newsletter
+  # PDFs must never become web-accessible (issue #1235). The application
+  # backend revalidates the same invariant at startup; this catches it early.
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os
+        import sys
+
+        root = os.path.realpath(os.path.expanduser(sys.argv[1]))
+        for path in sys.argv[2:]:
+            protected = os.path.realpath(os.path.expanduser(path))
+            if os.path.commonpath((root, protected)) in (root, protected):
+                raise SystemExit(
+                    f"NEWSLETTER_STORAGE_ROOT {root!r} overlaps protected path {protected!r}"
+                )
+      - "{{ m2s_newsletter_storage_root }}"
+      - "{{ m2s_django_media_root }}"
+      - "{{ m2s_django_static_root }}"
+      - "{{ nginx_media_root | default(m2s_django_media_root) }}"
+      - "{{ nginx_static_root | default(m2s_django_static_root) }}"
+      - "{{ m2s_app_home }}/app"
+  changed_when: false
+
+- name: Create private newsletter storage directory
+  # Newsletter PDFs are a permanent, access-controlled archive (issue #1235).
+  # 0700 owned by the app user; created as that user so a symlink substitution
+  # cannot make root chown/chmod an unrelated target (same rationale as the
+  # stats export directory above).
+  ansible.builtin.file:
+    path: "{{ m2s_newsletter_storage_root }}"
+    state: directory
+    mode: "0700"
+  become: true
+  become_user: "{{ m2s_app_user }}"
+
 - name: Create private import/export temporary storage directory
   # Holds django-import-export member import/export temp files. Kept OUTSIDE
   # /var/www/m2s/media (which Nginx serves publicly at /media/) and made

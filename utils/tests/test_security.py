@@ -9,6 +9,7 @@ from utils.security import (
     get_safe_redirect_url,
     is_safe_redirect_url,
     sanitize_member_html,
+    sanitize_summary_html,
 )
 
 
@@ -236,3 +237,58 @@ class TestSanitizeMemberHTML:
         out = sanitize_member_html('<svg onload="alert(1)"><circle r="4"/></svg>')
         assert "<svg" not in out
         assert "onload" not in out
+
+
+class TestSanitizeSummaryHTML:
+    """Tests for sanitize_summary_html (newsletter summaries, issue #1235)."""
+
+    def test_none_and_empty_return_empty_string(self):
+        """None/empty input yields an empty string, not None."""
+        assert sanitize_summary_html(None) == ""
+        assert sanitize_summary_html("") == ""
+
+    def test_allowed_rich_text_survives(self):
+        """Paragraphs, lists, emphasis, and links pass through."""
+        out = sanitize_summary_html(
+            "<p>Social fly on <strong>Saturday</strong></p>"
+            "<ul><li><em>thermals</em></li></ul>"
+            '<a href="https://example.com" target="_blank" rel="noopener">link</a>'
+        )
+        assert "<p>" in out
+        assert "<strong>Saturday</strong>" in out
+        assert "<li><em>thermals</em></li>" in out
+        assert 'href="https://example.com"' in out
+
+    def test_scripts_and_iframes_stripped_with_text_preserved(self):
+        """Script/iframe tags are stripped; readable text is kept."""
+        out = sanitize_summary_html(
+            "<script>alert(1)</script><iframe src='//evil.example'></iframe>done"
+        )
+        assert "<script" not in out
+        assert "<iframe" not in out
+        assert "done" in out
+
+    def test_javascript_urls_removed(self):
+        """javascript: link targets are dropped, link text kept."""
+        out = sanitize_summary_html('<a href="javascript:alert(1)">click</a>')
+        assert "javascript:" not in out
+        assert "click" in out
+
+    def test_style_and_class_attributes_removed(self):
+        """style/class attributes never survive, even on allowed tags."""
+        out = sanitize_summary_html('<p style="color:red" class="x">text</p>')
+        assert "style=" not in out
+        assert "class=" not in out
+        assert "text" in out
+
+    def test_headings_images_and_tables_reduced_to_text(self):
+        """Tags outside the allowlist are stripped, content kept."""
+        out = sanitize_summary_html(
+            "<h1>Title</h1><img src='https://example.com/a.png'>"
+            "<table><tr><td>cell</td></tr></table>"
+        )
+        assert "<h1" not in out
+        assert "<img" not in out
+        assert "<table" not in out
+        assert "Title" in out
+        assert "cell" in out

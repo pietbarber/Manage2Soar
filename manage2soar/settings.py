@@ -118,6 +118,7 @@ INSTALLED_APPS = [
     "duty_roster",
     "analytics",
     "cms",
+    "newsletters",
     "django.contrib.humanize",
     "reversion",
     "django_htmx",
@@ -323,6 +324,13 @@ GS_MEDIA_LOCATION = os.getenv("GS_MEDIA_LOCATION", f"{CLUB_PREFIX}/media")
 GS_STATIC_LOCATION = os.getenv("GS_STATIC_LOCATION", f"{CLUB_PREFIX}/static")
 STATS_DUMP_ROOT = os.getenv("STATS_DUMP_ROOT")
 
+# Newsletter PDF storage (issue #1235): genuinely private, never the public
+# media bucket. GCS mode requires GS_NEWSLETTER_BUCKET_NAME (a dedicated
+# bucket, distinct from GS_BUCKET_NAME); local mode uses
+# NEWSLETTER_STORAGE_ROOT, validated to sit outside every served directory.
+GS_NEWSLETTER_BUCKET_NAME = os.getenv("GS_NEWSLETTER_BUCKET_NAME")
+NEWSLETTER_STORAGE_ROOT = os.getenv("NEWSLETTER_STORAGE_ROOT")
+
 # Credentials for GCS (only load if using GCS)
 if GS_BUCKET_NAME:
     GS_PROJECT_ID = os.getenv("GS_PROJECT_ID")  # optional
@@ -343,6 +351,11 @@ if GS_BUCKET_NAME:
         },
         "stats_dumps": {
             "BACKEND": "manage2soar.storage_backends.PrivateStatsDumpGCS",
+        },
+        # Newsletter PDFs: dedicated private bucket (GS_NEWSLETTER_BUCKET_NAME),
+        # fail-closed if unset or equal to the public media bucket (issue #1235).
+        "newsletters": {
+            "BACKEND": "manage2soar.storage_backends.NewsletterPDFGCS",
         },
         "staticfiles": {
             "BACKEND": "manage2soar.storage_backends.StaticRootGCS",
@@ -391,6 +404,11 @@ else:
             "OPTIONS": {
                 "location": _import_export_dev_dir,
             },
+        },
+        # Newsletter PDFs (issue #1235): private directory outside MEDIA_ROOT
+        # (which DEBUG-mode urls.py serves unauthenticated via static()).
+        "newsletters": {
+            "BACKEND": "manage2soar.storage_backends.NewsletterPrivateFileSystemStorage",
         },
         "staticfiles": {
             "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",

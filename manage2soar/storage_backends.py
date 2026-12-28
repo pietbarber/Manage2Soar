@@ -209,3 +209,167 @@ class PrivateStatsDumpFileSystemStorage(FileSystemStorage):
         raise NotImplementedError(
             "Stats exports require the authenticated download view."
         )
+
+
+class NewsletterPDFGCS(GoogleCloudStorage):
+    """Genuinely private GCS storage for newsletter PDFs (issue #1235).
+
+    Requires ``GS_NEWSLETTER_BUCKET_NAME`` distinct from the public media
+    bucket: obfuscated filenames in the public bucket are NOT sufficient
+    protection, so this backend fails closed (``ImproperlyConfigured``) on
+    misconfiguration and ``url()`` never produces a direct storage URL.
+    Objects are tenant-prefixed (``newsletters/<CLUB_PREFIX>/``) and must
+    never inherit the import-export bucket's lifecycle/expiration rules —
+    use a dedicated bucket.
+    """
+
+    def __init__(self, **kwargs):
+        bucket = getattr(settings, "GS_NEWSLETTER_BUCKET_NAME", None)
+        if not bucket:
+            raise ImproperlyConfigured(
+                "Newsletter PDFs require GS_NEWSLETTER_BUCKET_NAME to be set "
+                "to a dedicated private bucket (issue #1235)."
+            )
+        if bucket == getattr(settings, "GS_BUCKET_NAME", None):
+            raise ImproperlyConfigured(
+                "GS_NEWSLETTER_BUCKET_NAME must be distinct from the public "
+                "media bucket GS_BUCKET_NAME; newsletter PDFs may never live "
+                "in public storage."
+            )
+        club_prefix = getattr(settings, "CLUB_PREFIX", "ssc")
+        kwargs.update(
+            bucket_name=bucket,
+            location=f"newsletters/{club_prefix}",
+            default_acl=None,
+            querystring_auth=True,
+            file_overwrite=False,
+            object_parameters={"cache_control": "private, no-store, max-age=0"},
+        )
+        super().__init__(**kwargs)
+
+    def url(self, name, parameters=None):
+        raise NotImplementedError(
+            "Newsletter PDFs must be served through the authenticated "
+            "download view; direct storage URLs are never exposed."
+        )
+
+
+class NewsletterPrivateFileSystemStorage(FileSystemStorage):
+    """Local/filesystem counterpart of ``NewsletterPDFGCS`` (issue #1235).
+
+    Mirrors ``PrivateStatsDumpFileSystemStorage``: the root comes from
+    ``NEWSLETTER_STORAGE_ROOT`` (required outside DEBUG), is validated to
+    live outside every served directory (MEDIA_ROOT/STATIC_ROOT/BASE_DIR),
+    is created 0700 with 0600 file permissions, symlink components are
+    rejected on access, and ``url()`` raises so no direct URL can escape
+    Django.
+    """
+
+    def __init__(self, **kwargs):
+        root = getattr(settings, "NEWSLETTER_STORAGE_ROOT", None)
+        if not root:
+            if not settings.DEBUG:
+                raise ImproperlyConfigured(
+                    "NEWSLETTER_STORAGE_ROOT is required outside development."
+                )
+            user_id = os.getuid() if hasattr(os, "getuid") else "dev"
+            root = Path(tempfile.gettempdir()) / f"m2s-newsletters-{user_id}"
+
+        # Validate the canonical path before creating it or tightening its
+        # permissions. In particular, never chmod a served directory when a
+        # misconfiguration points NEWSLETTER_STORAGE_ROOT at MEDIA_ROOT.
+        configured_root = Path(root).expanduser().absolute()
+        try:
+            configured_root_stat = configured_root.lstat()
+        except FileNotFoundError:
+            configured_root_stat = None
+        except OSError as exc:
+            raise ImproperlyConfigured(
+                "NEWSLETTER_STORAGE_ROOT must be accessible as a private directory."
+            ) from exc
+        if configured_root_stat and stat.S_ISLNK(configured_root_stat.st_mode):
+            raise ImproperlyConfigured(
+                "NEWSLETTER_STORAGE_ROOT must be a real directory."
+            )
+        root = configured_root.resolve()
+        # Reject both a served directory and its ancestor, including symlinks.
+        for setting in ("MEDIA_ROOT", "STATIC_ROOT", "BASE_DIR"):
+            served = getattr(settings, setting, None)
+            if served:
+                served = Path(served).resolve()
+                if root.is_relative_to(served) or served.is_relative_to(root):
+                    raise ImproperlyConfigured(
+                        f"NEWSLETTER_STORAGE_ROOT must be separate from {setting}."
+                    )
+
+        try:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            root_stat = root.lstat()
+        except OSError as exc:
+            raise ImproperlyConfigured(
+                "NEWSLETTER_STORAGE_ROOT must be creatable as a private directory."
+            ) from exc
+        if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+            raise ImproperlyConfigured(
+                "NEWSLETTER_STORAGE_ROOT must be a real directory."
+            )
+        if hasattr(os, "getuid") and root_stat.st_uid != os.getuid():
+            raise ImproperlyConfigured(
+                "NEWSLETTER_STORAGE_ROOT must be owned by this user."
+            )
+        if os.name == "posix" and stat.S_IMODE(root_stat.st_mode) & 0o077:
+            root.chmod(0o700)
+            root_stat = root.lstat()
+            if stat.S_IMODE(root_stat.st_mode) & 0o077:
+                raise ImproperlyConfigured(
+                    "NEWSLETTER_STORAGE_ROOT must not be accessible by other users."
+                )
+        kwargs.update(
+            location=root,
+            base_url=None,
+            file_permissions_mode=0o600,
+            directory_permissions_mode=0o700,
+        )
+        super().__init__(**kwargs)
+
+    def path(self, name):
+        # FileSystemStorage follows symlinks while creating or opening paths.
+        # Refuse any pre-existing symlink component, especially the tenant
+        # directory, before allowing a storage operation to follow it.
+        root = Path(self.location)
+        safe_path = Path(super().path(name))
+        try:
+            root_stat = root.lstat()
+        except OSError as exc:
+            raise SuspiciousFileOperation(
+                "Newsletter storage root is unavailable."
+            ) from exc
+        if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+            raise SuspiciousFileOperation(
+                "Newsletter storage root is not a real directory."
+            )
+        if hasattr(os, "getuid") and root_stat.st_uid != os.getuid():
+            raise SuspiciousFileOperation("Newsletter storage root ownership changed.")
+        if os.name == "posix" and stat.S_IMODE(root_stat.st_mode) & 0o077:
+            raise SuspiciousFileOperation(
+                "Newsletter storage root is accessible by other users."
+            )
+
+        current = root
+        for component in safe_path.relative_to(root).parts:
+            current /= component
+            try:
+                component_stat = current.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(component_stat.st_mode):
+                raise SuspiciousFileOperation(
+                    "Newsletter storage paths may not contain symlinks."
+                )
+        return str(safe_path)
+
+    def url(self, name):
+        raise NotImplementedError(
+            "Newsletter PDFs must be served through the authenticated "
+            "download view; direct storage URLs are never exposed."
+        )

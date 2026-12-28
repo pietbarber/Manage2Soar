@@ -84,6 +84,12 @@ m2s_import_export_tmp_dir: "{{ m2s_app_home }}/import-export-tmp"
 # abandoned at the preview step must be expired separately. Mirrors the 1-day
 # GCS lifecycle rule applied to the private import/export bucket.
 m2s_import_export_retention_days: 1
+# Private, non-web-served storage for newsletter PDFs (issue #1235). Newsletters
+# are a permanent archive served exclusively through the access-controlled
+# application, so this directory must stay OUTSIDE the Nginx-served media root
+# and must never be exposed publicly. The role provisions it 0700 and the
+# application storage backend revalidates the path at startup (fail closed).
+m2s_newsletter_storage_root: "{{ m2s_app_home }}/newsletters"
 
 # Gunicorn settings
 m2s_gunicorn_bind: "127.0.0.1:8000"

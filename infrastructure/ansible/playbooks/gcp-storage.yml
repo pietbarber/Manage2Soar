@@ -65,6 +65,14 @@
       {{ gke_gcs_import_export_bucket | default(
         (gke_gcs_bucket | default(gcs_project)) ~ '-private-import-export'
       ) }}
+    # Dedicated private bucket for newsletter PDFs (issue #1235). Mirrors the
+    # import-export bucket naming so operators can see the private-bucket
+    # family at a glance; the application requires it to be distinct from the
+    # public media bucket and refuses to start otherwise (newsletters.E002).
+    gcs_newsletter_bucket_name: >-
+      {{ gke_gcs_newsletter_bucket | default(
+        (gke_gcs_bucket | default(gcs_project)) ~ '-private-newsletters'
+      ) }}
     # Service account the Django app authenticates as (the principal that must be
     # granted access to these buckets). Override with gke_service_account_email.
     # Default follows the documented production SA naming convention
@@ -541,3 +549,103 @@
           - "gs://{{ gcs_import_export_bucket_name }}"
           - "--lifecycle-file={{ playbook_dir }}/../files/gcs-import-export-lifecycle.json"
       when: not import_export_lifecycle_exists
+
+    # ------------------------------------------------------------
+    # Private newsletter bucket (issue #1235)
+    #
+    # Newsletter PDFs are a permanent archive served exclusively
+    # through the access-controlled application. Deliberately NO
+    # lifecycle rules: an expiration or archival rule on this bucket
+    # could delete archived issues. Do not point this at the
+    # import-export lifecycle file.
+    # ------------------------------------------------------------
+    - name: Reject shared public and newsletter storage buckets
+      tags: [bucket, permissions]
+      ansible.builtin.assert:
+        that:
+          - gcs_newsletter_bucket_name | length > 0
+          - gcs_newsletter_bucket_name != gcs_bucket_name
+          - gcs_newsletter_bucket_name != gcs_import_export_bucket_name
+        fail_msg: >-
+          Newsletter PDFs must never use the public media/static bucket or
+          the import-export staging bucket (issue #1235).
+
+    - name: Ensure private newsletter bucket exists with uniform access
+      tags: [bucket]
+      google.cloud.gcp_storage_bucket:
+        name: "{{ gcs_newsletter_bucket_name }}"
+        project: "{{ gcs_project }}"
+        location: "{{ gcs_location }}"
+        storage_class: "{{ gcs_storage_class }}"
+        iam_configuration:
+          uniform_bucket_level_access:
+            enabled: true
+        state: present
+        auth_kind: application
+
+    - name: Get private newsletter bucket configuration
+      tags: [permissions]
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - storage
+          - buckets
+          - describe
+          - "gs://{{ gcs_newsletter_bucket_name }}"
+          - --format=json
+      register: newsletter_bucket_info_raw
+      changed_when: false
+
+    - name: Parse private newsletter bucket configuration
+      tags: [permissions]
+      ansible.builtin.set_fact:
+        newsletter_bucket_info: "{{ newsletter_bucket_info_raw.stdout | from_json }}"
+
+    - name: Enforce public access prevention on private newsletter bucket
+      tags: [permissions]
+      ansible.builtin.command:
+        argv:
+          - gsutil
+          - pap
+          - set
+          - enforced
+          - "gs://{{ gcs_newsletter_bucket_name }}"
+      when: >-
+        newsletter_bucket_info.iamConfiguration.publicAccessPrevention | default('') != 'enforced'
+
+    - name: Get private newsletter bucket IAM policy
+      tags: [permissions]
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - storage
+          - buckets
+          - get-iam-policy
+          - "gs://{{ gcs_newsletter_bucket_name }}"
+          - --format=json
+      register: newsletter_bucket_policy_raw
+      changed_when: false
+
+    - name: Parse private newsletter bucket IAM policy
+      tags: [permissions]
+      ansible.builtin.set_fact:
+        newsletter_bucket_policy: "{{ newsletter_bucket_policy_raw.stdout | from_json }}"
+
+    - name: Grant application service account access to private newsletter bucket
+      tags: [permissions]
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - storage
+          - buckets
+          - add-iam-policy-binding
+          - "gs://{{ gcs_newsletter_bucket_name }}"
+          - "--member=serviceAccount:{{ gcs_service_account }}"
+          - --role=roles/storage.objectAdmin
+      when: >-
+        'serviceAccount:' ~ gcs_service_account not in (
+          newsletter_bucket_policy.bindings
+          | selectattr('role', 'equalto', 'roles/storage.objectAdmin')
+          | rejectattr('condition', 'defined')
+          | map(attribute='members') | list | flatten | default([])
+        )
