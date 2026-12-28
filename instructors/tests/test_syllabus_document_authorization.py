@@ -41,7 +41,7 @@ def test_record_only_permission_cannot_edit_syllabus_document(client):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("grant", ["model_permission", "legacy_instructor"])
-def test_syllabus_document_edit_keeps_explicit_and_legacy_access(client, grant):
+def test_syllabus_document_edit_requires_explicit_permission(client, grant):
     MembershipStatus.objects.create(name="Syllabus editor active", is_active=True)
     user = Member.objects.create_user(
         username=f"syllabus-editor-{grant}",
@@ -65,7 +65,10 @@ def test_syllabus_document_edit_keeps_explicit_and_legacy_access(client, grant):
         {"slug": document.slug, "title": "Changed", "content": "Changed content"},
     )
 
-    assert response.status_code == 302
+    assert response.status_code == (302 if grant == "model_permission" else 403)
     document.refresh_from_db()
-    assert document.title == "Changed"
-    assert document.content == "Changed content"
+    expected = "Changed" if grant == "model_permission" else "Header"
+    assert document.title == expected
+    assert document.content == (
+        "Changed content" if grant == "model_permission" else "Original content"
+    )

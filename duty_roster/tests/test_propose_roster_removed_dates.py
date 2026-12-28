@@ -201,7 +201,19 @@ class TestProposeRosterSessionTracking:
         )
         user.rostermeister = True
         user.save()
+        user._sync_groups()
         return user
+
+    def test_generator_without_edit_cannot_publish(self, client, rostermeister):
+        from django.contrib.auth.models import Permission
+
+        rostermeister.groups.clear()
+        rostermeister.user_permissions.add(Permission.objects.get(
+            content_type__app_label="duty_roster", codename="can_generate_roster"
+        ))
+        client.force_login(rostermeister)
+        response = client.post(reverse("duty_roster:propose_roster"), {"action": "publish"})
+        assert response.status_code == 403
 
     @pytest.fixture
     def instructor_member(self):

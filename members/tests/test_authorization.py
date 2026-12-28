@@ -92,6 +92,18 @@ def test_role_management_capability_does_not_imply_webmaster_access(member):
 @pytest.mark.django_db
 def test_membership_application_helpers_require_active_account_and_membership(member):
     member.member_manager = True
+    assert not has_membership_application_view_access(member)
+    assert not has_membership_application_modify_access(member)
+    member.user_permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="members",
+            codename__in=(
+                "view_membership_applications",
+                "can_manage_membership_applications",
+            ),
+        )
+    )
+    member = get_user_model().objects.get(pk=member.pk)
     assert has_membership_application_view_access(member)
     assert has_membership_application_modify_access(member)
 
@@ -155,9 +167,48 @@ def test_context_is_explicit_or_not_inferred_from_identity_or_flags(member):
 
 
 @pytest.mark.django_db
-def test_ground_instruction_helper_keeps_legacy_instructor_grant(member):
+def test_ground_instruction_helper_denies_legacy_instructor_without_permission(member):
     member.instructor = True
-    assert can_manage_ground_instruction(member)
+    assert not can_manage_ground_instruction(member)
+
+
+@pytest.mark.django_db
+def test_membership_application_access_requires_seeded_permissions(member):
+    from members.authorization import (
+        has_membership_application_modify_access,
+        has_membership_application_view_access,
+    )
+
+    member.member_manager = True
+    member.director = True
+    member.webmaster = True
+    assert not has_membership_application_view_access(member)
+    assert not has_membership_application_modify_access(member)
+
+    permission = Permission.objects.get(
+        content_type__app_label="members", codename="view_membership_applications"
+    )
+    member.user_permissions.add(permission)
+    member = get_user_model().objects.get(pk=member.pk)
+    assert has_membership_application_view_access(member)
+    assert not has_membership_application_modify_access(member)
+
+    modify = Permission.objects.get(
+        content_type__app_label="members", codename="can_manage_membership_applications"
+    )
+    member.user_permissions.remove(permission)
+    member.user_permissions.add(modify)
+    member = get_user_model().objects.get(pk=member.pk)
+    assert has_membership_application_view_access(member)
+    assert has_membership_application_modify_access(member)
+
+    member.user_permissions.remove(permission, modify)
+    member = get_user_model().objects.get(pk=member.pk)
+    member.member_manager = True
+    member.director = True
+    member.webmaster = True
+    assert not has_membership_application_view_access(member)
+    assert not has_membership_application_modify_access(member)
 
 
 @pytest.mark.django_db

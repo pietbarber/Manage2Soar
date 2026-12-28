@@ -130,6 +130,7 @@
             <small class="text-muted">{{ entry.date }}</small>
           </td>
           {% for role in enabled_roles %}
+            {% if role_access.rostermeister %}
             <td class="roster-slot {% if not entry.slots|dict_get:role %}empty-slot{% endif %} editable-slot"
                 data-role="{{ role }}"
                 data-date="{{ entry.date|date:'Y-m-d' }}"
@@ -142,12 +143,15 @@
                 role="button"
                 aria-label="{% if entry.slots|dict_get:role %}Edit {{ role_labels|dict_get:role|default:role }} assignment for {{ entry.date|date:'F j' }}{% else %}Assign {{ role_labels|dict_get:role|default:role }} for {{ entry.date|date:'F j' }}{% endif %}"
                 title="{% if entry.slots|dict_get:role %}Click to edit assignment{% else %}Click to assign someone or view why empty{% endif %}">
+            {% else %}
+            <td class="roster-slot">
+            {% endif %}
               {% if entry.slots|dict_get:role %}
                 {% with member_name=entry.slots|dict_get:role|get_member_name %}
-                  <span class="slot-content">{{ member_name }}</span> <small class="text-muted">✏️</small>
+                  <span class="slot-content">{{ member_name }}</span>{% if role_access.rostermeister %} <small class="text-muted">✏️</small>{% endif %}
                 {% endwith %}
               {% else %}
-                <span class="text-muted slot-content">—</span> <small class="text-primary">➕</small>
+                <span class="text-muted slot-content">—</span>{% if role_access.rostermeister %} <small class="text-primary">➕</small>{% endif %}
               {% endif %}
             </td>
           {% endfor %}
@@ -169,7 +173,9 @@
   {% endif %}
 
   <div class="d-flex gap-2">
+    {% if role_access.rostermeister %}
     <button name="action" value="publish" class="btn btn-success">✅ Accept & Publish</button>
+    {% endif %}
     <button name="action" value="cancel" class="btn btn-danger">❌ Cancel</button>
   </div>
 </form>

@@ -2867,6 +2867,14 @@ class TestSwapVisibilityInCalendar:
         )
         Member.objects.filter(pk=staff_viewer.pk).update(is_staff=True)
         staff_viewer.refresh_from_db(fields=["is_staff"], from_queryset=None)
+        from django.contrib.auth.models import Permission
+
+        staff_viewer.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="duty_roster",
+                codename="view_all_swap_requests",
+            )
+        )
 
         DutySwapRequest.objects.create(
             requester=alice,
@@ -2985,6 +2993,15 @@ class TestSwapVisibilityInCalendar:
         )
         if viewer_kind not in {"staff", "ordinary", "superuser"}:
             viewer.groups.add(Group.objects.get(name=viewer_kind))
+        elif viewer_kind == "staff":
+            from django.contrib.auth.models import Permission
+
+            viewer.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="duty_roster",
+                    codename="view_all_swap_requests",
+                )
+            )
 
         client.force_login(viewer)
         month_response = client.get(
@@ -3090,7 +3107,7 @@ class TestSwapVisibilityInCalendar:
         assert "1 open coverage request" in content
         assert "Direct to Bob Offerer" not in content
 
-    def test_calendar_day_modal_preserves_direct_request_visibility_for_staff(
+    def test_calendar_day_modal_staff_with_permission_sees_direct_request(
         self, client, site_config, alice, bob
     ):
         duty_date = date.today() + timedelta(days=12)
@@ -3106,6 +3123,13 @@ class TestSwapVisibilityInCalendar:
         )
         Member.objects.filter(pk=staff_viewer.pk).update(is_staff=True)
         staff_viewer.refresh_from_db(fields=["is_staff"], from_queryset=None)
+        from django.contrib.auth.models import Permission
+
+        staff_viewer.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="duty_roster", codename="view_all_swap_requests"
+            )
+        )
 
         DutySwapRequest.objects.create(
             requester=alice,

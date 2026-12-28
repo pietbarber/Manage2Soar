@@ -2,10 +2,10 @@
 
 from billing.permissions import has_billing_access
 from duty_roster.permissions import (
-    EDIT_ROSTER_MESSAGE_PERMISSION,
     has_duty_delinquents_access,
     has_roster_edit_access,
     has_roster_generation_access,
+    has_roster_message_access,
 )
 from knowledgetest.permissions import has_question_bank_management_access
 from logsheet.permissions import (
@@ -26,26 +26,18 @@ from members.authorization import (
 from members.utils.membership import is_active_member
 
 
-def _can_edit_roster_message(user):
-    return bool(
-        getattr(user, "is_superuser", False)
-        or getattr(user, "is_staff", False)
-        or getattr(user, "rostermeister", False)
-        or user.has_perm(EDIT_ROSTER_MESSAGE_PERMISSION)
-        or user.has_perm("duty_roster.edit_dutyroster_message")
-    )
-
-
 def authorization(request):
     user = getattr(request, "user", None)
     if not user or not getattr(user, "is_authenticated", False):
         return {"role_access": {}}
 
     has_perm = user.has_perm
+    roster_edit = has_roster_edit_access(user)
+    roster_generate = has_roster_generation_access(user)
+    roster_message = has_roster_message_access(user)
     return {
         "role_access": {
-            # Keep compatibility fallbacks here until the corresponding view
-            # policies are fully migrated. Templates never enforce access.
+            # Templates expose controls only; endpoint policies enforce access.
             "membership_applications": has_membership_application_view_access(user),
             "duty_delinquents": has_duty_delinquents_access(user),
             "billing": has_billing_access(user),
@@ -66,22 +58,11 @@ def authorization(request):
             "bulk_qualification": has_bulk_qualification_access(user),
             "syllabus_edit": has_syllabus_edit_access(user),
             "ground_instruction": can_manage_ground_instruction(user),
-            "safety_reports": bool(
-                has_perm("members.access_safety_reports")
-                or getattr(user, "safety_officer", False)
-                or getattr(user, "is_superuser", False)
-            ),
-            "rostermeister": has_roster_edit_access(user),
-            "roster_generate": has_roster_generation_access(user),
-            "roster_admin": bool(
-                has_perm("duty_roster.edit_dutyroster_message")
-                or has_perm("duty_roster.can_generate_roster")
-                or has_perm("duty_roster.can_edit_roster")
-                or getattr(user, "rostermeister", False)
-                or getattr(user, "is_staff", False)
-                or getattr(user, "is_superuser", False)
-            ),
-            "roster_message": _can_edit_roster_message(user),
+            "safety_reports": has_perm("members.access_safety_reports"),
+            "rostermeister": roster_edit,
+            "roster_generate": roster_generate,
+            "roster_admin": roster_edit or roster_generate or roster_message,
+            "roster_message": roster_message,
             "recent_written_tests": bool(
                 getattr(user, "is_staff", False)
                 or user.has_perm("knowledgetest.view_recent_written_tests")
@@ -95,11 +76,7 @@ def authorization(request):
             # Question-bank management is capability-gated (issue #1193);
             # views enforce it via has_question_bank_management_access.
             "knowledge_test_manage": has_question_bank_management_access(user),
-            "member_admin": bool(
-                has_perm("members.change_member")
-                or getattr(user, "member_manager", False)
-                or getattr(user, "is_superuser", False)
-            ),
+            "member_admin": has_perm("members.change_member"),
             # Preserve the existing technical staff gate for the directory's
             # admin action until its Django admin permission is migrated.
             "can_edit_member_list": bool(getattr(user, "is_staff", False)),
