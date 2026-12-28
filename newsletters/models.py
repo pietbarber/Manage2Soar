@@ -22,6 +22,12 @@ from django.utils import timezone
 from utils.security import sanitize_summary_html
 from utils.upload_entropy import upload_newsletter_pdf
 
+# Inclusive bounds for issue years. Shared with the newsletter reader
+# archive routes (newsletters/views.py) so route-level year/decade
+# validation and the model field validators cannot drift apart.
+MIN_YEAR = 1900
+MAX_YEAR = 2100
+
 
 def newsletter_pdf_storage():
     """Return the private "newsletters" storage alias.
@@ -144,7 +150,7 @@ class NewsletterIssue(models.Model):
         related_name="issues",
     )
     year = models.PositiveIntegerField(
-        validators=[MinValueValidator(1900), MaxValueValidator(2100)]
+        validators=[MinValueValidator(MIN_YEAR), MaxValueValidator(MAX_YEAR)]
     )
     month = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(12)]
@@ -217,6 +223,18 @@ class NewsletterIssue(models.Model):
     def __str__(self):
         label = f" {self.edition_label}" if self.edition_label else ""
         return f"{self.year}-{self.month:02d}{label} ({self.get_status_display()})"
+
+    @property
+    def month_name(self) -> str:
+        """English name of the issue's month (display helper for templates).
+
+        The 1-12 range is enforced by field validators, but ``save()`` does
+        not validate, and write paths that bypass ``full_clean()`` (bulk
+        ``.update()``, fixtures, data imports) can leave an out-of-range
+        month: 0 renders as an empty string, and values >= 13 raise
+        ``IndexError`` at render time rather than failing silently.
+        """
+        return calendar.month_name[self.month]
 
     def save(self, *args, **kwargs):
         # Single authoritative sanitized copy (see NewsletterPublication.save).

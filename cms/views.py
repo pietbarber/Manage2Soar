@@ -239,6 +239,18 @@ def cms_page(request, **kwargs):
     )
     has_documents = bool(pdf_documents)
 
+    # Precomputed wiring for the shared cms/includes/pdf_viewer.html template.
+    # Container IDs are built here because Django templates cannot
+    # concatenate strings inside an {% include %} tag.
+    document_viewers = [
+        {
+            "doc": doc,
+            "pdf_url": reverse("cms:document_pdf", args=[doc.pk]),
+            "container_id": f"pdfContainer{index}",
+        }
+        for index, doc in enumerate(pdf_documents, start=1)
+    ]
+
     # Get role information for the current page (avoiding template database queries)
     # role_permissions are already prefetched from the page traversal loop
     page_required_roles = get_role_display_names(page) if not page.is_public else []
@@ -252,7 +264,9 @@ def cms_page(request, **kwargs):
         "subpages": subpages,
         "breadcrumbs": breadcrumbs,
         "has_documents": has_documents,
-        "pdf_documents": pdf_documents,
+        # Only the precomputed document_viewers wiring is passed: templates
+        # consume that list, never the raw pdf_documents queryset.
+        "document_viewers": document_viewers,
         "page_has_role_restrictions": page.has_role_restrictions(),
         "page_required_roles": page_required_roles,
         "can_edit_page": can_edit,
