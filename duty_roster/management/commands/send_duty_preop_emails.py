@@ -18,7 +18,6 @@ dedicated participant email with a generic Flying Day ICS.
 from datetime import datetime, timedelta
 
 from django.conf import settings
-from django.core.mail import EmailMultiAlternatives
 from django.db.models import Q
 from django.template.loader import render_to_string
 
@@ -33,7 +32,11 @@ from logsheet.models import MaintenanceDeadline, MaintenanceIssue
 from siteconfig.models import SiteConfiguration
 from siteconfig.timezone_utils import get_club_today
 from siteconfig.utils import get_role_title
-from utils.email import enforce_noreply_from_email, get_dev_mode_info
+from utils.email import (
+    EmailMultiAlternatives,
+    enforce_noreply_from_email,
+    get_dev_mode_info,
+)
 from utils.management.commands.base_cronjob import BaseCronJobCommand
 from utils.url_helpers import build_absolute_url, get_canonical_url
 

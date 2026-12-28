@@ -3,12 +3,14 @@
 import re
 import smtplib
 from io import StringIO
+from types import SimpleNamespace
 
 import pytest
 from django.core import mail
 from django.core.mail.backends import locmem
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.test import override_settings
 
 from members.forms import DirectRecipientPasswordResetForm
 from members.management.commands.send_password_reset import Command
@@ -26,6 +28,35 @@ class OutboxBackend(locmem.EmailBackend):
     deliver. This subclass lives at a different dotted path, so the command
     sees it as a delivering backend while the tests can still read the outbox.
     """
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    EMAIL_DEV_MODE=True,
+    EMAIL_DEV_MODE_REDIRECT_TO="qa@example.com",
+)
+def test_password_reset_form_redirects_through_email_wrapper(mailoutbox):
+    form = DirectRecipientPasswordResetForm()
+    form.send_mail(
+        "registration/password_reset_subject.txt",
+        "registration/password_reset_email.txt",
+        {
+            "user": SimpleNamespace(username="member"),
+            "protocol": "https",
+            "domain": "club.example.com",
+            "uid": "test-uid",
+            "token": "test-token",
+            "site_name": "Test Club",
+        },
+        "club@example.com",
+        "member@example.com",
+    )
+
+    assert len(mailoutbox) == 1
+    assert mailoutbox[0].to == ["qa@example.com"]
+    assert "[DEV MODE]" in mailoutbox[0].subject
+    assert "member@example.com" in mailoutbox[0].subject
+    assert mailoutbox[0].from_email == "noreply@example.com"
 
 
 @pytest.fixture(autouse=True)

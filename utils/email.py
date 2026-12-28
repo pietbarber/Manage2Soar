@@ -13,8 +13,13 @@ is primarily useful for staging/production environments where real SMTP is confi
 from email.utils import parseaddr
 
 from django.conf import settings
-from django.core.mail import EmailMessage, EmailMultiAlternatives
-from django.core.mail import send_mail as django_send_mail
+from django.core.mail import (  # noqa: TID251 -- this module implements the shared mail wrapper.
+    EmailMessage,
+)
+from django.core.mail import (  # noqa: TID251 -- this module implements the shared mail wrapper.
+    EmailMultiAlternatives as DjangoEmailMultiAlternatives,
+)
+from django.core.mail import send_mail as django_send_mail  # noqa: TID251
 
 # Maximum recipients to show in subject line before truncating
 MAX_RECIPIENTS_IN_SUBJECT = 3
@@ -150,7 +155,7 @@ def send_mail(
 
     # If CC is provided, we need to use EmailMultiAlternatives instead of django_send_mail
     if cc:
-        email = EmailMultiAlternatives(
+        email = DjangoEmailMultiAlternatives(
             subject=subject,
             body=message,
             from_email=from_email,
@@ -201,7 +206,7 @@ def send_mass_mail(
     Returns:
         int: Number of successfully delivered messages
     """
-    from django.core.mail import send_mass_mail as django_send_mass_mail
+    from django.core.mail import send_mass_mail as django_send_mass_mail  # noqa: TID251
 
     dev_mode, redirect_list = get_dev_mode_info()
 
@@ -337,7 +342,7 @@ class DevModeEmailMessage(_DevModeApplyMixin, EmailMessage):
         self._apply_dev_mode()
 
 
-class DevModeEmailMultiAlternatives(_DevModeApplyMixin, EmailMultiAlternatives):
+class DevModeEmailMultiAlternatives(_DevModeApplyMixin, DjangoEmailMultiAlternatives):
     """EmailMultiAlternatives subclass with dev mode support.
 
     Use this in place of EmailMultiAlternatives directly when you need HTML
@@ -361,3 +366,9 @@ class DevModeEmailMultiAlternatives(_DevModeApplyMixin, EmailMultiAlternatives):
         super().__init__(*args, **kwargs)
         self.from_email = enforce_noreply_from_email(self.from_email)
         self._apply_dev_mode()
+
+
+# Public default for callers constructing multipart messages. Keep Django's
+# unwrapped class private to this module so every application caller gets the
+# same development redirection behavior as send_mail().
+EmailMultiAlternatives = DevModeEmailMultiAlternatives

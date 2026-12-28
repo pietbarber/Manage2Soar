@@ -955,6 +955,10 @@ class MembershipApplicationViewTests(TestCase):
         text = "\n".join(str(message) for message in response.context["messages"])
         self.assertIn("no longer available for withdrawal", text)
 
+    @override_settings(
+        EMAIL_DEV_MODE=True,
+        EMAIL_DEV_MODE_REDIRECT_TO="qa@example.com",
+    )
     def test_matching_email_can_request_a_fresh_withdrawal_link(self):
         app = MembershipApplication.objects.create(
             first_name="John",
@@ -985,8 +989,9 @@ class MembershipApplicationViewTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, [app.email])
+        self.assertEqual(mail.outbox[0].to, ["qa@example.com"])
         self.assertIn("withdrawal link", mail.outbox[0].subject.lower())
+        self.assertIn(app.email, mail.outbox[0].subject)
         self.assertContains(response, "If the email matches an eligible application")
         self.assertNotContains(response, app.email)
 

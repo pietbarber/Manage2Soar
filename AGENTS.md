@@ -116,3 +116,23 @@ the roles/permissions branch. Use
 `docs/runbooks/roles-permissions-release.md` for shared release requirements.
 Do not assume local notes exist in other clones or that synthetic-data results
 establish tenant-data parity.
+
+## App imports and email
+
+Application modules should depend on `utils` and shared `siteconfig` services
+where practical, and should avoid importing another app's implementation
+details. Import-linter freezes the current set of direct app-to-app dependency
+directions; adding a new direction fails, which prevents new app-level cycles.
+It does not inspect new import paths inside an already-permitted app direction
+or claim existing cycles are gone. Known mutual app dependencies remain Phase 3
+follow-ups: `instructors` ↔ `knowledgetest`, `members` ↔ `instructors`,
+`members` ↔ `logsheet`, `billing` ↔ `logsheet`, and `logsheet` ↔ `duty_roster`.
+
+Use `utils.email` for mail classes and send functions so `EMAIL_DEV_MODE`
+redirection applies. Its raw Django mail imports are the wrapper implementation.
+Ruff's TID251 rule bans raw `django.core.mail` imports in runtime code, except
+for `utils/email.py` and the two logsheet outbox modules' `get_connection`
+imports. The outbox modules still send through `utils.email.send_mail`. Direct
+mail imports in tests and email backend paths in settings are outside this
+runtime ban. Run `uv run lint-imports` and `uv run ruff check .` to check the
+architecture and mail contracts.

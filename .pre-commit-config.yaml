@@ -100,6 +100,12 @@ repos:
         entry: .venv/bin/ruff check
         language: system
         types: [python]
+      - id: import-linter
+        name: import-linter
+        entry: uv run lint-imports
+        language: system
+        pass_filenames: false
+        always_run: true
 
   # Additional security scanning for dependencies
   - repo: https://github.com/Lucas-C/pre-commit-hooks-safety
