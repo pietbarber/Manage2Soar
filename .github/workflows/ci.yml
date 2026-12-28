@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DB_NAME: manage2soar
+      DB_USER: postgres
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      SITE_URL: https://manage2soar.example.test
+      NEWSLETTER_STORAGE_ROOT: /tmp/manage2soar-newsletters-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Start authenticated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          printf 'DB_PASSWORD=%s\n' "$password" >> "$GITHUB_ENV"
+          docker run --detach --rm \
+            --name manage2soar-ci-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_DB=manage2soar \
+            --env POSTGRES_USER=postgres \
+            --env "POSTGRES_PASSWORD=$password" \
+            postgres:17
+          for attempt in {1..30}; do
+            if docker exec manage2soar-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d manage2soar; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready" >&2
+          exit 1
+
+      - name: Create private newsletter storage
+        run: install -d -m 700 "$NEWSLETTER_STORAGE_ROOT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --frozen
+
+      - name: Check Django configuration
+        run: uv run python manage.py check
+
+      - name: Check migrations
+        run: uv run python manage.py makemigrations --check --dry-run
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Vendor frontend assets
+        run: npm ci && npm run vendor
+
+      - name: Run unit tests
+        run: uv run pytest
+
+      - name: Run pre-commit hooks
+        run: uv run pre-commit run --all-files
+      - name: Check import contracts
+        run: uv run lint-imports
