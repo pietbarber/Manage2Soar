@@ -102,7 +102,9 @@ flowchart TB
 
 **Configuration:**
 - Deployed to `/opt/m2s/app/`
-- Virtual environment at `/opt/m2s/venv/`
+- Python 3.14 virtual environment at `/opt/m2s/venv-python3.14/` by default.
+  See the [single-host deployment guide](../../docs/single-host-ansible-deployment.md#djangogunicorn-application)
+  for APT prerequisites and upgrading an existing virtualenv.
 - Environment variables in `/opt/m2s/app/.env`
 - Static files collected to `/var/www/m2s/static/`
 - Media files stored in `/var/www/m2s/media/`
@@ -171,7 +173,6 @@ out of scope for the roles/permissions change:
 
 - `m2s_git_branch` defaults to `main`; single-host is not pinned to a release
   artifact or commit, and the deployed commit is not reported.
-- Single-host uses `python3.12`; the container image uses Python 3.14.
 - CI does not currently run the settings contract test, the Ansible syntax
   check, or a single-host application smoke test.
 
@@ -228,7 +229,7 @@ postfix.service        - Mail server (pre-existing)
 │   ├── logsheet/
 │   ├── .env                # Environment variables (gitignored)
 │   └── ...
-├── venv/                   # Python virtual environment
+├── venv-python3.14/        # Python virtual environment
 └── gunicorn.conf.py        # Gunicorn configuration
 
 /var/log/m2s/
@@ -406,7 +407,7 @@ current variables with example values, and the matching
 - Check logs: `journalctl -u gunicorn -f`
 
 **Static files not loading**
-- Run collectstatic: `/opt/m2s/venv/bin/python manage.py collectstatic`
+- Run collectstatic: `/opt/m2s/manage.sh collectstatic`
 - Check NGINX config: `nginx -t`
 
 **Database connection errors**

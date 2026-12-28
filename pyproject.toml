@@ -1,0 +1,63 @@
+[project]
+name = "manage2soar"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = [
+    "authlib>=1.9.1",
+    "bleach",
+    "certifi>=2026.10.19",
+    "crispy-bootstrap4",
+    "cryptography>=50.0.1",
+    "django>=5.2.17,<5.3",
+    "django-axes>=8.0,<9",
+    "django-crispy-forms",
+    "django-extensions",
+    "django-htmx",
+    "django-import-export",
+    "django-reversion",
+    "django-storages",
+    "django-tinymce",
+    "django-widget-tweaks",
+    "filelock>=4.3.0",
+    "google-api-python-client",
+    "google-cloud-storage",
+    "gunicorn",
+    "icalendar",
+    "msgpack>=1.2.3",
+    "opentelemetry-api>=1.45.2",
+    "ortools",
+    "pillow>=13.0.0",
+    "psycopg2-binary",
+    "pydenticon",
+    "python-dotenv",
+    "python-slugify",
+    "pytz",
+    "qrcode",
+    "requests>=2.34.2",
+    "social-auth-app-django",
+    "social-auth-core",
+    "tinycss2",
+]
+
+[dependency-groups]
+dev = [
+    "bandit[toml]",
+    "black>=26.10.1",
+    "django-stubs",
+    "django-stubs-ext",
+    "flake8",
+    "identify",
+    "isort",
+    "jinja2",
+    "pip-audit",
+    "playwright",
+    "pre-commit",
+    "pytest",
+    "pytest-cov",
+    "pytest-django",
+    "pytest-playwright",
+    "pyyaml",
+    "ruff",
+    # The single-host role installs WhiteNoise separately for its settings module.
+    "whitenoise",
+]

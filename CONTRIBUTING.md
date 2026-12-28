@@ -24,22 +24,38 @@ Git history preserves retired documents. Avoid maintaining a second issue archiv
 ### Quick Start for Contributors
 
 1. **Fork and clone** the repository
-2. **Run the setup script** for automatic environment setup:
+2. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the setup script:
    ```bash
    ./infrastructure/scripts/setup-dev.sh
    ```
    Or manually:
    ```bash
-   python3 -m venv .venv && source .venv/bin/activate
-   pip install -r requirements.txt
-   pip install pre-commit && pre-commit install
-   python manage.py migrate
+   uv sync --locked
+   uv run pre-commit install
    ```
+3. Follow the [local development guide](README.md#local-development) to
+   configure `.env`, create a PostgreSQL database, and run migrations.
+
+### Updating dependencies
+
+Declare application dependencies in `pyproject.toml` and put contributor tools
+in the `dev` dependency group. After editing the declarations, run:
+
+```bash
+uv lock
+uv export --frozen --no-emit-project --no-dev --output-file requirements.txt
+```
+
+Commit `pyproject.toml`, `uv.lock`, and any changes to the generated
+`requirements.txt` together. The goal is to use uv everywhere. Docker and
+single-host Ansible installs currently use pip with the generated export.
+For optional Ansible tooling on the control machine, see the
+[Ansible guide](infrastructure/ansible/README.md).
 
 ### Development Requirements
 
 🔒 **Security Tools Required**: This project uses automated security scanning:
-- **Pre-commit hooks**: Run `pre-commit install` (required for development)
+- **Pre-commit hooks**: Run `uv run pre-commit install` (required for development)
 - **Security scans**: Run automatically on every commit (Bandit, Safety, secret detection)
 - **Code formatting**: Automatic formatting with Black, isort, django-upgrade
 

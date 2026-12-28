@@ -21,7 +21,8 @@ all:
           ansible_become: true
           ansible_become_method: sudo
 
-          # Python interpreter (Ubuntu 22.04+)
+          # Ansible's system Python. Set the application Python (3.14 by
+          # default) in group_vars/single_host/vars.yml if overriding it.
           ansible_python_interpreter: /usr/bin/python3
 
       vars:

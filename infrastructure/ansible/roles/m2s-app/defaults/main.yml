@@ -14,8 +14,8 @@ m2s_git_branch: "main"
 m2s_git_force_update: false
 
 # Python settings
-m2s_python_version: "python3.12"
-m2s_venv_path: "{{ m2s_app_home }}/venv"
+m2s_python_version: "python3.14"
+m2s_venv_path: "{{ m2s_app_home }}/venv-{{ m2s_python_version }}"
 
 # Django settings
 m2s_django_settings_module: "manage2soar.settings_single_host"

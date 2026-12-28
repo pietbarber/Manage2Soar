@@ -33,13 +33,45 @@ Major apps:
 
 ### Prerequisites
 
-- Python 3.12+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.14 (uv can install Python)
 - PostgreSQL 17+ (recommended baseline)
 - Git
 
 ### Option A: Automated Setup
 
-Before running the script, create and configure a local `.env` file:
+```bash
+git clone https://github.com/pietbarber/Manage2Soar.git
+cd Manage2Soar
+./infrastructure/scripts/setup-dev.sh
+```
+
+The script installs the locked dependencies and pre-commit hooks. Complete steps
+3 and 4 in Option B to configure `.env` and create the local PostgreSQL database
+and user. Then apply migrations and start local development on port 8001:
+
+```bash
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver 127.0.0.1:8001
+```
+
+### Option B: Manual Setup
+
+1. Clone and enter the repo:
+
+```bash
+git clone https://github.com/pietbarber/Manage2Soar.git
+cd Manage2Soar
+```
+
+2. Install the locked dependencies and pre-commit hooks:
+
+```bash
+uv sync --locked
+uv run pre-commit install
+```
+
+3. Create a local environment file:
 
 ```bash
 cp .env.example .env
@@ -56,57 +88,7 @@ uses the settings defaults. When adding a settings environment variable,
 document it there and supply a safe fallback or wire it into the applicable
 Ansible deployment template.
 
-Ensure the local PostgreSQL database and user already exist before running the script.
-If not, complete the database creation step in Option B first.
-
-```bash
-git clone https://github.com/pietbarber/Manage2Soar.git
-cd Manage2Soar
-./infrastructure/scripts/setup-dev.sh
-```
-
-After setup, start local development on port 8001:
-
-```bash
-python manage.py runserver 127.0.0.1:8001
-```
-
-Note: `infrastructure/scripts/setup-dev.sh` installs dependencies and runs migrations, but does not create the PostgreSQL database/user.
-
-### Option B: Manual Setup
-
-1. Clone and enter the repo:
-
-```bash
-git clone https://github.com/pietbarber/Manage2Soar.git
-cd Manage2Soar
-```
-
-2. Create and activate a virtual environment:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-3. Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-4. Create local environment file:
-
-```bash
-cp .env.example .env
-```
-
-At minimum, set values for:
-
-- `DJANGO_SECRET_KEY`
-- `DB_PASSWORD`
-
-5. Create local database and user (example):
+4. Create the local database and user (example):
 
 ```bash
 sudo -u postgres psql
@@ -123,17 +105,17 @@ ALTER DATABASE manage2soar OWNER TO m2s;
 \q
 ```
 
-6. Apply migrations and create an admin user:
+5. Apply migrations and create an admin user:
 
 ```bash
-python manage.py migrate
-python manage.py createsuperuser
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
 ```
 
-7. Run the dev server on port 8001:
+6. Run the dev server on port 8001:
 
 ```bash
-python manage.py runserver 127.0.0.1:8001
+uv run python manage.py runserver 127.0.0.1:8001
 ```
 
 Open:
@@ -170,7 +152,7 @@ Database auth errors:
 
 Command not found errors:
 
-- Activate the virtualenv first: `source .venv/bin/activate`
+- Install uv and run `uv sync --locked`, then prefix development commands with `uv run`.
 
 Port issues:
 
@@ -181,16 +163,14 @@ Port issues:
 Run tests with pytest:
 
 ```bash
-source .venv/bin/activate
-pytest
+uv run pytest
 ```
 
 Contributor tooling:
 
 ```bash
-pip install pre-commit
-pre-commit install
-pre-commit run --all-files
+uv run pre-commit install
+uv run pre-commit run --all-files
 ```
 
 The pre-commit pipeline includes formatting, security checks, and configuration validation.

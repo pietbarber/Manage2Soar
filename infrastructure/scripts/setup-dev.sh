@@ -1,59 +1,24 @@
-#!/bin/bash
-# Development Environment Setup Script for Manage2Soar
-# Run this after cloning to set up a complete development environment
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -e  # Exit on any error
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
-echo "🚀 Setting up Manage2Soar development environment..."
-echo ""
-
-# Check if virtual environment exists
-if [ ! -d ".venv" ]; then
-    echo "📦 Creating virtual environment..."
-    python3 -m venv .venv
-else
-    echo "✅ Virtual environment already exists"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and rerun this script." >&2
+    exit 1
 fi
 
-# Activate virtual environment
-echo "🔧 Activating virtual environment..."
-source .venv/bin/activate
+uv sync
+uv run pre-commit install
 
-# Install dependencies
-echo "📥 Installing dependencies..."
-pip install -r requirements.txt
+cat <<'NEXT'
 
-# Install development tools
-echo "🛡️ Installing security and development tools..."
-pip install pre-commit
+Configure .env using .env.example and create the local PostgreSQL database and
+user as described in README.md. Then run these commands from the repository root:
 
-# Set up pre-commit hooks
-echo "🎣 Installing pre-commit hooks..."
-pre-commit install
+  uv run python manage.py migrate
+  uv run python manage.py createsuperuser
+  uv run python manage.py runserver 127.0.0.1:8001
 
-# Verify security tools are working
-echo "🔍 Verifying security tools..."
-bandit --version
-echo "✅ Bandit security scanner ready"
-
-# Apply database migrations
-echo "🗄️ Applying database migrations..."
-python manage.py migrate
-
-echo ""
-echo "🎉 Development environment setup complete!"
-echo ""
-echo "Next steps:"
-echo "1. Create a superuser: python manage.py createsuperuser"
-echo "2. Start the development server: python manage.py runserver 127.0.0.1:8001"
-echo "3. Visit http://127.0.0.1:8001 to see the application"
-echo ""
-echo "💡 Security features enabled:"
-echo "   - Pre-commit hooks will run security scans on every commit"
-echo "   - GitHub Actions will run additional security checks on PRs"
-echo "   - Run 'pre-commit run --all-files' to test all security checks"
-echo ""
-echo "📚 For more information, see:"
-echo "   - README.md for project overview"
-echo "   - docs/security-workflow.md for security details"
-echo "   - docs/workflows/ for business process documentation"
+Open http://127.0.0.1:8001 to use Manage2Soar.
+NEXT
