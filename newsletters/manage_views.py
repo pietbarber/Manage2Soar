@@ -155,7 +155,8 @@ def configure_create(request):
     if denied:
         return denied
     if request.method == "POST":
-        form = NewsletterPublicationConfigForm(request.POST)
+        # request.FILES carries the optional masthead logo upload (issue #1374).
+        form = NewsletterPublicationConfigForm(request.POST, request.FILES)
         if form.is_valid():
             publication = form.save()
             messages.success(
@@ -175,13 +176,17 @@ def configure_create(request):
 
 @active_member_required
 def configure_edit(request, publication_pk):
-    """Webmaster-only edit of a publication's anchor page, name, intro, and flag."""
+    """Webmaster-only edit of a publication's anchor page, name, logo,
+    intro, and flag."""
     denied = _configure_gate(request)
     if denied:
         return denied
     publication = get_object_or_404(NewsletterPublication, pk=publication_pk)
     if request.method == "POST":
-        form = NewsletterPublicationConfigForm(request.POST, instance=publication)
+        # request.FILES carries the optional masthead logo upload (issue #1374).
+        form = NewsletterPublicationConfigForm(
+            request.POST, request.FILES, instance=publication
+        )
         if form.is_valid():
             form.save()
             messages.success(

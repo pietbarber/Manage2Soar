@@ -140,3 +140,18 @@ def upload_newsletter_pdf(instance, filename):
         f"newsletters/issues/{instance.publication_id}/"
         f"{year:04d}-{month:02d}/{name}-{token}{ext}"
     )
+
+
+def upload_newsletter_logo(instance, filename):
+    """Upload path for newsletter publication logo images (issue #1374).
+
+    Logos live in the public media storage (like the club logo and CMS
+    banners): a masthead image is publication branding, not restricted
+    content. The path is flat (no pk directory) because a *new* publication
+    has no pk yet when Django evaluates upload_to; the random token keeps
+    object names unique under ``file_overwrite=False``, and nothing in the
+    path depends on mutable publication data (display name, slug).
+    """
+    name, ext = os.path.splitext(os.path.basename(filename))
+    token = secrets.token_urlsafe(6)
+    return f"newsletters/logos/{name}-{token}{ext}"

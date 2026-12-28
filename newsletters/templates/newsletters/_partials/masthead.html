@@ -1,0 +1,28 @@
+{% comment %}
+Publication masthead partial (issue #1374).
+
+Renders the publication's identity: display name, optional logo, and
+optional rich-text intro. Context:
+  publication  required; NewsletterPublication (logo and intro_content may
+               be empty -- the text-only default masthead then renders with
+               no image and no intro block)
+  heading_level optional; "h1" (default) on the landing page, "h2" on pages
+               that already carry their own h1 (issue detail, archive)
+intro_content is sanitized on save (NewsletterPublication.save); the logo
+lives in public media storage.
+{% endcomment %}
+<header class="newsletter-masthead mb-4 pb-3">
+    <div class="newsletter-masthead-body">
+        {% if publication.logo %}
+            <img class="newsletter-masthead-logo"
+                 src="{{ publication.logo.url }}"
+                 alt="{{ publication.display_name }} logo">
+        {% endif %}
+        <{% if heading_level %}{{ heading_level }}{% else %}h1{% endif %} class="newsletter-masthead-title mb-0">
+            {{ publication.display_name }}
+        </{% if heading_level %}{{ heading_level }}{% else %}h1{% endif %}>
+    </div>
+    {% if publication.intro_content %}
+        <div class="newsletter-masthead-intro mt-2">{{ publication.intro_content|safe }}</div>
+    {% endif %}
+</header>

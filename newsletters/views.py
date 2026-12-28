@@ -132,6 +132,43 @@ def _get_issue(request, issue_pk):
     )
 
 
+def _issue_page_title(issue):
+    """Descriptive <title> for a public issue page (issue #1374 SEO).
+
+    Headline-first so search engines and readers see the article, not a
+    raw year-month; falls back to the month name when no headline is set.
+    Django's autoescaping makes the editor-supplied headline safe to
+    interpolate here.
+    """
+    if issue.headline:
+        return f"{issue.headline} — {issue.publication.display_name}"
+    return f"{issue.month_name} {issue.year} — {issue.publication.display_name}"
+
+
+def _decades_for(publication):
+    """Return published-issue year counts grouped into decades, newest first.
+
+    Shared by the landing page and the archive index so both render the same
+    decade navigation (issue #1374). Decades are plain multiples of ten
+    within the model's year bounds -- no club-specific hardcoding -- and
+    only years with at least one *published* issue appear, so drafts and
+    empty gaps are never disclosed.
+    """
+    year_counts = (
+        publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
+        .values("year")
+        .annotate(count=Count("id"))
+        .order_by("-year")
+    )
+    decades = []
+    for entry in year_counts:
+        decade = entry["year"] - entry["year"] % 10
+        if not decades or decades[-1]["decade"] != decade:
+            decades.append({"decade": decade, "years": []})
+        decades[-1]["years"].append(entry)
+    return decades
+
+
 @require_GET
 def publication_landing(request, publication_pk):
     """Landing page: intro, current issue (viewer expanded), archive links.
@@ -150,7 +187,6 @@ def publication_landing(request, publication_pk):
 
     published = publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
     current_issue = published.first()
-    years = list(published.values("year").annotate(count=Count("id")).order_by("-year"))
     return _no_store(
         render(
             request,
@@ -163,7 +199,7 @@ def publication_landing(request, publication_pk):
                     if current_issue
                     else None
                 ),
-                "years": years,
+                "decades": _decades_for(publication),
             },
         )
     )
@@ -203,6 +239,9 @@ def issue_detail(request, issue_pk):
                 "issue": issue,
                 "is_draft_preview": issue.status == NewsletterIssue.STATUS_DRAFT,
                 "pdf_url": reverse("newsletters:issue_pdf", args=[issue.pk]),
+                # Headline-first <title> for SEO (issue #1374); computed in
+                # the view so the fallback logic stays testable Python.
+                "page_title": _issue_page_title(issue),
             },
         )
     )
@@ -293,26 +332,11 @@ def archive_index(request, publication_pk):
     if error is not None:
         return _no_store(error)
 
-    year_counts = list(
-        publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
-        .values("year")
-        .annotate(count=Count("id"))
-        .order_by("-year")
-    )
-    # Group years into decades newest-first without any Skyline-specific
-    # hardcoding: decades are plain multiples of ten within the model's
-    # year bounds.
-    decades = []
-    for entry in year_counts:
-        decade = entry["year"] - entry["year"] % 10
-        if not decades or decades[-1]["decade"] != decade:
-            decades.append({"decade": decade, "years": []})
-        decades[-1]["years"].append(entry)
     return _no_store(
         render(
             request,
             "newsletters/archive_index.html",
-            {"publication": publication, "decades": decades},
+            {"publication": publication, "decades": _decades_for(publication)},
         )
     )
 

@@ -23,7 +23,7 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from utils.security import sanitize_summary_html
-from utils.upload_entropy import upload_newsletter_pdf
+from utils.upload_entropy import upload_newsletter_logo, upload_newsletter_pdf
 
 # Inclusive bounds for issue years. Shared with the newsletter reader
 # archive routes (newsletters/views.py) so route-level year/decade
@@ -99,8 +99,18 @@ class NewsletterPublication(models.Model):
     intro_content = models.TextField(
         blank=True,
         help_text=(
-            "Limited rich text shown on the landing page (sanitized on "
-            "save: paragraphs, bold/italic, lists, and links only)."
+            "Rich text shown on the landing page (sanitized on save: "
+            "paragraphs, headings, bold/italic, lists, links, and images)."
+        ),
+    )
+    logo = models.ImageField(
+        upload_to=upload_newsletter_logo,
+        blank=True,
+        null=True,
+        help_text=(
+            "Optional masthead image shown beside the publication name. "
+            "Stored in public media: treat it as publication branding, not "
+            "restricted content."
         ),
     )
     created_at = models.DateTimeField(auto_now_add=True)
@@ -145,7 +155,7 @@ class NewsletterIssue(models.Model):
 
     ``status`` is draft or published. Drafts are visible only to users who
     pass ``can_manage_newsletters`` (draft preview); publishing requires a
-    valid PDF. ``summary`` is limited rich text sanitized on save.
+    valid PDF. ``summary`` is rich text sanitized on save.
     """
 
     STATUS_DRAFT = "draft"
@@ -190,8 +200,8 @@ class NewsletterIssue(models.Model):
     summary = models.TextField(
         blank=True,
         help_text=(
-            "Limited rich text blurb (sanitized on save: paragraphs, "
-            "bold/italic, lists, and links only)."
+            "Rich text blurb (sanitized on save: paragraphs, headings, "
+            "bold/italic, lists, links, and images)."
         ),
     )
     status = models.CharField(

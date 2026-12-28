@@ -16,16 +16,19 @@ from tinymce.widgets import TinyMCE
 from cms.models import Page
 from newsletters.models import NewsletterIssue, NewsletterPublication
 
-# Minimal rich-text editor config for summaries and intros: the server-side
-# bleach sanitizer (utils.security.sanitize_summary_html) strips everything
-# outside the allowlist on save anyway, so the editor only offers what
-# survives sanitization (paragraphs, bold/italic, lists, links).
-MINIMAL_TINYMCE_MCE_ATTRS = {
+# Rich-text editor config for summaries and intros (issue #1374): the
+# server-side bleach sanitizer (utils.security.sanitize_summary_html) strips
+# everything outside its allowlist on save anyway, so the editor only offers
+# what survives sanitization (paragraphs, headings, bold/italic, lists,
+# links, images). PDF embedding stays out of this toolbar by design: the
+# newsletter app's own PDF viewer is the only sanctioned way to read an
+# issue (issue #1374 requirement 5).
+NEWSLETTER_RICH_TINYMCE_MCE_ATTRS = {
     "menubar": False,
-    "toolbar": "bold italic | bullist numlist | link",
-    "plugins": "lists link",
+    "toolbar": "bold italic | bullist numlist | h2 h3 | link image",
+    "plugins": "lists link image",
     "statusbar": False,
-    "height": 220,
+    "height": 300,
     "branding": False,
 }
 
@@ -39,12 +42,17 @@ class NewsletterPublicationConfigForm(forms.ModelForm):
 
     class Meta:
         model = NewsletterPublication
-        fields = ["page", "display_name", "intro_content", "enabled"]
+        fields = ["page", "display_name", "intro_content", "logo", "enabled"]
         widgets = {
             "intro_content": TinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=MINIMAL_TINYMCE_MCE_ATTRS,
+                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
             ),
+            # Explicit widget: the logo lives in public media storage, so
+            # ClearableFileInput's default "currently: <link>" rendering is
+            # safe here (unlike the private newsletters PDF storage, whose
+            # url() raises).
+            "logo": forms.ClearableFileInput,
         }
 
     def __init__(self, *args, **kwargs):
@@ -91,7 +99,7 @@ class NewsletterIssueForm(forms.ModelForm):
         widgets = {
             "summary": TinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=MINIMAL_TINYMCE_MCE_ATTRS,
+                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
             ),
             # Never let the widget touch the private storage's url().
             "pdf": forms.FileInput,

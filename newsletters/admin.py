@@ -13,7 +13,7 @@ from django.contrib import admin
 from django.db import models
 from tinymce.widgets import TinyMCE
 
-from .forms import MINIMAL_TINYMCE_MCE_ATTRS
+from .forms import NEWSLETTER_RICH_TINYMCE_MCE_ATTRS
 from .models import (
     NewsletterImportBatch,
     NewsletterIssue,
@@ -25,7 +25,7 @@ from .models import (
 class NewsletterPublicationAdminForm(forms.ModelForm):
     """Admin form matching the web configuration UI's rich-text editing.
 
-    ``intro_content`` uses the same minimal TinyMCE configuration as
+    ``intro_content`` uses the same TinyMCE configuration as
     ``NewsletterPublicationConfigForm`` (only what the server-side
     sanitizer keeps survives), so the interim admin screen does not offer
     a plainer editor than the web UI it stands in for.
@@ -37,7 +37,7 @@ class NewsletterPublicationAdminForm(forms.ModelForm):
         widgets = {
             "intro_content": TinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=MINIMAL_TINYMCE_MCE_ATTRS,
+                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
             ),
         }
 

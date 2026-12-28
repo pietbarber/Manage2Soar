@@ -1,61 +1,58 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}{{ publication.display_name }}{% endblock %}
 
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/newsletter.css' %}">
+{% endblock %}
+
 {% block content %}
 <div class="container my-4">
-    <h1 class="mb-3">{{ publication.display_name }}</h1>
+    {# Masthead: display name, optional logo, optional rich-text intro. #}
+    {% include "newsletters/_partials/masthead.html" %}
 
-    {# intro_content is sanitized on save (NewsletterPublication.save). #}
-    {% if publication.intro_content %}
-        <div class="mb-4">{{ publication.intro_content|safe }}</div>
-    {% endif %}
-
-    <h2>Current issue</h2>
-    {% if current_issue %}
-        <div class="card mb-4">
-            <div class="card-body">
-                <p class="mb-1 text-muted">
+    {# Current issue is the visual centerpiece: date + headline, the rich-text
+       description above the viewer, then the embedded viewer itself (the
+       viewer must stay -- issue #1374). #}
+    <section class="newsletter-current mb-5" aria-labelledby="current-issue-heading">
+        <h2 class="newsletter-section-heading h4" id="current-issue-heading">Current issue</h2>
+        {% if current_issue %}
+            <article class="newsletter-current-card mb-4">
+                <p class="newsletter-current-date text-muted mb-1">
                     {{ current_issue.month_name }} {{ current_issue.year }}
                     {% if current_issue.edition_label %} &bull; {{ current_issue.edition_label }}{% endif %}
                 </p>
                 {% if current_issue.headline %}
-                    <h3 class="h5 mb-2">{{ current_issue.headline }}</h3>
+                    <h3 class="newsletter-current-headline h3 mb-2">
+                        <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">{{ current_issue.headline }}</a>
+                    </h3>
                 {% endif %}
                 <p class="mb-3">
                     <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">Read this issue</a>
                 </p>
-                {# Viewer shown expanded on the current-issue card (issue #1235). #}
-                {% comment %}
-                Gated on issue.pdf so an attachment-less row cannot render a
-                viewer whose endpoint 404s.
-                {% endcomment %}
+                {# Viewer shown expanded on the current-issue card (issue #1235).
+                   Gated on issue.pdf so an attachment-less row cannot render a
+                   viewer whose endpoint 404s. #}
                 {% if current_issue.pdf %}
                     {% include 'cms/includes/pdf_viewer.html' with pdf_url=current_pdf_url download_url=current_pdf_url container_id="newsletterCurrentViewer" title=publication.display_name %}
                 {% else %}
                     <p class="text-muted">No PDF is attached to this issue.</p>
                 {% endif %}
-            </div>
-        </div>
-    {% else %}
-        <p class="text-muted">No issues have been published yet.</p>
-    {% endif %}
+            </article>
+        {% else %}
+            <p class="text-muted">No issues have been published yet.</p>
+        {% endif %}
+    </section>
 
-    <h2>Archive</h2>
-    {% if years %}
-        <ul class="list-unstyled">
-            {% for entry in years %}
-                <li class="mb-1">
-                    <a href="{% url 'newsletters:archive_year' publication.pk entry.year %}">{{ entry.year }}</a>
-                    <span class="text-muted">({{ entry.count }} issue{{ entry.count|pluralize }})</span>
-                </li>
-            {% endfor %}
-        </ul>
-    {% else %}
-        <p class="text-muted">No archived issues yet.</p>
-    {% endif %}
-    <p>
-        <a href="{% url 'newsletters:archive_index' publication.pk %}">Browse the full archive</a>
-    </p>
+    {# Decade-grouped archive navigation (issue #1374), lower on the page:
+       the current issue leads, browsing is secondary. #}
+    <section class="newsletter-archive-nav" aria-labelledby="archive-nav-heading">
+        <h2 class="newsletter-section-heading h4" id="archive-nav-heading">Archive</h2>
+        {% include "newsletters/_partials/decade_nav.html" %}
+        <p>
+            <a href="{% url 'newsletters:archive_index' publication.pk %}">Browse the full archive</a>
+        </p>
+    </section>
 </div>
 {% endblock %}

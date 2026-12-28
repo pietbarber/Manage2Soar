@@ -179,20 +179,36 @@ def _member_html_allowed_attribute(tag, name, value):
 
 
 # ---------------------------------------------------------------------------
-# Newsletter summary/intro HTML sanitization (issue #1235)
+# Newsletter summary/intro HTML sanitization (issue #1235, extended #1374)
 # ---------------------------------------------------------------------------
 
-# Newsletter summaries and publication intro content are limited rich text:
-# paragraphs, line breaks, inline emphasis, lists, and links only. Anything
-# else (headings, tables, images, style attributes, ...) is stripped. This is
-# deliberately stricter than ``sanitize_member_html`` because editors do not
-# need arbitrary layout for a one-paragraph blurb.
+# Newsletter summaries and publication intro content are rich text:
+# paragraphs, headings, inline emphasis, lists, links, and images (issue
+# #1374 added headings and images so editors can include photographs,
+# article lists, or cover screenshots). Tables and layout markup are still
+# stripped: this is deliberately stricter than ``sanitize_member_html``
+# because newsletter copy does not need arbitrary layout.
+#
+# Images are served from the public media storage (TinyMCE's upload
+# endpoint), so an image embedded in a members-only issue's description is
+# publicly readable by URL; the issue's PDF itself stays private. This is
+# the accepted trade-off for issue #1374: logos and cover images are
+# branding, and a fully private image pipeline was judged out of scope.
 _SUMMARY_HTML_ALLOWED_TAGS = [
     "a",
     "b",
     "br",
     "em",
+    "figcaption",
+    "figure",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
     "i",
+    "img",
     "li",
     "ol",
     "p",
@@ -206,24 +222,30 @@ _SUMMARY_HTML_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 def _summary_html_allowed_attribute(tag, name, value):
     """Bleach attribute filter for newsletter summary/intro HTML.
 
-    Only link targets are allowed; no ``style``/``class`` attributes and no
-    event handlers, so no CSS sanitizer is needed here.
+    Link targets and image sources/dimensions are allowed; no
+    ``style``/``class`` attributes and no event handlers, so no CSS
+    sanitizer is needed here. Non-``http(s)``/``mailto`` URL schemes
+    (``javascript:``, ``data:``) are dropped by the protocol allowlist.
     """
     if tag == "a":
         return name in ("href", "rel", "target")
+    if tag == "img":
+        return name in ("src", "alt", "width", "height", "title")
     return False
 
 
 def sanitize_summary_html(html) -> str:
     """
-    Sanitize limited rich text (newsletter issue summaries and publication
-    intro content) for safe rendering in the web UI.
+    Sanitize rich text (newsletter issue summaries and publication intro
+    content) for safe rendering in the web UI.
 
     The result is safe to mark as ``|safe`` in a template: only the tags and
     attributes in the summary allowlists above survive. Scripts, iframes,
-    headings, tables, images, style/class attributes, event handlers, and
+    tables, style/class attributes, event handlers, and
     ``javascript:``/``data:`` URLs are stripped, while the plain text is
-    preserved (``strip=True``).
+    preserved (``strip=True``). Headings, lists, links, and images
+    (relative or absolute ``http(s)`` sources) survive; see the section
+    comment for the public-media image trade-off.
 
     Newsletter models sanitize on save; views should still render the stored
     value as-is (the stored copy is the single authoritative sanitized text).
