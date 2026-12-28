@@ -114,6 +114,11 @@ def test_rendered_axes_cleanup_timer_and_service():
         "m2s_app_user": "m2s",
         "m2s_app_group": "m2s",
         "m2s_log_dir": "/var/log/m2s",
+        "m2s_cleanup_login_attempts_job": {
+            "calendar": "*-*-* *:00:00 UTC",
+            "command": "cleanup_login_attempts",
+            "timeout": 300,
+        },
     }
 
     timer = env.get_template("m2s-cleanup-login-attempts.timer.j2").render(**ctx)

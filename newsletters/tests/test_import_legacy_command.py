@@ -1360,7 +1360,7 @@ def _apply_two_issue_batch(publication, legacy_buckets, tmp_path, label="rb"):
 
 
 def test_rollback_preview_writes_nothing(publication, legacy_buckets, tmp_path):
-    issues = _apply_two_issue_batch(publication, legacy_buckets, tmp_path)
+    _apply_two_issue_batch(publication, legacy_buckets, tmp_path)
     before = dest_files()
 
     output = run_import("--rollback-batch", "rb")

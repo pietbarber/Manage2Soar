@@ -35,7 +35,7 @@ class OutboxBackend(locmem.EmailBackend):
     EMAIL_DEV_MODE=True,
     EMAIL_DEV_MODE_REDIRECT_TO="qa@example.com",
 )
-def test_password_reset_form_redirects_through_email_wrapper(mailoutbox):
+def test_password_reset_form_sends_directly_through_email_wrapper(mailoutbox):
     form = DirectRecipientPasswordResetForm()
     form.send_mail(
         "registration/password_reset_subject.txt",
@@ -53,9 +53,8 @@ def test_password_reset_form_redirects_through_email_wrapper(mailoutbox):
     )
 
     assert len(mailoutbox) == 1
-    assert mailoutbox[0].to == ["qa@example.com"]
-    assert "[DEV MODE]" in mailoutbox[0].subject
-    assert "member@example.com" in mailoutbox[0].subject
+    assert mailoutbox[0].to == ["member@example.com"]
+    assert "[DEV MODE]" not in mailoutbox[0].subject
     assert mailoutbox[0].from_email == "noreply@example.com"
 
 

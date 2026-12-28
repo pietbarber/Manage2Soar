@@ -348,6 +348,8 @@ class DevModeEmailMultiAlternatives(_DevModeApplyMixin, DjangoEmailMultiAlternat
     Use this in place of EmailMultiAlternatives directly when you need HTML
     alternatives, attachments, or other features beyond send_mail(), while
     still honouring EMAIL_DEV_MODE redirection and the noreply From enforcement.
+    Set ``apply_dev_mode=False`` only for flows whose contract requires direct
+    delivery to the supplied recipients, such as password reset links.
 
     Example:
         from utils.email import DevModeEmailMultiAlternatives
@@ -362,10 +364,11 @@ class DevModeEmailMultiAlternatives(_DevModeApplyMixin, DjangoEmailMultiAlternat
         msg.send()
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, apply_dev_mode=True, **kwargs):
         super().__init__(*args, **kwargs)
         self.from_email = enforce_noreply_from_email(self.from_email)
-        self._apply_dev_mode()
+        if apply_dev_mode:
+            self._apply_dev_mode()
 
 
 # Public default for callers constructing multipart messages. Keep Django's

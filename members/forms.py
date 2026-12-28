@@ -261,6 +261,7 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
             body=body,
             from_email=normalized_from_email,
             to=[normalize_email(to_email)],
+            apply_dev_mode=False,
         )
 
         if html_email_template_name is not None:
