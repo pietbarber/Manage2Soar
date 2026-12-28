@@ -45,7 +45,9 @@ def _render_context() -> dict:
 
 def _render_template() -> str:
     template = Environment(
-        loader=FileSystemLoader(TEMPLATE_DIR), autoescape=select_autoescape()
+        loader=FileSystemLoader(TEMPLATE_DIR),
+        autoescape=select_autoescape(),
+        keep_trailing_newline=True,
     ).get_template("settings_single_host.py.j2")
     return template.render(**_render_context())
 
@@ -67,15 +69,23 @@ def test_rendered_template_matches_checked_in_settings():
     rendered = _render_template()
     checked_in = CHECKED_IN_SETTINGS.read_text(encoding="utf-8")
 
-    assert _executable_body(rendered) == _executable_body(checked_in), (
-        "settings_single_host.py.j2 is out of sync with "
-        "manage2soar/settings_single_host.py; update both files together"
+    assert rendered == checked_in, (
+        "settings_single_host.py.j2 must render byte-for-byte identical to "
+        "manage2soar/settings_single_host.py so an unchanged redeploy does "
+        "not dirty the application Git checkout"
     )
 
 
-def test_template_uses_the_deployment_import_export_variable():
+def test_storage_paths_come_from_the_runtime_environment():
     source = TEMPLATE.read_text(encoding="utf-8")
-    assert "{{ m2s_import_export_tmp_dir }}" in source
+    env_template = (TEMPLATE_DIR / "env.j2").read_text(encoding="utf-8")
+    assert "{{" not in source
+    for setting in (
+        "IMPORT_EXPORT_TMP_DIR",
+        "STATS_DUMP_ROOT",
+        "NEWSLETTER_STORAGE_ROOT",
+    ):
+        assert f"{setting}={{{{ m2s_" in env_template
 
 
 def test_gunicorn_can_write_private_application_storage():
