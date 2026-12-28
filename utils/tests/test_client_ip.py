@@ -1,7 +1,8 @@
 """Focused django-axes regression tests."""
 
 import pytest
-from test_login_throttle_support import trusted_test_proxy  # noqa: F401
+
+from utils.tests.test_login_throttle_support import trusted_test_proxy  # noqa: F401
 
 
 @pytest.mark.django_db
