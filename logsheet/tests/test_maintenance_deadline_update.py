@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.urls import reverse
 
 from logsheet.models import AircraftMeister, Glider, MaintenanceDeadline, Towplane
@@ -19,7 +19,14 @@ from members.models import Member
 @pytest.fixture
 def webmaster_group():
     """Create Webmasters group."""
-    return Group.objects.get_or_create(name="Webmasters")[0]
+    group = Group.objects.get_or_create(name="Webmasters")[0]
+    group.permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="logsheet",
+            codename__in=("can_manage_maintenance_deadlines", "can_manage_oil_changes"),
+        )
+    )
+    return group
 
 
 @pytest.fixture
@@ -340,7 +347,7 @@ class TestMaintenanceDeadlineDisplay:
         response = client.get(reverse("logsheet:maintenance_deadlines"))
 
         assert response.status_code == 200
-        assert response.context["is_webmaster"] is True
+        assert response.context["can_manage_maintenance"] is True
         # Should see two Update buttons (one for glider, one for towplane)
         assert response.content.count(b"update-deadline-btn") >= 2
 
@@ -355,7 +362,7 @@ class TestMaintenanceDeadlineDisplay:
         assert response.status_code == 200
         # No Actions column
         assert b"update-deadline-btn" not in response.content
-        assert response.context["is_webmaster"] is False
+        assert response.context["can_manage_maintenance"] is False
         assert not response.context["meister_gliders"]
         assert not response.context["meister_towplanes"]
         assert response.context["can_update_deadlines"] is False
@@ -376,7 +383,7 @@ class TestMaintenanceDeadlineDisplay:
 
         assert response.status_code == 200
         assert (
-            response.context["is_webmaster"] is True
+            response.context["can_manage_maintenance"] is True
         )  # Superusers treated as webmasters
         assert response.context["can_update_deadlines"] is True
         # Should see two Update buttons (one for glider, one for towplane)

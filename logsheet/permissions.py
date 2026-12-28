@@ -6,6 +6,10 @@ FINANCE_PERMISSION = "logsheet.can_manage_logsheet_finances"
 FINANCE_EXPORT_PERMISSION = "logsheet.can_export_logsheet_finances"
 STATS_DUMP_EXPORT_PERMISSION = "logsheet.can_export_stats_dump"
 UNFINALIZE_PERMISSION = "logsheet.can_unfinalize_logsheet"
+MAINTENANCE_PERMISSION = "logsheet.can_manage_maintenance_deadlines"
+OIL_CHANGE_PERMISSION = "logsheet.can_manage_oil_changes"
+COMMERCIAL_TICKET_PERMISSION = "logsheet.can_issue_commercial_tickets"
+TOW_LOGBOOK_PERMISSION = "logsheet.can_view_tow_logbook"
 
 
 def has_logsheet_finance_access(user, *, export=False):
@@ -17,6 +21,39 @@ def has_logsheet_finance_access(user, *, export=False):
 def has_stats_dump_export_access(user):
     """Check the registered stats capability."""
     return resolve_authorization(user, STATS_DUMP_EXPORT_PERMISSION).allow
+
+
+def has_maintenance_access(user):
+    return resolve_authorization(user, MAINTENANCE_PERMISSION).allow
+
+
+def has_oil_change_access(user):
+    return resolve_authorization(user, OIL_CHANGE_PERMISSION).allow
+
+
+def has_commercial_ticket_access(user):
+    return bool(
+        resolve_authorization(user, COMMERCIAL_TICKET_PERMISSION).allow
+        or has_logsheet_finance_access(user)
+    )
+
+
+def can_view_tow_logbook(user):
+    if not resolve_authorization(user, TOW_LOGBOOK_PERMISSION).allow:
+        return False
+    if not user.is_superuser:
+        return True
+    # The personal logbook historically required tow eligibility even for
+    # administrators. Django's superuser shortcut alone cannot establish it.
+    from django.contrib.auth.models import Permission
+    from django.db.models import Q
+
+    return Permission.objects.filter(
+        Q(user=user) | Q(group__user=user),
+        content_type__app_label="logsheet",
+        content_type__model="logsheet",
+        codename="can_view_tow_logbook",
+    ).exists()
 
 
 def can_unfinalize_logsheet(user, logsheet):

@@ -44,7 +44,7 @@
           </td>
           {% if can_update_deadlines %}
           <td>
-            {% if is_webmaster or deadline.glider and deadline.glider.id in meister_gliders or deadline.towplane and deadline.towplane.id in meister_towplanes %}
+            {% if can_manage_maintenance or deadline.glider and deadline.glider.id in meister_gliders or deadline.towplane and deadline.towplane.id in meister_towplanes %}
             <button
               class="btn btn-sm btn-primary update-deadline-btn"
               data-deadline-id="{{ deadline.id }}"
@@ -94,7 +94,7 @@
           </td>
           {% if can_update_oil_deadlines %}
           <td>
-            {% if is_webmaster or towplane.id in meister_towplanes %}
+            {% if can_manage_oil_changes or towplane.id in meister_towplanes %}
             <button
               class="btn btn-sm btn-primary update-oil-deadline-btn"
               data-towplane-id="{{ towplane.id }}"

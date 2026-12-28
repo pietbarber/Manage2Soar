@@ -66,7 +66,6 @@ from django.views.decorators.http import require_GET, require_POST
 from billing.decorators import billing_app_required
 from duty_roster.models import GliderReservation
 from logsheet.stats_storage import private_stats_name, stats_dump_expired
-from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.models import Member
 from members.utils import is_active_member, is_kiosk_session
@@ -127,9 +126,13 @@ from .models import (
     TowplaneRentalCharge,
 )
 from .permissions import (
+    can_view_tow_logbook,
     can_edit_logsheet,
     can_unfinalize_logsheet,
+    has_commercial_ticket_access,
     has_logsheet_finance_access,
+    has_maintenance_access,
+    has_oil_change_access,
     has_stats_dump_export_access,
 )
 from .services import finalize_logsheet_financials
@@ -170,9 +173,7 @@ class _CSVBuffer:
 
 
 def _can_issue_commercial_ticket(user):
-    return bool(
-        getattr(user, "duty_officer", False) or has_logsheet_finance_access(user)
-    )
+    return has_commercial_ticket_access(user)
 
 
 def _missing_towplane_pricing_setup(limit=3):
@@ -673,7 +674,7 @@ def _release_pending_ticket_assignment(*, ticket, flight):
 @active_member_required
 def tow_pilot_logbook(request):
     """Show the current member's tow activity summary for the last 365 days."""
-    if not getattr(request.user, "towpilot", False):
+    if not can_view_tow_logbook(request.user):
         messages.error(request, "Only tow pilots can access the tow logbook.")
         return redirect("home")
 
@@ -695,7 +696,7 @@ def tow_pilot_logbook(request):
 @active_member_required
 def tow_pilot_logbook_csv(request):
     """Export a tow pilot member's day-level tow logbook rows as CSV."""
-    if not getattr(request.user, "towpilot", False):
+    if not can_view_tow_logbook(request.user):
         messages.error(request, "Only tow pilots can export the tow logbook.")
         return redirect("home")
 
@@ -4758,29 +4759,29 @@ def maintenance_deadlines(request):
 
     # Determine which deadlines the user can update
     member = request.user
-    is_webmaster = has_webmaster_compatibility_access(member)
+    has_fleet_maintenance = has_maintenance_access(member)
 
     # Get all aircraft this member is a meister for
     meister_gliders = set()
     meister_towplanes = set()
-    if not is_webmaster:
-        meister_records = AircraftMeister.objects.filter(member=member).select_related(
-            "glider", "towplane"
-        )
-        for meister in meister_records:
-            if meister.glider:
-                meister_gliders.add(meister.glider.id)
-            if meister.towplane:
-                meister_towplanes.add(meister.towplane.id)
+    meister_records = AircraftMeister.objects.filter(member=member).select_related(
+        "glider", "towplane"
+    )
+    for meister in meister_records:
+        if meister.glider:
+            meister_gliders.add(meister.glider.id)
+        if meister.towplane:
+            meister_towplanes.add(meister.towplane.id)
 
-    # Flag to show update UI (webmaster, superuser, or has any meister assignments)
+    # Flag to show update UI (fleet maintenance permission, or has any meister assignments)
     can_update_deadlines = (
-        is_webmaster or bool(meister_gliders) or bool(meister_towplanes)
+        has_fleet_maintenance or bool(meister_gliders) or bool(meister_towplanes)
     )
 
-    # Towplane oil deadlines are managed by towplane meisters or webmasters.
+    # Towplane oil deadlines are managed by towplane meisters or oil managers.
     towplanes = Towplane.objects.filter(is_active=True).order_by("n_number")
-    can_update_oil_deadlines = is_webmaster or bool(meister_towplanes)
+    can_manage_oil_changes = has_oil_change_access(member)
+    can_update_oil_deadlines = can_manage_oil_changes or bool(meister_towplanes)
 
     # Latest recorded tach reading per towplane (issue #1224), used to prefill
     # the "Record oil change" tach-at-change input. One batched query for all
@@ -4805,10 +4806,11 @@ def maintenance_deadlines(request):
             "deadlines": sorted_deadlines,
             "today": today,
             "today_plus_30": today_plus_30,
-            "is_webmaster": is_webmaster,
+            "can_manage_maintenance": has_fleet_maintenance,
             "meister_gliders": meister_gliders,
             "meister_towplanes": meister_towplanes,
             "can_update_deadlines": can_update_deadlines,
+            "can_manage_oil_changes": can_manage_oil_changes,
             "towplanes": towplanes,
             "can_update_oil_deadlines": can_update_oil_deadlines,
         },
@@ -4819,12 +4821,12 @@ def maintenance_deadlines(request):
 # update_maintenance_deadline
 #
 # Purpose:
-# Allows maintenance officers (Aircraft Meisters) and webmasters to update
+# Allows maintenance officers (Aircraft Meisters) and fleet maintenance managers to update
 # the due date for maintenance deadlines via AJAX POST request.
 #
 # Behavior:
 # - Validates that the user is either:
-#   * A webmaster (member of "Webmasters" group), OR
+#   * A member with the fleet maintenance permission, OR
 #   * An Aircraft Meister for the specific aircraft
 # - Updates the MaintenanceDeadline.due_date with the provided date
 # - Returns JSON response with success/error status
@@ -4844,8 +4846,8 @@ def update_maintenance_deadline(request, deadline_id):
     deadline = get_object_or_404(MaintenanceDeadline, pk=deadline_id)
     member = request.user
 
-    # Check permissions: webmaster OR aircraft meister for this aircraft
-    is_webmaster = has_webmaster_compatibility_access(member)
+    # Check permissions: fleet maintenance manager OR aircraft meister for this aircraft
+    has_fleet_maintenance = has_maintenance_access(member)
 
     # Validate that deadline has either glider or towplane
     if not deadline.glider and not deadline.towplane:
@@ -4867,7 +4869,7 @@ def update_maintenance_deadline(request, deadline_id):
             towplane=deadline.towplane, member=member
         ).exists()
 
-    if not (is_webmaster or is_meister):
+    if not (has_fleet_maintenance or is_meister):
         return JsonResponse(
             {
                 "success": False,
@@ -4969,12 +4971,12 @@ def update_towplane_oil_deadline(request, towplane_id):
     member = request.user
     due_quantizer, max_supported_due = _tach_field_bounds("next_oil_change_due")
 
-    is_webmaster = has_webmaster_compatibility_access(member)
+    has_fleet_oil_access = has_oil_change_access(member)
     is_meister = AircraftMeister.objects.filter(
         towplane=towplane, member=member
     ).exists()
 
-    if not (is_webmaster or is_meister):
+    if not (has_fleet_oil_access or is_meister):
         return JsonResponse(
             {
                 "success": False,
@@ -5197,8 +5199,8 @@ def _parse_oil_quantity(raw_value):
 
 
 def _can_manage_oil_addition(member, towplane):
-    """Webmasters and the towplane's aircraft meister may edit/delete top-ups."""
-    if has_webmaster_compatibility_access(member):
+    """Oil managers and the towplane's aircraft meister may edit/delete top-ups."""
+    if has_oil_change_access(member):
         return True
     return AircraftMeister.objects.filter(towplane=towplane, member=member).exists()
 
@@ -5320,7 +5322,7 @@ def add_towplane_oil_addition(request, towplane_id):
 
 
 def _get_editable_oil_addition(request, addition_id):
-    """Fetch an OilAddition and verify webmaster/meister authz.
+    """Fetch an OilAddition and verify oil manager or aircraft assignment access.
 
     Returns the addition, or a 403 JsonResponse when the member may not
     edit oil additions for its towplane.
@@ -6045,7 +6047,7 @@ def towplane_logbook(request, pk: int):
         ],
     }
 
-    # Issue #1224 Part C2: any ACTIVE member may add top-ups; only webmasters
+    # Issue #1224 Part C2: any ACTIVE member may add top-ups; only oil managers
     # and this towplane's aircraft meister may edit/delete. Mirror the
     # @active_member_required guard on those endpoints, including its kiosk
     # bypass (Issue #486), so the UI never hides controls the endpoints

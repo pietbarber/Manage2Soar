@@ -234,6 +234,7 @@ def test_logsheet_drawer_shows_commercial_ticket_link_for_duty_officer_when_enab
         duty_officer=True,
     )
 
+    user._sync_groups()
     client.login(username="donav", password="testpass123")
     response = client.get(reverse("home"))
 
