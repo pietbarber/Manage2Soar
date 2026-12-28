@@ -1,0 +1,377 @@
+"""Reader-facing newsletter views (issue #1235, PR 2/5).
+
+Every response this module returns directly -- HTML pages, redirects, 403s,
+and PDF streams -- carries ``Cache-Control: private, no-store``: newsletter
+content is access-controlled and can be unpublished, replaced, or have its
+audience revoked at any time, so no cache (browser, proxy, or the PWA
+service worker) may retain a copy. The raised ``Http404``s and
+``require_GET``'s 405 are the exception: Django renders those error pages
+through the default handler, without the header -- they carry no
+newsletter content. The service worker additionally bypasses
+``/newsletters/`` entirely (see static/js/service-worker.js); the header
+covers every other cache layer.
+
+Access rules (settled policy, issue #1235 revision):
+
+- Reader access = the publication's anchor page ``can_user_access`` across
+  the full ancestor chain (``can_access_publication``). A page that fails
+  the chain redirects to login, mirroring the ``cms_page`` view.
+- Disabled publications render an "unavailable" page for HTML routes and
+  404 for the PDF endpoint. Disabling is a privacy/availability control,
+  never an error and never an authorization bypass.
+- Draft issues are visible only to newsletter managers (draft preview);
+  other users get 403. Drafts never appear in listings or as the current
+  issue.
+
+PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
+check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three
+deliberate divergences: no pdf.js CORS headers (the viewer embed is
+same-origin only, unlike the pdf.js iframe which may be configured for a
+separate origin), the mandatory ``Cache-Control: private, no-store``, and a
+404 (not 403) when the stored object cannot be opened, so storage failures
+are indistinguishable from a missing issue. Direct storage URLs are never
+rendered, redirected to, or embedded anywhere.
+"""
+
+import logging
+
+from django.conf import settings
+from django.contrib.auth.views import redirect_to_login
+from django.db.models import Count
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponseForbidden,
+)
+from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
+from django.views.decorators.http import require_GET
+
+from newsletters.authorization import can_access_publication, can_manage_newsletters
+from newsletters.models import (
+    MAX_YEAR,
+    MIN_YEAR,
+    NewsletterIssue,
+    NewsletterPublication,
+)
+
+logger = logging.getLogger(__name__)
+
+# MIN_YEAR/MAX_YEAR come from the model so the archive year/decade route
+# validation and the model field validators cannot drift apart; a bogus
+# year can never produce an empty-but-valid page.
+
+
+def _no_store(response):
+    """Apply the newsletter privacy cache policy to ``response`` and return it."""
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _with_pdf_headers(response):
+    """Apply the PDF security headers and the privacy policy, and return it.
+
+    Used for every response the PDF endpoint returns directly (success
+    stream and the not-a-PDF 403) so the 403 cannot become a vector for
+    sniffing or framing.
+    """
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Frame-Options"] = "SAMEORIGIN"
+    response["Content-Security-Policy"] = "frame-ancestors 'self'"
+    return _no_store(response)
+
+
+def _access_denied(request):
+    """Redirect to login, mirroring the ``cms_page`` view's denial behavior."""
+    return redirect_to_login(request.get_full_path(), login_url=settings.LOGIN_URL)
+
+
+def _publication_gate(request, publication):
+    """Return the response for a blocked request, or None when allowed.
+
+    Order matters: page access is evaluated before the enabled flag so the
+    "unavailable" state reveals nothing to users who lack page access, and
+    so disabling a publication can never be read as an authorization change.
+    """
+    if not can_access_publication(request.user, request, publication):
+        return _access_denied(request)
+    if not publication.enabled:
+        return render(
+            request,
+            "newsletters/unavailable.html",
+            {"publication": publication},
+        )
+    return None
+
+
+def _issue_gate(request, issue):
+    """Classify a reader's access to ``issue``.
+
+    Returns ``(reason, publication)`` where reason is None (allowed),
+    "access" (redirect to login), "disabled" (publication not enabled), or
+    "draft" (issue unpublished and requester is not a newsletter manager).
+    The PDF endpoint maps "disabled" to a 404 rather than an HTML page.
+    """
+    publication = issue.publication
+    if not can_access_publication(request.user, request, publication):
+        return "access", publication
+    if not publication.enabled:
+        return "disabled", publication
+    if issue.status == NewsletterIssue.STATUS_DRAFT and not can_manage_newsletters(
+        request.user, publication
+    ):
+        return "draft", publication
+    return None, publication
+
+
+def _get_issue(request, issue_pk):
+    """Load an issue with the FKs the views need, or 404."""
+    return get_object_or_404(
+        NewsletterIssue.objects.select_related("publication", "publication__page"),
+        pk=issue_pk,
+    )
+
+
+@require_GET
+def publication_landing(request, publication_pk):
+    """Landing page: intro, current issue (viewer expanded), archive links.
+
+    The current issue is the newest published issue under the model's
+    ``Meta.ordering`` (descending year, month, then edition order), so
+    historical imports can never displace it.
+    """
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    error = _publication_gate(request, publication)
+    if error is not None:
+        return _no_store(error)
+
+    published = publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
+    current_issue = published.first()
+    years = list(published.values("year").annotate(count=Count("id")).order_by("-year"))
+    return _no_store(
+        render(
+            request,
+            "newsletters/publication_landing.html",
+            {
+                "publication": publication,
+                "current_issue": current_issue,
+                "current_pdf_url": (
+                    reverse("newsletters:issue_pdf", args=[current_issue.pk])
+                    if current_issue
+                    else None
+                ),
+                "years": years,
+            },
+        )
+    )
+
+
+@require_GET
+def issue_detail(request, issue_pk):
+    """Permanent per-issue page: metadata, summary, viewer expanded.
+
+    The URL is keyed by primary key only and stays valid under every
+    metadata change, including a rename of the anchor page (the anchor is
+    resolved through ``issue.publication.page``, never the URL).
+    """
+    issue = _get_issue(request, issue_pk)
+    reason, publication = _issue_gate(request, issue)
+    if reason == "access":
+        return _no_store(_access_denied(request))
+    if reason == "disabled":
+        return _no_store(
+            render(
+                request,
+                "newsletters/unavailable.html",
+                {"publication": publication},
+            )
+        )
+    if reason == "draft":
+        return _no_store(
+            HttpResponseForbidden("This newsletter issue has not been published.")
+        )
+
+    return _no_store(
+        render(
+            request,
+            "newsletters/issue_detail.html",
+            {
+                "publication": publication,
+                "issue": issue,
+                "is_draft_preview": issue.status == NewsletterIssue.STATUS_DRAFT,
+                "pdf_url": reverse("newsletters:issue_pdf", args=[issue.pk]),
+            },
+        )
+    )
+
+
+@require_GET
+def issue_pdf(request, issue_pk):
+    """Stream an issue's PDF through the private storage alias.
+
+    Mirrors ``cms.views.document_pdf``'s response policy, except:
+    - no CORS headers (the viewer embed is same-origin only, unlike the
+      pdf.js iframe which may be configured for a separate origin),
+    - ``Cache-Control: private, no-store`` is mandatory (issue #1235), and
+    - an unopenable stored object 404s (document_pdf returns 403), so
+      storage failures are indistinguishable from a missing issue; the
+      OSError is logged with the storage path instead of surfaced.
+
+    Draft PDFs stream only to newsletter managers; a disabled publication
+    404s rather than rendering an HTML page as if it were a PDF.
+    """
+    issue = _get_issue(request, issue_pk)
+    reason, publication = _issue_gate(request, issue)
+    if reason == "access":
+        return _no_store(_access_denied(request))
+    if reason == "disabled":
+        raise Http404("This newsletter is not available.")
+    if reason == "draft":
+        return _no_store(
+            HttpResponseForbidden("This newsletter issue has not been published.")
+        )
+    if not issue.pdf:
+        # The field is required on every form, but rows written through
+        # fixtures, imports, or raw queries could still carry an empty name.
+        raise Http404("This newsletter issue has no PDF attached.")
+
+    stored_name = issue.pdf.name
+    stored_file = None
+    try:
+        stored_file = issue.pdf.open("rb")
+        # Magic-header check before trusting the attachment, mirroring
+        # document_pdf: never stream a non-PDF as application/pdf.
+        if stored_file.read(5) != b"%PDF-":
+            stored_file.close()
+            logger.warning(
+                "Newsletter issue %s: stored attachment is not a PDF (%s); "
+                "refusing to stream it.",
+                issue.pk,
+                stored_name,
+            )
+            return _with_pdf_headers(
+                HttpResponseForbidden("This file is not a valid PDF.")
+            )
+        stored_file.seek(0)
+        response = FileResponse(
+            stored_file,
+            as_attachment=False,
+            filename=stored_name.rsplit("/", 1)[-1],
+            content_type="application/pdf",
+        )
+    except OSError:
+        # The stored object is missing or unreadable: close any handle that
+        # did open, log the storage path for diagnosis, but report a plain
+        # 404 so readers (and attackers) see no storage details.
+        if stored_file is not None:
+            stored_file.close()
+        logger.warning(
+            "Newsletter issue %s: stored PDF could not be opened (%s).",
+            issue.pk,
+            stored_name,
+            exc_info=True,
+        )
+        raise Http404("This newsletter issue is unavailable.")
+
+    return _with_pdf_headers(response)
+
+
+@require_GET
+def archive_index(request, publication_pk):
+    """Full archive index: decades and years with issue counts. Link-only.
+
+    Archive listings never embed viewers (issue #1235 revision decision).
+    """
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    error = _publication_gate(request, publication)
+    if error is not None:
+        return _no_store(error)
+
+    year_counts = list(
+        publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
+        .values("year")
+        .annotate(count=Count("id"))
+        .order_by("-year")
+    )
+    # Group years into decades newest-first without any Skyline-specific
+    # hardcoding: decades are plain multiples of ten within the model's
+    # year bounds.
+    decades = []
+    for entry in year_counts:
+        decade = entry["year"] - entry["year"] % 10
+        if not decades or decades[-1]["decade"] != decade:
+            decades.append({"decade": decade, "years": []})
+        decades[-1]["years"].append(entry)
+    return _no_store(
+        render(
+            request,
+            "newsletters/archive_index.html",
+            {"publication": publication, "decades": decades},
+        )
+    )
+
+
+@require_GET
+def archive_year(request, publication_pk, year):
+    """Issues published in one year, newest first. Link-only listing."""
+    if not MIN_YEAR <= year <= MAX_YEAR:
+        raise Http404("Unknown archive year.")
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    error = _publication_gate(request, publication)
+    if error is not None:
+        return _no_store(error)
+
+    issues = publication.issues.filter(
+        status=NewsletterIssue.STATUS_PUBLISHED, year=year
+    )
+    return _no_store(
+        render(
+            request,
+            "newsletters/archive_issues.html",
+            {
+                "publication": publication,
+                "issues": issues,
+                "archive_title": str(year),
+            },
+        )
+    )
+
+
+@require_GET
+def archive_decade(request, publication_pk, decade):
+    """Issues published within one decade, newest first. Link-only listing."""
+    if decade % 10 != 0 or not MIN_YEAR <= decade <= MAX_YEAR:
+        raise Http404("Unknown archive decade.")
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    error = _publication_gate(request, publication)
+    if error is not None:
+        return _no_store(error)
+
+    issues = publication.issues.filter(
+        status=NewsletterIssue.STATUS_PUBLISHED,
+        year__gte=decade,
+        year__lt=decade + 10,
+    )
+    return _no_store(
+        render(
+            request,
+            "newsletters/archive_issues.html",
+            {
+                "publication": publication,
+                "issues": issues,
+                "archive_title": f"{decade}s",
+            },
+        )
+    )

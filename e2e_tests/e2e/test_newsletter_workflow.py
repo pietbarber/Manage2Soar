@@ -1,0 +1,322 @@
+"""Browser-level newsletter acceptance tests (issue #1235, PR review).
+
+The Django-client narrative in ``newsletters/tests/test_workflow_e2e.py``
+covers the HTTP layer; this module adds the real-browser acceptance
+coverage the issue asked for:
+
+* the full editorial flow (upload a genuinely valid multipage PDF ->
+  draft -> preview -> publish -> member reader view) driven through the
+  management UI with Playwright, including the PDF viewer's fallback
+  links;
+* the cutover redirect's cache behaviour under an *actual* service
+  worker: neither the newsletter routes nor the legacy cutover URL may
+  enter Cache Storage, and going offline on the legacy URL must surface
+  the offline page instead of replaying revocable newsletter content.
+
+The uploaded PDF is built byte-by-byte below (no PDF library is
+installed in the test environment): a structurally valid two-page file
+with rendered text on page one and a drawn rectangle standing in for an
+image on page two.
+"""
+
+from django.core.files.base import ContentFile
+from django.urls import reverse
+
+from cms.models import Page, PageMemberPermission
+from e2e_tests.e2e.conftest import DjangoPlaywrightTestCase
+from newsletters.models import NewsletterIssue, NewsletterPublication
+
+LEGACY_SLUG = "legacy-newsletter-page"
+HEADLINE = "November issue"
+
+
+def _stream(content: bytes) -> bytes:
+    """Wrap content bytes in a PDF indirect stream object body."""
+    return b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content)
+
+
+def build_multipage_pdf() -> bytes:
+    """Build a minimal structurally valid two-page PDF, by hand.
+
+    Page one carries rendered text; page two a filled rectangle used as
+    the image stand-in. The xref offsets are computed from the assembled
+    bytes so the file parses as a real PDF, not just a magic-header stub.
+    """
+    page_one = (
+        b"BT /F1 24 Tf 72 700 Td (Skylines Newsletter E2E) Tj ET\n"
+        b"BT /F1 12 Tf 72 660 Td (Page 1 - hand-crafted multipage PDF) Tj ET\n"
+    )
+    page_two = (
+        b"BT /F1 24 Tf 72 700 Td (Page 2 - drawn image stand-in) Tj ET\n"
+        b"0.20 0.40 0.80 rg 72 500 200 120 re f\n"
+    )
+    page_dict = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 7 0 R >> >> /Contents %d 0 R >>"
+    )
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        page_dict % 4,
+        _stream(page_one),
+        page_dict % 6,
+        _stream(page_two),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref_pos = len(out)
+    out += b"xref\n0 %d\n" % (len(objects) + 1)
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref_pos,
+    )
+    return bytes(out)
+
+
+# Runs in the page: fetches the PDF endpoint same-origin and reports the
+# facts a browser can verify about the delivered bytes (headless Chromium
+# cannot render <embed> PDFs inline, so the viewer itself is verified via
+# its DOM/links and the payload via fetch).
+PDF_FACTS_JS = r"""
+async (url) => {
+  const response = await fetch(url, { cache: "no-store" });
+  const buffer = new Uint8Array(await response.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < buffer.length; i++) {
+    text += String.fromCharCode(buffer[i]);
+  }
+  return {
+    status: response.status,
+    contentType: response.headers.get("content-type") || "",
+    magic: text.slice(0, 5),
+    // "/Type /Page" but never "/Type /Pages" (excluded by the [^s]).
+    pageCount: (text.match(/\/Type \/Page[^s]/g) || []).length,
+    hasCountTwo: text.includes("/Count 2"),
+  };
+}
+"""
+
+# Runs in the page: collects every URL stored in every Cache Storage
+# database, whatever cache name the served service worker baked in.
+CACHE_URLS_JS = r"""
+async () => {
+  const urls = [];
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name);
+    for (const request of await cache.keys()) {
+      urls.push(request.url);
+    }
+  }
+  return urls;
+}
+"""
+
+
+class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
+    """Browser workflow: upload -> draft -> preview -> publish -> read."""
+
+    def setUp(self):
+        super().setUp()
+        self.pdf_bytes = build_multipage_pdf()
+        self.editor = self.create_test_member(username="nl-editor")
+        self.member = self.create_test_member(username="nl-reader")
+        anchor = Page.objects.create(title="Newsletter HQ", slug="newsletter-hq")
+        self.publication = NewsletterPublication.objects.create(
+            page=anchor, enabled=True, display_name="Skylines"
+        )
+        # An editor is a per-page grant, nothing more.
+        PageMemberPermission.objects.create(page=anchor, member=self.editor)
+        # Deliberately divergent PK sequences: the throwaway publication and
+        # issue consume pk 2 and 1 respectively, so the managed publication's
+        # pk (1) and the issue uploaded in the flow test below (2) can never
+        # coincide. A reverse that passes the issue pk where the view wants
+        # the publication pk would then load the throwaway publication --
+        # whose list the editor has no grant for -- and fail loudly instead
+        # of passing accidentally on a clean one-issue fixture.
+        throwaway_page = Page.objects.create(
+            title="Throwaway Publication", slug="throwaway-publication"
+        )
+        throwaway_publication = NewsletterPublication.objects.create(
+            page=throwaway_page, enabled=True, display_name="Throwaway"
+        )
+        NewsletterIssue.objects.create(
+            publication=throwaway_publication,
+            year=2001,
+            month=1,
+            edition_order=1,
+            headline="Throwaway",
+            pdf=ContentFile(self.pdf_bytes, name="throwaway.pdf"),
+            status=NewsletterIssue.STATUS_DRAFT,
+        )
+
+    def upload_draft_issue(self):
+        """Drive the management UI: hub -> add issue -> upload -> draft."""
+        self.login("nl-editor")
+        self.page.goto(f"{self.live_server_url}{reverse('newsletters:manage_hub')}")
+        self.page.click('.list-group-item:has-text("Skylines")')
+        self.page.wait_for_selector("text=No issues yet")
+
+        self.page.click('a:has-text("Add issue")')
+        self.page.wait_for_selector("form input#id_year")
+        self.page.fill("#id_year", "2025")
+        self.page.fill("#id_month", "11")
+        self.page.fill("#id_headline", HEADLINE)
+        self.page.set_input_files(
+            "#id_pdf",
+            files=[
+                {
+                    "name": "newsletter.pdf",
+                    "mimeType": "application/pdf",
+                    "buffer": self.pdf_bytes,
+                }
+            ],
+        )
+        self.page.click('button:has-text("Add as draft")')
+        self.page.wait_for_selector('.badge:text-is("Draft")')
+
+    def assert_pdf_delivers_valid_bytes(self, pdf_url):
+        """The endpoint serves the exact multipage PDF we uploaded."""
+        facts = self.page.evaluate(PDF_FACTS_JS, pdf_url)
+        self.assertEqual(facts["status"], 200)
+        self.assertIn("application/pdf", facts["contentType"])
+        self.assertEqual(facts["magic"], "%PDF-")
+        self.assertEqual(facts["pageCount"], 2, "PDF must have two pages")
+        self.assertTrue(facts["hasCountTwo"], "PDF page tree must count 2")
+
+    def test_upload_draft_preview_publish_read_flow(self):
+        """The whole journey in a real browser, ending at the reader view."""
+        self.upload_draft_issue()
+
+        # --- Draft: the editor previews it; the reader is refused. ---
+        self.page.click('a:has-text("Preview")')
+        self.page.wait_for_selector("text=Draft preview")
+        issue_url = self.page.url
+        issue = NewsletterIssue.objects.get(publication=self.publication)
+        # The rendered URLs are site-relative; fetch() accepts either.
+        pdf_path = reverse("newsletters:issue_pdf", args=[issue.pk])
+        pdf_url = f"{self.live_server_url}{pdf_path}"
+
+        # The viewer container points at the access-controlled endpoint,
+        # never a storage URL, and both fallback links resolve there.
+        viewer = self.page.locator("#newsletterIssueViewer")
+        self.assertTrue(viewer.is_visible())
+        self.assertEqual(viewer.get_attribute("data-pdf-url"), pdf_path)
+        open_link = self.page.locator('a[title="Open PDF in new tab"]')
+        self.assertEqual(open_link.get_attribute("href"), pdf_path)
+        download_link = self.page.locator("#newsletterIssueViewer_fallback a")
+        self.assertEqual(download_link.first.get_attribute("href"), pdf_path)
+
+        # The editor can fetch the delivered PDF: valid multipage bytes.
+        self.assert_pdf_delivers_valid_bytes(pdf_url)
+
+        # --- Publish through the issue list. ---
+        # The list view takes the *publication* pk, not the issue pk; the
+        # setUp throwaway keeps the two sequences deliberately apart so the
+        # distinction is load-bearing.
+        self.page.goto(
+            f"{self.live_server_url}"
+            f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
+        )
+        self.page.click("button.btn-success")  # the draft row's Publish
+        self.page.wait_for_selector('.badge:text-is("Published")')
+
+        # --- Reader view in a fresh session. ---
+        self.context.clear_cookies()
+        self.login("nl-reader")
+        self.page.goto(
+            f"{self.live_server_url}"
+            f"{reverse('newsletters:publication_landing', args=[self.publication.pk])}"
+        )
+        self.page.wait_for_selector(f"text={HEADLINE}")
+        self.page.click('a:has-text("Read this issue")')
+        self.page.wait_for_selector(f"h2:has-text('{HEADLINE}')")
+        self.assertEqual(self.page.url, issue_url)
+
+        # The reader sees the same viewer and can fetch the same PDF.
+        viewer = self.page.locator("#newsletterIssueViewer")
+        self.assertEqual(viewer.get_attribute("data-pdf-url"), pdf_path)
+        self.assert_pdf_delivers_valid_bytes(pdf_url)
+
+        # A plain member has no newsletter rights: the management
+        # screen is refused in the browser itself.
+        response = self.page.goto(
+            f"{self.live_server_url}"
+            f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
+        )
+        self.assertEqual(response.status, 403)
+
+    def test_cutover_redirect_never_reaches_cache_storage(self):
+        """Cutover + service worker: no newsletter bytes survive offline."""
+        Page.objects.create(title="Club Gazette", slug=LEGACY_SLUG)
+        issue = NewsletterIssue.objects.create(
+            publication=self.publication,
+            year=2025,
+            month=11,
+            edition_label="",
+            headline=HEADLINE,
+            pdf=ContentFile(self.pdf_bytes, name="newsletter.pdf"),
+        )
+        issue.publish(self.editor)
+        landing_url = reverse(
+            "newsletters:publication_landing", args=[self.publication.pk]
+        )
+        legacy_url = f"/cms/{LEGACY_SLUG}/"
+        config = {
+            LEGACY_SLUG: {"publication": self.publication.pk, "target": "landing"}
+        }
+
+        with self.settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+            self.login("nl-reader")
+
+            # A real service worker registers and activates on a normal
+            # page; its install pass proves Cache Storage is in play, so
+            # the empty-newsletter assertions below are not vacuous.
+            self.page.goto(self.live_server_url)
+            self.page.evaluate(
+                "() => navigator.serviceWorker.ready.then("
+                "(reg) => { if (!reg.active) throw new Error('no active SW'); })"
+            )
+            cached = self.page.evaluate(CACHE_URLS_JS)
+            self.assertTrue(
+                any("manifest.json" in url for url in cached),
+                f"service worker install did not populate Cache Storage: {cached}",
+            )
+
+            # Visit the newsletter routes directly...
+            self.page.goto(f"{self.live_server_url}{landing_url}")
+            self.page.wait_for_selector(f"text={HEADLINE}")
+
+            # ...then arrive via the legacy cutover URL: the browser
+            # follows the 302 to the landing page.
+            response = self.page.goto(f"{self.live_server_url}{legacy_url}")
+            self.assertEqual(response.status, 200)
+            self.assertTrue(self.page.url.endswith(landing_url))
+
+            # Neither the newsletter routes nor the legacy URL may enter
+            # Cache Storage under any cache name.
+            cached = self.page.evaluate(CACHE_URLS_JS)
+            self.assertFalse(
+                [url for url in cached if "newsletters" in url],
+                f"newsletter content leaked into Cache Storage: {cached}",
+            )
+            self.assertFalse(
+                [url for url in cached if LEGACY_SLUG in url],
+                f"legacy cutover URL leaked into Cache Storage: {cached}",
+            )
+
+            # Offline, the legacy URL must surface the offline page --
+            # never a replayed (and potentially revoked) newsletter.
+            self.context.set_offline(True)
+            self.page.goto(f"{self.live_server_url}{legacy_url}")
+            self.page.wait_for_selector('h1:has-text("You\'re Offline")')
+            body = self.page.text_content("body")
+            self.assertNotIn(HEADLINE, body)
+            self.context.set_offline(False)

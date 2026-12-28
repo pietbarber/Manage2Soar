@@ -8,14 +8,38 @@ newsletter-specific authorization helpers in ``newsletters.authorization``
 govern the web UI, not this screen.
 """
 
+from django import forms
 from django.contrib import admin
+from django.db import models
+from tinymce.widgets import TinyMCE
 
+from .forms import MINIMAL_TINYMCE_MCE_ATTRS
 from .models import (
     NewsletterImportBatch,
     NewsletterIssue,
     NewsletterIssueSource,
     NewsletterPublication,
 )
+
+
+class NewsletterPublicationAdminForm(forms.ModelForm):
+    """Admin form matching the web configuration UI's rich-text editing.
+
+    ``intro_content`` uses the same minimal TinyMCE configuration as
+    ``NewsletterPublicationConfigForm`` (only what the server-side
+    sanitizer keeps survives), so the interim admin screen does not offer
+    a plainer editor than the web UI it stands in for.
+    """
+
+    class Meta:
+        model = NewsletterPublication
+        fields = "__all__"
+        widgets = {
+            "intro_content": TinyMCE(
+                attrs={"class": "form-control"},
+                mce_attrs=MINIMAL_TINYMCE_MCE_ATTRS,
+            ),
+        }
 
 
 class NewsletterIssueSourceInline(admin.TabularInline):
@@ -37,6 +61,7 @@ class NewsletterIssueSourceInline(admin.TabularInline):
 
 @admin.register(NewsletterPublication)
 class NewsletterPublicationAdmin(admin.ModelAdmin):
+    form = NewsletterPublicationAdminForm
     list_display = ("display_name", "page", "enabled", "updated_at")
     list_filter = ("enabled",)
     search_fields = ("display_name", "page__title", "page__slug")
@@ -56,6 +81,13 @@ class NewsletterIssueAdmin(admin.ModelAdmin):
     list_filter = ("status", "publication", "year")
     search_fields = ("headline", "edition_label", "publication__display_name")
     ordering = ("-year", "-month", "-edition_order")
+    # The admin's default FileField widget extends ClearableFileInput, which
+    # probes value.url while rendering an existing file; the private
+    # newsletters storage raises NotImplementedError from url(), so the
+    # change form must use a plain FileInput (issue #1235 review).
+    formfield_overrides = {
+        models.FileField: {"widget": forms.FileInput},
+    }
     autocomplete_fields = ("publication",)
     readonly_fields = (
         "created_by",

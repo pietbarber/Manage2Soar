@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block title %}{{ publication.display_name }} — Archive {{ archive_title }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:archive_index' publication.pk %}">&laquo; Archive</a>
+        &middot;
+        <a href="{% url 'newsletters:publication_landing' publication.pk %}">{{ publication.display_name }}</a>
+    </p>
+    <h1 class="mb-3">{{ archive_title }}</h1>
+
+    {% comment %}
+    Teaser listing (issue #1235 review feedback): each issue row carries
+    its month link, headline, and summary so readers can judge whether to
+    open an issue before clicking through, mirroring the club's legacy
+    newsletter site. Archive pages remain link-only: they never embed PDF
+    viewers. The table carries the "sort" class, so the shared
+    tablesort-init.js makes its headers clickable and readers can flip
+    between the default newest-first order and chronological order.
+    {% endcomment %}
+    {% if issues %}
+        <div class="table-responsive">
+            <table class="table table-hover align-top sort">
+                <thead>
+                    <tr>
+                        <th scope="col">Issue</th>
+                        <th scope="col">Headline</th>
+                        <th scope="col">Summary</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for issue in issues %}
+                        <tr>
+                            {% comment %}
+                            data-sort holds a zero-padded year-month-edition key so
+                            tablesort's default string sort orders the rows
+                            chronologically, editions within a month included. The
+                            visible text ("December 2025") would not sort by month
+                            name as plain text.
+                            {% endcomment %}
+                            <td class="text-nowrap"
+                                data-sort="{{ issue.year }}-{{ issue.month|stringformat:'02d' }}-{{ issue.edition_order|stringformat:'03d' }}">
+                                <a href="{% url 'newsletters:issue_detail' issue.pk %}">
+                                    {{ issue.month_name }} {{ issue.year }}
+                                    {% if issue.edition_label %}&mdash; {{ issue.edition_label }}{% endif %}
+                                </a>
+                            </td>
+                            <td>
+                                {% if issue.headline %}
+                                    <a href="{% url 'newsletters:issue_detail' issue.pk %}"
+                                       class="text-decoration-none fw-semibold">{{ issue.headline }}</a>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">
+                                {% comment %} summary is sanitized on save (NewsletterIssue.save). {% endcomment %}
+                                {{ issue.summary|safe }}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="text-muted">No issues were published in {{ archive_title }}.</p>
+    {% endif %}
+</div>
+{% endblock %}
