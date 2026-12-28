@@ -1,6 +1,27 @@
 import pytest
+from django.contrib.auth.models import Group
 
 from siteconfig.models import SiteConfiguration
+
+
+@pytest.fixture
+def seeded_treasurer_group(db):
+    """Return a Treasurer group with the registered finance capabilities."""
+    from django.contrib.auth.models import Permission
+
+    group, created = Group.objects.get_or_create(name="Treasurer")
+    if created:
+        permissions = Permission.objects.filter(
+            content_type__app_label__in=("billing", "logsheet"),
+            codename__in=(
+                "can_manage_billing",
+                "can_manage_logsheet_finances",
+                "can_export_logsheet_finances",
+                "can_unfinalize_logsheet",
+            ),
+        )
+        group.permissions.add(*permissions)
+    return group
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +71,7 @@ def enable_club_accounting(enable_billing_app, seeded_chart):
 
 
 @pytest.fixture
-def books_started(enable_club_accounting):
+def books_started(enable_club_accounting, seeded_treasurer_group):
     """Run Finances Setup so the club books accept entries.
 
     The opening balance goes to the seeded 110 Checking account, and the books
@@ -69,6 +90,7 @@ def books_started(enable_club_accounting):
         is_active=True,
         membership_status="Full Member",
     )
+    actor.groups.add(seeded_treasurer_group)
     return go_live(
         actor=actor,
         start_date=date(get_club_today().year - 1, 1, 1),
