@@ -67,7 +67,7 @@ cd Manage2Soar
 2. Install the locked dependencies and pre-commit hooks:
 
 ```bash
-uv sync --locked
+uv sync
 uv run pre-commit install
 ```
 
@@ -160,20 +160,26 @@ Port issues:
 
 ## Testing and Quality
 
-Run tests with pytest:
+See [AGENTS.md](AGENTS.md#command-reference) for the full command table and
+[its testing policy](AGENTS.md#which-checks-to-run) for choosing checks. Unit
+tests are the default; E2E tests are opt-in and run sequentially.
+
+Run the unit suite:
 
 ```bash
 uv run pytest
 ```
 
-Contributor tooling:
+Run an individual test or the explicitly requested E2E suite:
 
 ```bash
-uv run pre-commit install
-uv run pre-commit run --all-files
+uv run pytest path/to/test.py::TestClass::test_name
+uv run pytest e2e_tests/e2e/ -v
 ```
 
-The pre-commit pipeline includes formatting, security checks, and configuration validation.
+The E2E suite runs sequentially and is excluded from default pytest collection.
+Run the applicable `manage.py check`, migration check, and pre-commit commands
+from the canonical command table for configuration or code changes.
 
 ## Production Deployment
 

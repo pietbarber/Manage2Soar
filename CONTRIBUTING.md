@@ -28,13 +28,17 @@ Git history preserves retired documents. Avoid maintaining a second issue archiv
    ```bash
    ./infrastructure/scripts/setup-dev.sh
    ```
-   Or manually:
+   Or install dependencies and hooks manually:
    ```bash
-   uv sync --locked
+   uv sync
    uv run pre-commit install
    ```
 3. Follow the [local development guide](README.md#local-development) to
    configure `.env`, create a PostgreSQL database, and run migrations.
+
+See [AGENTS.md](AGENTS.md#command-reference) for the canonical command table
+and [testing policy](AGENTS.md#which-checks-to-run) for validation expectations.
+E2E tests are opt-in; the default unit test command excludes them.
 
 ### Updating dependencies
 
@@ -52,20 +56,13 @@ single-host Ansible installs currently use pip with the generated export.
 For optional Ansible tooling on the control machine, see the
 [Ansible guide](infrastructure/ansible/README.md).
 
-### Development Requirements
-
-🔒 **Security Tools Required**: This project uses automated security scanning:
-- **Pre-commit hooks**: Run `uv run pre-commit install` (required for development)
-- **Security scans**: Run automatically on every commit (Bandit, Safety, secret detection)
-- **Code formatting**: Automatic formatting with Black, isort, django-upgrade
-
 ### Contribution Process
 
 1. **Create an issue** for major changes to discuss approach
 2. **Fork the repository** and create a feature branch
-3. **Make your changes** - pre-commit hooks will run security scans automatically
-4. **Write tests** - maintain comprehensive test coverage
-5. **Submit a pull request** - GitHub Actions will run additional security checks
+3. **Make your changes** and run the relevant checks listed in [AGENTS.md](AGENTS.md)
+4. **Add or update tests** when behavior changes
+5. **Submit a pull request** after checking the branch, diff, and target repository
 6. **Address feedback** from code review and security scans
 
 ### Security & Quality Standards

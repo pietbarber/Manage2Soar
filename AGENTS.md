@@ -1,50 +1,118 @@
-## Documentation and temporary files
+# Agent and contributor instructions
 
-Follow [the contributor guide](CONTRIBUTING.md#documentation). Update existing docs for lasting changes.
-Unless explicitly requested, keep plans, handoffs, issue summaries, screenshots,
-and validation logs in the response or ignored `.agent-notes/` at the repo root.
-Never stage scratch files. Check `git status --short` and the staged diff before committing.
+This file is the canonical source for repository setup, commands, testing policy,
+and shared project conventions. Tool-specific files should link here and contain
+only guidance unique to that tool.
 
-## graphify
+## Local setup
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+Requirements are uv and Python 3.14 (uv can install Python), plus PostgreSQL 17+
+for database-backed development and tests. From a fresh clone:
 
-When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+```bash
+uv sync
+uv run pre-commit install
+cp .env.example .env
+```
 
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
-## Python environment
+Set `DJANGO_SECRET_KEY` and `DB_PASSWORD` in `.env`, create a local PostgreSQL
+database and user as described in [README.md](README.md#local-development), then
+run migrations. `.env` is local configuration and must not be committed.
 
-For all Python commands, use the local virtual environment explicitly:
+## Command reference
 
-- Run Python as `.venv/bin/python`
-- Run tools as `.venv/bin/<tool>` (for example, `.venv/bin/pytest`)
-- Never use the system Python or activate another environment unless requested.
+There is no Makefile; run the commands below directly. Run project Python tools
+through `uv run`. E2E tests are deliberately excluded
+from the default pytest collection and must be requested explicitly.
 
-## Pull requests
-Always ask the user to check the branch, diff, and target repo before opening a PR on GitHub. Never create a PR without explicit confirmation.
+| Task | Command |
+| --- | --- |
+| Install dependencies | `uv sync` |
+| Install commit hooks | `uv run pre-commit install` |
+| Apply database migrations | `uv run python manage.py migrate` |
+| Start local server | `uv run python manage.py runserver 127.0.0.1:8001` |
+| Run unit tests | `uv run pytest` |
+| Run one test file, class, or test | `uv run pytest path/to/test.py::TestClass::test_name` |
+| Run E2E tests sequentially | `uv run pytest e2e_tests/e2e/ -v` |
+| Check Django configuration | `uv run python manage.py check` |
+| Check for model migration changes | `uv run python manage.py makemigrations --check --dry-run` |
+| Run all pre-commit hooks | `uv run pre-commit run --all-files` |
+| Run Ruff lint | `uv run ruff check .` |
+| Format Python files | `uv run ruff format .` |
+| Create migrations for an app | `uv run python manage.py makemigrations app_name` |
+| Update vendored frontend assets | `npm ci && npm run vendor` |
+| Refresh the code knowledge graph | `graphify update .` |
+
+The database tests need PostgreSQL and a test role allowed to create databases
+(usually the `CREATEDB` attribute). Tests use the test database configured by
+Django; provide connection settings through `.env` or the test environment.
+Database setup, migrations, and the broad unit suite take time, so prefer the
+narrowest test command that covers the change.
+
+## Which checks to run
+
+- During development, run the test file, class, or case that covers the change.
+- For documentation, comments, or pure configuration edits, skip the full suite;
+  check relevant command examples and run applicable lint or config checks.
+- For behavior confined to one app, run that app's tests.
+- For changes to shared models, settings, or cross-app behavior, run the full unit
+  suite before commit or PR.
+- Run E2E only for browser, JavaScript, offline, or PWA flow changes, or when
+  requested. E2E is sequential and is never the default.
+- For settings or migration changes, run `manage.py check` and
+  `makemigrations --check --dry-run` under both settings modules:
+  `manage2soar.settings` and `manage2soar.settings_single_host`.
+
+## Git and pull requests
+
+Work on a feature branch. Before committing, inspect `git status --short` and
+the staged diff; never stage scratch files. Do not open a GitHub PR until the
+user has checked the branch, diff, and target repository and explicitly
+confirmed PR creation.
+
+## Graphify
+
+This project has a knowledge graph in `graphify-out/`. For codebase questions,
+first run `graphify query "<question>"` when `graphify-out/graph.json` exists;
+use `graphify path "<A>" "<B>"` for relationships and
+`graphify explain "<concept>"` for focused concepts. If
+`graphify-out/wiki/index.md` exists, use it for broad navigation. Read
+`graphify-out/GRAPH_REPORT.md` only for broad architecture review or when query,
+path, and explain do not provide enough context. Dirty graph output is expected
+after hooks or incremental updates; skip Graphify only for stale graph output
+work or when explicitly asked. After modifying code, run `graphify update .`.
 
 ## Deployment drift prevention
 
-The GKE deployment is the default path and uses `manage2soar/settings.py`. Single-host is an explicit variant, not a replacement default. When changing shared behavior:
+GKE is the default deployment path and uses `manage2soar/settings.py`.
+Single-host is an explicit variant. When changing shared behavior, update
+`manage2soar/settings.py` and `manage2soar/settings_single_host.py` together.
+The m2s-app Ansible role renders
+`infrastructure/ansible/roles/m2s-app/templates/settings_single_host.py.j2`
+over the single-host module; update the template in the same change.
+`infrastructure/ansible/roles/m2s-app/tests/test_settings_single_host_template.py`
+checks that the rendered template and checked-in module agree.
 
-- Update `manage2soar/settings.py` and `manage2soar/settings_single_host.py` together.
-- The m2s-app Ansible role also renders `infrastructure/ansible/roles/m2s-app/templates/settings_single_host.py.j2` over the single-host module. Update the template in the same change; `infrastructure/ansible/roles/m2s-app/tests/test_settings_single_host_template.py` fails when the rendered template and checked-in module diverge.
-- If a new environment variable is required, add it to the relevant deployment template (`infrastructure/ansible/roles/m2s-app/templates/env.j2` for single-host, `infrastructure/ansible/roles/gke-deploy/templates/k8s-secrets.yml.j2` for GKE) or give the settings module a safe default. `test_settings_contract.py` guards the single-host side.
-- Verify both settings modules with `manage.py check` and `makemigrations --check` before committing.
-- Do not change the deployment model as a drive-by: artifact pinning, Python runtime, scheduled jobs, and CI topology are tracked as follow-ups, not folded into feature work.
+For a new environment variable, add it to the relevant deployment template
+(`infrastructure/ansible/roles/m2s-app/templates/env.j2` for single-host or
+`infrastructure/ansible/roles/gke-deploy/templates/k8s-secrets.yml.j2` for GKE),
+or give the settings module a safe default. `test_settings_contract.py` guards
+the single-host side. Verify both settings modules with `manage.py check` and
+`makemigrations --check --dry-run` before committing. Do not change the
+deployment model as a drive-by; artifact pinning, Python runtime, scheduled jobs,
+and CI topology are tracked separately.
 
-## Other notes
-Do not to do tests on everything try to keep it only to large changes and before commits
+## Documentation and temporary files
 
-## Local roles/permissions testing notes
+Follow [the contributor guide](CONTRIBUTING.md#documentation) and update
+existing docs for lasting changes. Keep plans, handoffs, issue summaries,
+screenshots, and validation logs in the response or ignored `.agent-notes/` at
+the repository root unless explicitly requested. Do not commit scratch files.
+
+## Local roles and permissions testing
 
 If present, read `.agent-notes/roles-permissions-testing.md` before validating
-the roles/permissions branch. This directory is gitignored and local to this
-checkout; use `docs/runbooks/roles-permissions-release.md` for the shared
-release requirements. Do not assume the local notes exist in other clones or
-that prior synthetic-data results establish tenant-data parity.
+the roles/permissions branch. Use
+`docs/runbooks/roles-permissions-release.md` for shared release requirements.
+Do not assume local notes exist in other clones or that synthetic-data results
+establish tenant-data parity.
