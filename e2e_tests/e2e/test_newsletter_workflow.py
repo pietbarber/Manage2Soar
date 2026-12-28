@@ -134,6 +134,28 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
         )
         # An editor is a per-page grant, nothing more.
         PageMemberPermission.objects.create(page=anchor, member=self.editor)
+        # Deliberately divergent PK sequences: the throwaway publication and
+        # issue consume pk 2 and 1 respectively, so the managed publication's
+        # pk (1) and the issue uploaded in the flow test below (2) can never
+        # coincide. A reverse that passes the issue pk where the view wants
+        # the publication pk would then load the throwaway publication --
+        # whose list the editor has no grant for -- and fail loudly instead
+        # of passing accidentally on a clean one-issue fixture.
+        throwaway_page = Page.objects.create(
+            title="Throwaway Publication", slug="throwaway-publication"
+        )
+        throwaway_publication = NewsletterPublication.objects.create(
+            page=throwaway_page, enabled=True, display_name="Throwaway"
+        )
+        NewsletterIssue.objects.create(
+            publication=throwaway_publication,
+            year=2001,
+            month=1,
+            edition_order=1,
+            headline="Throwaway",
+            pdf=ContentFile(self.pdf_bytes, name="throwaway.pdf"),
+            status=NewsletterIssue.STATUS_DRAFT,
+        )
 
     def upload_draft_issue(self):
         """Drive the management UI: hub -> add issue -> upload -> draft."""
@@ -196,9 +218,12 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
         self.assert_pdf_delivers_valid_bytes(pdf_url)
 
         # --- Publish through the issue list. ---
+        # The list view takes the *publication* pk, not the issue pk; the
+        # setUp throwaway keeps the two sequences deliberately apart so the
+        # distinction is load-bearing.
         self.page.goto(
             f"{self.live_server_url}"
-            f"{reverse('newsletters:manage_issue_list', args=[issue.pk])}"
+            f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
         )
         self.page.click("button.btn-success")  # the draft row's Publish
         self.page.wait_for_selector('.badge:text-is("Published")')
