@@ -13,6 +13,7 @@
 #############################################################
 
 
+import json
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.messages import constants as messages
+from django.core.exceptions import ImproperlyConfigured
 from django.shortcuts import redirect
 from dotenv import load_dotenv
 from google.oauth2 import service_account
@@ -296,6 +298,24 @@ STATS_DUMP_ROOT = os.getenv("STATS_DUMP_ROOT")
 # NEWSLETTER_STORAGE_ROOT, validated to sit outside every served directory.
 GS_NEWSLETTER_BUCKET_NAME = os.getenv("GS_NEWSLETTER_BUCKET_NAME")
 NEWSLETTER_STORAGE_ROOT = os.getenv("NEWSLETTER_STORAGE_ROOT")
+
+# Newsletter cutover redirects (issue #1235, PR 5): operator-set JSON object
+# mapping legacy CMS page slugs to newsletter app routes, activated only
+# after the archive import is validated. Example:
+#   {"newsletter": {"publication": 1, "target": "landing"},
+#    "newsletter-annual-1995": {"publication": 1, "target": "year", "year": 1995}}
+# Empty by default: legacy CMS pages keep serving until an operator opts in.
+# Malformed entries (system check newsletters.E004) and entries whose
+# publication is missing or disabled fall back to the untouched legacy page,
+# which is the documented rollback path -- never a redirect to an error.
+try:
+    NEWSLETTER_CUTOVER_REDIRECTS = json.loads(
+        os.getenv("NEWSLETTER_CUTOVER_REDIRECTS") or "{}"
+    )
+except json.JSONDecodeError as exc:
+    raise ImproperlyConfigured(
+        f"NEWSLETTER_CUTOVER_REDIRECTS must be a JSON object: {exc}"
+    ) from exc
 
 # Credentials for GCS (only load if using GCS)
 if GS_BUCKET_NAME:

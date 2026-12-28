@@ -12,6 +12,9 @@
  * Newsletter routes (/newsletters/) never enter Cache Storage (issue #1235):
  * their content is access-controlled and can be unpublished or revoked at any
  * time, so offline replay of a cached copy would undermine access controls.
+ * The same applies to newsletter cutover redirects: a legacy /cms/<slug>/ URL
+ * that 302s to /newsletters/ is never cached, because fetch() would otherwise
+ * store the final newsletter HTML under the legacy key.
  */
 
 // Cache busting is automatic in production: service_worker_view

@@ -39,11 +39,24 @@ Inventory JSON format::
 
 Reconciliation JSON records reviewed decisions, keyed by
 ``"<bucket>/<object_key>"``. Recognized keys: ``skip``, ``privacy_conflict``
-("resolved" clears the block), and metadata corrections (``year``, ``month``,
-``edition_order``, ``edition_label``, ``publication_day``, ``headline``,
-``summary``). A record whose ``privacy_conflict`` is unresolved after
-reconciliation is BLOCKED and never imported -- unresolved privacy conflicts
-block cutover for the affected content until explicitly resolved.
+and ``audience_conflict`` (each "resolved" clears its block), and metadata
+corrections (``year``, ``month``, ``edition_order``, ``edition_label``,
+``publication_day``, ``headline``, ``summary``). A record whose
+``privacy_conflict`` is unresolved after reconciliation is BLOCKED and never
+imported -- unresolved privacy conflicts block cutover for the affected
+content until explicitly resolved.
+
+Audience guard: imported issues are published under the target
+publication's whole-page audience (the reader app has no per-issue access
+control), so before importing -- in both dry run and ``--apply`` -- the
+command accepts a record only when its legacy source audience is provably
+equal-or-narrower: every supplied provenance field (``cms_page_slug``
+and/or ``cms_document_id``) must resolve, and each source chain must be
+fully public or nested inside the publication's own page chain. Unknown,
+unresolvable or conflicting provenance, and any other restricted source,
+are BLOCKED until reconciliation marks ``"audience_conflict":
+"resolved"`` -- sampling today's users cannot prove equivalence for
+future members or kiosk sessions.
 
 Reruns are idempotent: a (bucket, object_key) with a ``NewsletterIssueSource``
 row is never imported twice, and issues edited since import are skipped and
@@ -78,6 +91,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+from cms.models import Document
+from newsletters.cutover import resolve_legacy_chain
 from newsletters.models import (
     NewsletterImportBatch,
     NewsletterIssue,
@@ -88,8 +103,9 @@ from newsletters.models import (
 _YEAR_RANGE = range(1900, 2101)
 
 # Reconciliation keys allowed to correct inventory metadata. Anything else
-# (other than "skip"/"privacy_conflict") is ignored, and reconciliation
-# entries matching no inventory record are warned about at load time.
+# (other than the decision keys "skip", "privacy_conflict" and
+# "audience_conflict") is ignored, and reconciliation entries matching no
+# inventory record are warned about at load time.
 _CORRECTION_KEYS = {
     "year",
     "month",
@@ -122,6 +138,125 @@ def _has_editorial_changes(issue):
     if issue.updated_by_id is not None:
         return True
     return (issue.updated_at - issue.created_at) > timedelta(seconds=1)
+
+
+def _source_chains(record):
+    """Return ``(chains, unresolved)`` for the record's legacy provenance.
+
+    Evaluates *every* provenance field the record supplies instead of
+    preferring one over another: ``cms_page_slug`` resolves like the
+    cutover redirect's chain, and ``cms_document_id`` resolves to its
+    document's page and ancestors. The legacy site enforced both access
+    paths independently (a page link's chain and ``document_pdf``'s own
+    ancestor chain), so a resolvable public slug must not mask a
+    restricted document's chain. ``unresolved`` is True when a supplied
+    field resolves to no CMS page, making the source audience ambiguous.
+    """
+    chains = []
+    unresolved = False
+    slug = (record.get("cms_page_slug") or "").strip()
+    if slug:
+        chain = resolve_legacy_chain(slug)
+        if chain is None:
+            unresolved = True
+        else:
+            chains.append(chain)
+    if record.get("cms_document_id"):
+        document = (
+            Document.objects.filter(pk=record["cms_document_id"])
+            .select_related("page")
+            .first()
+        )
+        if document is not None and document.page_id is not None:
+            chain = []
+            node = document.page
+            while node is not None:
+                chain.append(node)
+                node = node.parent
+            chains.append(chain)
+        else:
+            unresolved = True
+    return chains, unresolved
+
+
+def _audience_conflict(record, publication):
+    """Return a conflict description when the import's audience is unproven.
+
+    Imported issues publish under the target publication's whole-page
+    audience: the reader app gates every issue and PDF on the publication
+    anchor's full ancestor chain (``can_access_publication``) and has no
+    per-issue access control, so the publication *is* the issue's
+    audience. The guard accepts a record only when its legacy source
+    audience is provably equal-or-narrower, so that no requester --
+    current or future, anonymous or kiosk -- could open the imported
+    issue without having been able to open the legacy source. That holds
+    when every supplied provenance chain resolves and each is either
+
+    - fully public (every requester could already read the source), or
+    - nested inside the publication's own page chain: anyone who passes
+      the destination passes every page of the anchor chain, hence the
+      source chain, under any access rules.
+
+    Anything else -- unknown, unresolvable or conflicting provenance, or
+    a restricted source outside the anchor chain -- is BLOCKED for a
+    reviewed decision (reconciliation key ``"audience_conflict":
+    "resolved"``).
+
+    The guard deliberately does not sample today's users to compare
+    policies: with every current member a director, a directors-only
+    source shows no counterexample against a members-only destination
+    yet broadens access for the next ordinary member, and kiosk rules
+    vary per page. Sampling cannot prove equivalence, so restricted or
+    ambiguous sources wait for the operator's explicit decision, who
+    confirms the broadening -- kiosk audiences included -- is intended.
+    """
+    chains, unresolved = _source_chains(record)
+    if unresolved:
+        return (
+            "source audience unknown (a supplied cms_page_slug or "
+            "cms_document_id resolves to no CMS page), so the record's "
+            "source cannot be checked"
+        )
+    if not chains:
+        return (
+            "source audience unknown (no cms_page_slug or "
+            "cms_document_id supplied), so the import cannot be proven "
+            "not to broaden access"
+        )
+    # The destination's anchor chain: every page can_access_publication
+    # requires of a requester.
+    anchor_ids = set()
+    node = publication.page
+    while node is not None:
+        anchor_ids.add(node.pk)
+        node = node.parent
+    public_chains = 0
+    restricted = False
+    for chain in chains:
+        if all(page.is_public for page in chain):
+            # Fully public: every requester could already read it.
+            public_chains += 1
+        elif {page.pk for page in chain} <= anchor_ids:
+            # Nested inside the destination's own chain: passing the
+            # destination implies passing this source chain, for any
+            # requester and any request -- provably equal-or-narrower.
+            continue
+        else:
+            restricted = True
+    if restricted and public_chains:
+        return (
+            "conflicting source provenance: one supplied chain is fully "
+            "public while another is restricted, so the record's real "
+            "audience is ambiguous"
+        )
+    if restricted:
+        return (
+            "source audience is restricted (a non-public CMS page not "
+            "nested in the publication's own page chain), so the import "
+            "cannot be proven equal-or-narrower for future members or "
+            "kiosk sessions"
+        )
+    return None
 
 
 class Command(BaseCommand):
@@ -260,7 +395,7 @@ class Command(BaseCommand):
                 f"already imported: {results['already']}; "
                 f"edited-since-import preserved: {results['preserved']}; "
                 f"skipped by decision: {results['skipped']}; "
-                f"blocked (privacy): {results['blocked']}; "
+                f"blocked (privacy/audience): {results['blocked']}; "
                 f"problems: {results['problems']}."
             )
         )
@@ -268,7 +403,8 @@ class Command(BaseCommand):
             self.stdout.write(
                 self.style.WARNING(
                     "Blocked records prevent cutover: resolve their privacy "
-                    "conflicts in the reconciliation file and re-run."
+                    "or audience conflicts in the reconciliation file and "
+                    "re-run."
                 )
             )
         if results["problems"] or results["blocked"]:
@@ -311,6 +447,18 @@ class Command(BaseCommand):
                 "BLOCKED",
                 f"{ident}: unresolved privacy conflict; import blocked pending review.",
             )
+        # Audience guard (PR review, issue #1235): the import publishes the
+        # issue under the publication's audience, so prove the import cannot
+        # broaden access before --apply as well as before the redirect-based
+        # cutover. Runs in dry run and apply alike.
+        if decision.get("audience_conflict") != "resolved":
+            conflict = _audience_conflict(record, publication)
+            if conflict:
+                return (
+                    "BLOCKED",
+                    f"{ident}: audience conflict: {conflict}; import blocked "
+                    "pending review.",
+                )
         merged = {
             **record,
             **{k: v for k, v in decision.items() if k in _CORRECTION_KEYS},
