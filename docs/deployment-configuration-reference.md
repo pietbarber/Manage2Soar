@@ -298,8 +298,10 @@ changing deployment variables:
    Either way the application fails closed on misconfiguration; disabling or
    misconfiguring newsletter storage is not a way to weaken access controls.
    The cutover redirects (`NEWSLETTER_CUTOVER_REDIRECTS`) never widen access:
-   every redirect target re-checks page access and the enabled flag, and the
-   legacy pages remain the rollback path.
+   a redirect fires only for a requester who passes the legacy page's own
+   access rules (page plus full ancestor chain), every redirect target
+   re-checks page access and the enabled flag, and the legacy pages remain
+   the rollback path.
 7. **Do not expose user media.** Keep `GS_DEFAULT_ACL=private`; public static
    assets should be separated from private uploads rather than making the
    shared bucket public.

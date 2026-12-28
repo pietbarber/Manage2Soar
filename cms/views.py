@@ -147,10 +147,12 @@ def cms_page(request, **kwargs):
     path_str = kwargs.get("path", "")
     # Newsletter cutover (issue #1235, PR 5): slugs listed in
     # NEWSLETTER_CUTOVER_REDIRECTS 302 to the newsletter app once the import
-    # is validated. Unmapped slugs, malformed entries, and missing/disabled
-    # publications fall through to the legacy page below -- the rollback
-    # path -- so this hook can never take a legacy page offline by accident.
-    cutover_redirect = resolve_cutover_redirect(path_str)
+    # is validated. Unmapped slugs, malformed entries, missing/disabled
+    # publications, and requesters the legacy page's own access rules keep
+    # out all fall through to the legacy page below -- the rollback and
+    # privacy paths -- so this hook can never take a legacy page offline by
+    # accident or widen a legacy restriction.
+    cutover_redirect = resolve_cutover_redirect(path_str, request)
     if cutover_redirect is not None:
         return cutover_redirect
     slugs = [s for s in path_str.split("/") if s]

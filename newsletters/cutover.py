@@ -16,9 +16,12 @@ Design constraints (settled policy, issue #1235):
   entry, or disabling the publication restores legacy serving with no code
   change. The legacy CMS pages are never modified -- they are the rollback
   path.
-- Never an authorization bypass: the redirect target is an app route that
-  re-checks page access and the enabled flag on every request, and the
-  Location is always an app route, never a storage URL.
+- Never an authorization bypass: the redirect fires only for a requester
+  who passes the legacy page's own access rules (page plus its full
+  ancestor chain), so a reader the legacy archive keeps out never follows
+  the cutover into a possibly broader destination. The redirect target is
+  an app route that re-checks page access and the enabled flag on every
+  request, and the Location is always an app route, never a storage URL.
 - Fail-safe resolution: a malformed entry, a missing publication, or a
   disabled publication all fall through to the legacy CMS page (each with
   a log message; the disabled case logs at info because it is the
@@ -32,6 +35,7 @@ from django.conf import settings
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 
+from cms.models import Page
 from newsletters.models import NewsletterPublication
 from newsletters.views import MAX_YEAR, MIN_YEAR
 
@@ -94,14 +98,35 @@ def validate_cutover_entry(slug, entry):
     return None
 
 
-def resolve_cutover_redirect(path):
+def _legacy_chain_allows(path, user, request):
+    """True when ``user`` passes the legacy page's own access rules.
+
+    Mirrors ``cms.views.cms_page``: walks the slash-separated slug chain
+    and requires access to every page and ancestor, so a public legacy
+    page hidden under a restricted parent stays restricted. A missing
+    page returns False -- the view then serves its normal 404 and the
+    cutover never redirects a slug that has no legacy page to preserve.
+    """
+    parent = None
+    for slug in [s for s in path.split("/") if s]:
+        page = Page.objects.filter(slug=slug, parent=parent).first()
+        if page is None or not page.can_user_access(user, request):
+            return False
+        parent = page
+    return True
+
+
+def resolve_cutover_redirect(path, request):
     """Return a 302 response when ``path`` is a configured legacy slug.
 
     Called by ``cms.views.cms_page`` with the slash-separated slug before
     any legacy page lookup. Returns None -- meaning "serve the legacy CMS
     page" -- when the slug is unmapped, the entry is malformed, the
-    publication does not exist, or the publication is disabled (the
-    documented rollback path). A returned redirect carries
+    publication does not exist, the publication is disabled (the
+    documented rollback path), or the requester fails the legacy page's
+    own access rules (privacy gate: the cutover must not move a reader
+    past a restriction the legacy archive enforces, and the legacy view
+    then applies that restriction itself). A returned redirect carries
     ``Cache-Control: private, no-store`` like every other newsletter
     response, and its Location is always an app route, so no storage URL
     can ever leak through a redirect.
@@ -146,6 +171,20 @@ def resolve_cutover_redirect(path):
             "is disabled; serving the legacy CMS page.",
             path,
             publication.pk,
+        )
+        return None
+
+    if not _legacy_chain_allows(path, request.user, request):
+        # Privacy gate (PR review, issue #1235): the redirect may not carry
+        # a reader past the legacy page's own access rules into a
+        # destination they could not have reached from the legacy archive.
+        # Fall through; the legacy view applies the restriction (login
+        # redirect) exactly as before the cutover.
+        logger.info(
+            "Newsletter cutover for legacy slug %r not applied: the "
+            "requester does not pass the legacy page's access rules; "
+            "serving the legacy CMS page.",
+            path,
         )
         return None
 

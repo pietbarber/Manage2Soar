@@ -145,7 +145,11 @@ opt-in per slug, reversible, and never modifies the legacy pages.
    `newsletters.E004`; a malformed entry, a missing publication, or a
    disabled publication falls back to serving the legacy page, never an
    error. Redirects are 302 with `private, no-store`, and every target
-   re-checks page access on each request.
+   re-checks page access on each request. A redirect also fires only for a
+   requester who passes the legacy page's **own** access rules (page plus
+   its full ancestor chain): a reader the legacy archive keeps out stays
+   on the legacy path and gets its login redirect — the cutover never
+   carries a reader past a restriction the legacy pages enforce.
 
 ### Revocation limits of imported issues (read before activating)
 
@@ -203,6 +207,9 @@ app paths *and* on the legacy page's own rules.
       with `Cache-Control: private, no-store`.
 - [ ] Following a redirect as a member without page access lands on the
       login redirect, not content.
+- [ ] Restricting a mapped legacy page (role the readers do not hold)
+      keeps those readers on the legacy login redirect — the cutover does
+      not fire for them — while a reader holding the role is redirected.
 - [ ] Issue PDFs stream through the app (open/download links work on mobile).
 - [ ] Service worker: no newsletter HTML gets cached — a legacy URL cached
       before the cutover is still retained (network-first never evicts

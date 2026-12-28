@@ -3,10 +3,12 @@
 The cutover hook in ``cms.views.cms_page`` consults
 ``NEWSLETTER_CUTOVER_REDIRECTS`` before serving a legacy CMS page. These
 tests pin the settled policy: an enabled, correctly-configured entry 302s
-to the newsletter app route with no-store headers; everything else --
-unmapped slug, malformed entry, missing publication, disabled publication,
-non-object config -- falls through to the untouched legacy page (the
-rollback path) instead of erroring or misrouting. The redirect Location
+to the newsletter app route with no-store headers -- but only for a
+requester who passes the legacy page's own access rules; everything else
+-- unmapped slug, malformed entry, missing publication, disabled
+publication, non-object config, a reader the legacy rules gate out --
+falls through to the untouched legacy page (the rollback and privacy
+path) instead of erroring or misrouting. The redirect Location
 must always be an app route, never a storage URL, so a redirect can never
 leak private storage. System check E004 is covered against the same
 malformed shapes.
@@ -18,6 +20,7 @@ import pytest
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import SystemCheckError
+from django.shortcuts import resolve_url
 from django.test import override_settings
 from django.urls import Resolver404, resolve, reverse
 
@@ -247,11 +250,10 @@ def test_nested_legacy_slug_redirect(client, make_member, publication):
 def test_anonymous_gets_redirect_to_app_route(
     client, legacy_page, publication, make_member
 ):
-    """The hook fires before the page access check; the target re-checks.
-
-    The redirect reveals only the publication pk (already public in any
-    publication that is enabled); access control is enforced by the app
-    route itself, which redirects anonymous readers to login.
+    """A public legacy page passes the privacy gate even for anonymous
+    readers; the redirect still reveals only the publication pk (already
+    public in any enabled publication), and the app route re-checks its
+    own access rules, redirecting anonymous readers to login.
     """
     config = {LEGACY_SLUG: {"publication": publication.pk, "target": "landing"}}
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
@@ -280,29 +282,83 @@ def test_hostile_extra_entry_keys_cannot_steer_redirect(
     _assert_redirect(response, publication, landing_url(publication))
 
 
-def test_redirect_fires_before_restricted_page_access_check(
+def _is_login_redirect(response):
+    """True for the legacy view's login redirect (not a cutover 302)."""
+    login_path = resolve_url(settings.LOGIN_URL)
+    return response.status_code == 302 and response["Location"].startswith(
+        login_path + "?"
+    )
+
+
+def test_restricted_legacy_page_gates_readers_without_the_role(
     client, publication, make_member
 ):
-    """Regression (PR review, issue #1235): the cutover hook runs before
-    the legacy page's own access rules, so the redirect fires even for a
-    reader who cannot see the legacy page; the app route then applies its
-    own access rules to the (public) anchor."""
+    """Privacy gate (PR review, issue #1235): with a role-restricted legacy
+    archive and a public publication anchor, a reader who fails the legacy
+    access check must NOT follow the cutover to the broader destination.
+    The redirect stays on the legacy path, which applies its own
+    restriction (login redirect) exactly as before the cutover."""
     restricted = Page.objects.create(
         title="Newsletter", slug=LEGACY_SLUG, is_public=False
     )
     PageRolePermission.objects.create(page=restricted, role_name="director")
     config = {LEGACY_SLUG: {"publication": publication.pk, "target": "landing"}}
     client.force_login(make_member("cutover-reader"))
-    # Baseline: without cutover this member cannot reach the private page.
+    # Baseline: without cutover this member is gated by the legacy rules.
     baseline = client.get(f"/cms/{LEGACY_SLUG}/")
-    assert baseline.status_code != 200
+    assert _is_login_redirect(baseline)
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = client.get(f"/cms/{LEGACY_SLUG}/")
+    # Same gate, not a cutover redirect: the reader never reaches the
+    # public anchor through the legacy URL.
+    assert _is_login_redirect(response)
+    assert response["Location"] != landing_url(publication)
+    assert "Cache-Control" not in response  # not a cutover response
+
+
+def test_restricted_legacy_page_redirects_readers_with_the_role(
+    client, publication, make_member
+):
+    """A director passes the legacy restriction, so the cutover applies as
+    configured and the app route re-checks its own access rules."""
+    restricted = Page.objects.create(
+        title="Newsletter", slug=LEGACY_SLUG, is_public=False
+    )
+    PageRolePermission.objects.create(page=restricted, role_name="director")
+    config = {LEGACY_SLUG: {"publication": publication.pk, "target": "landing"}}
+    client.force_login(make_member("cutover-director", director=True))
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
         response = client.get(f"/cms/{LEGACY_SLUG}/")
     assert response.status_code == 302
     assert response["Location"] == landing_url(publication)
-    # Following the redirect lands on the public anchor page.
-    followed = client.get(response["Location"])
-    assert followed.status_code == 200
+    assert response["Cache-Control"] == NO_STORE
+
+
+def test_ancestor_restricted_legacy_page_gates_readers_without_the_role(
+    client, publication, make_member
+):
+    """Privacy gate, ancestor case: a public legacy page under a restricted
+    parent stays restricted through the cutover -- the gate walks the full
+    chain, mirroring the legacy view's own ancestor check."""
+    parent = Page.objects.create(
+        title="Archive", slug="archive-parent", is_public=False
+    )
+    PageRolePermission.objects.create(page=parent, role_name="director")
+    Page.objects.create(title="Newsletter", slug=LEGACY_SLUG, parent=parent)
+    nested = f"archive-parent/{LEGACY_SLUG}"
+    config = {nested: {"publication": publication.pk, "target": "landing"}}
+    client.force_login(make_member("cutover-reader"))
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = client.get(f"/cms/{nested}/")
+    assert _is_login_redirect(response)
+    assert response["Location"] != landing_url(publication)
+
+    # A director passes the ancestor restriction: the cutover applies.
+    client.force_login(make_member("cutover-director", director=True))
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = client.get(f"/cms/{nested}/")
+    assert response.status_code == 302
+    assert response["Location"] == landing_url(publication)
 
 
 # ---------------------------------------------------------------------------
