@@ -20,9 +20,10 @@ Design constraints (settled policy, issue #1235):
   re-checks page access and the enabled flag on every request, and the
   Location is always an app route, never a storage URL.
 - Fail-safe resolution: a malformed entry, a missing publication, or a
-  disabled publication all fall through to the legacy CMS page (with a
-  logged warning) rather than redirecting to an error or a 404. The same
-  shape validation backs system check ``newsletters.E004``.
+  disabled publication all fall through to the legacy CMS page (each with
+  a log message; the disabled case logs at info because it is the
+  documented rollback path) rather than redirecting to an error or a 404.
+  The same shape validation backs system check ``newsletters.E004``.
 """
 
 import logging
@@ -106,7 +107,18 @@ def resolve_cutover_redirect(path):
     can ever leak through a redirect.
     """
     config = getattr(settings, "NEWSLETTER_CUTOVER_REDIRECTS", None)
-    if not isinstance(config, dict) or path not in config:
+    if not isinstance(config, dict):
+        # A present-but-non-object value is a malformed deployment (the
+        # settings parse only guards JSON syntax): flag it so operators can
+        # see why every redirect is inactive. An unset setting is the normal
+        # pre-cutover state and stays silent.
+        if config is not None:
+            logger.warning(
+                "Newsletter cutover configuration is present but not a JSON "
+                "object; all cutover redirects are inactive."
+            )
+        return None
+    if path not in config:
         return None
     entry = config[path]
 

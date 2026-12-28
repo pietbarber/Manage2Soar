@@ -3,14 +3,16 @@
 The navbar shows a single "Newsletter" shortcut to the first enabled
 publication's landing page, plus manage/configure entries in the user
 bubble for people with editorial rights. Reader views re-check page
-access on every request, so the link is safe to render for any audience
-the anchor page allows -- visibility of the *link* is not an access
-decision.
+access on every request, so the links are safe to render for any
+audience regardless of the anchor page's access rules -- visibility of
+the *link* is not an access decision.
 """
 
 from django import template
 from django.urls import reverse
 
+from members.authorization import has_webmaster_compatibility_access
+from members.utils import is_active_member
 from newsletters.authorization import can_configure_newsletters, can_manage_newsletters
 from newsletters.models import NewsletterPublication
 
@@ -43,17 +45,29 @@ def newsletter_manage_nav(user):
     (the webmaster-only configuration list). Empty strings mean "hide
     this entry", so the template never shows a link the user cannot use.
 
-    The per-publication editor check runs one query per publication; the
-    club runs a handful, and superusers/webmasters short-circuit before
-    any page-permission lookup. Like the landing shortcut, this is a
-    hint only: every target re-checks access per request.
+    The user-level gates are evaluated once (this tag renders on every
+    authenticated page); only members who are neither superuser nor
+    webmaster pay the per-publication editor queries. Like the landing
+    shortcut, this is a hint only: ``can_manage_newsletters`` remains the
+    authoritative gate for every view, which re-checks access per request.
     """
     manage_url = ""
     configure_url = ""
     if user is not None and getattr(user, "is_authenticated", False):
         publications = NewsletterPublication.objects.select_related("page")
-        if any(
-            can_manage_newsletters(user, publication) for publication in publications
+        # Mirrors the first two gates of can_manage_newsletters (whose
+        # docstring notes superusers are exempt from the membership check)
+        # so superusers/webmasters never reach the per-page queries; the
+        # authoritative check still runs for everyone else.
+        user_level = user.is_superuser or (
+            is_active_member(user) and has_webmaster_compatibility_access(user)
+        )
+        if publications and (
+            user_level
+            or any(
+                can_manage_newsletters(user, publication)
+                for publication in publications
+            )
         ):
             manage_url = reverse("newsletters:manage_hub")
         if can_configure_newsletters(user):

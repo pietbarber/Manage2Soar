@@ -71,12 +71,14 @@ are never deleted by the application, ever.
 
 ## Configuration UI (webmasters)
 
-`/newsletters/configure/` — choose the anchor page (one publication per
-page, enforced by a PROTECT foreign key), display name, sanitized intro
-content, and the enabled flag. **Disabling a publication** turns off the
-reader and editorial interfaces, removes the navbar entry, and switches the
-cutover redirects off (legacy CMS pages resume serving). Nothing is
-deleted; re-enabling needs no migration. Disabling is never a way to
+`/newsletters/manage/configure/` — choose the anchor page (one
+publication per page, enforced by a one-to-one relation; PROTECT stops an
+anchor page backing a publication from being deleted), display name,
+sanitized intro content, and the enabled flag. **Disabling a publication**
+turns off the reader interface (readers see the unavailable page), removes
+the navbar entry, and switches the cutover redirects off (legacy CMS pages
+resume serving); the management screens stay available to editors. Nothing
+is deleted; re-enabling needs no migration. Disabling is never a way to
 reverse intentional privacy changes — the PDFs stay in private storage.
 
 ## Access and privacy rules
@@ -84,11 +86,15 @@ reverse intentional privacy changes — the PDFs stay in private storage.
 - Reader access follows the anchor page's access rules plus the full
   parent chain (a public page under a restricted parent stays restricted).
 - Newsletter PDFs live only in genuinely private storage; there are no
-  direct storage URLs, and every newsletter response (including redirects
-  and PDF streams) carries `Cache-Control: private, no-store`.
-- The service worker never caches newsletter routes, and never caches a
-  redirected navigation, so access-controlled content cannot survive in
-  offline Cache Storage.
+  direct storage URLs, and every newsletter response the app returns
+  directly (including redirects and PDF streams) carries
+  `Cache-Control: private, no-store`. The raised 404s and 405s render
+  through Django's default error handler without the header; they carry
+  no newsletter content.
+- The service worker never caches responses for newsletter routes, and
+  skips caching redirected navigations whose final URL is a newsletter
+  route, so access-controlled content cannot survive in offline Cache
+  Storage.
 
 ## Navbar entry
 
@@ -198,10 +204,11 @@ app paths *and* on the legacy page's own rules.
 - [ ] Following a redirect as a member without page access lands on the
       login redirect, not content.
 - [ ] Issue PDFs stream through the app (open/download links work on mobile).
-- [ ] Service worker: a previously cached legacy URL is not retained after
-      cutover (DevTools → Application → Cache Storage shows no
-      `/cms/<legacy-slug>/` entry holding newsletter HTML); logsheet
-      offline still works.
+- [ ] Service worker: no newsletter HTML gets cached — a legacy URL cached
+      before the cutover is still retained (network-first never evicts
+      existing entries), so confirm in DevTools → Application → Cache
+      Storage that no `/cms/<legacy-slug>/` entry holds newsletter HTML;
+      logsheet offline still works.
 - [ ] Navbar "Newsletter" entry appears and links to the landing page.
 - [ ] Disabling the publication removes the nav entry and restores legacy
       pages; re-enabling restores redirects.

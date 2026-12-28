@@ -15,10 +15,13 @@ Legacy slugs here are test fixtures only; the app never hardcodes any.
 """
 
 import pytest
+from django.conf import settings
+from django.core.management import call_command
+from django.core.management.base import SystemCheckError
 from django.test import override_settings
 from django.urls import Resolver404, resolve, reverse
 
-from cms.models import Page
+from cms.models import Page, PageRolePermission
 from newsletters.checks import check_newsletter_cutover_config
 from newsletters.cutover import validate_cutover_entry
 from newsletters.models import NewsletterPublication
@@ -101,6 +104,36 @@ def test_non_dict_config_serves_legacy_page(client, legacy_page, make_member):
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=["not", "a", "dict"]):
         response = get_legacy(client, make_member)
     assert response.status_code == 200
+
+
+def test_non_dict_config_logs_warning(client, legacy_page, make_member, caplog):
+    """Regression (PR review, issue #1235): a present-but-non-object setting
+    must be visible in the logs. The settings parse only guards JSON
+    syntax, so a parseable non-object value would otherwise silence every
+    redirect with no operator signal."""
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=["not", "a", "dict"]):
+        with caplog.at_level("WARNING", logger="newsletters.cutover"):
+            response = get_legacy(client, make_member)
+    assert response.status_code == 200
+    assert any(
+        "not a JSON object" in record.getMessage()
+        for record in caplog.records
+        if record.name == "newsletters.cutover"
+    )
+
+
+def test_unmapped_slug_and_null_config_stay_silent(
+    client, legacy_page, make_member, caplog
+):
+    """Silence is reserved for the normal fail-safe states: an unmapped
+    slug and an explicitly-null setting must not produce cutover warnings
+    (the null case is flagged by E004 at check time instead)."""
+    client.force_login(make_member("cutover-reader"))
+    with caplog.at_level("WARNING", logger="newsletters.cutover"):
+        client.get(f"/cms/{LEGACY_SLUG}/")
+        with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=None):
+            client.get(f"/cms/{LEGACY_SLUG}/")
+    assert not [r for r in caplog.records if r.name == "newsletters.cutover"]
 
 
 @pytest.mark.parametrize(
@@ -227,6 +260,51 @@ def test_anonymous_gets_redirect_to_app_route(
     assert response["Location"] == landing_url(publication)
 
 
+def test_hostile_extra_entry_keys_cannot_steer_redirect(
+    client, legacy_page, publication, make_member
+):
+    """Regression (PR review, issue #1235): extra keys in an entry are
+    ignored -- only 'publication' and the target's own key are read, so a
+    hostile 'url'/'next'/'target_path' cannot turn the Location into an
+    off-site or storage URL."""
+    entry = {
+        "publication": publication.pk,
+        "target": "landing",
+        "url": "//evil.example/x",
+        "next": "https://evil.example",
+        "target_path": "/etc/passwd",
+    }
+    config = {LEGACY_SLUG: entry}
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = get_legacy(client, make_member)
+    _assert_redirect(response, publication, landing_url(publication))
+
+
+def test_redirect_fires_before_restricted_page_access_check(
+    client, publication, make_member
+):
+    """Regression (PR review, issue #1235): the cutover hook runs before
+    the legacy page's own access rules, so the redirect fires even for a
+    reader who cannot see the legacy page; the app route then applies its
+    own access rules to the (public) anchor."""
+    restricted = Page.objects.create(
+        title="Newsletter", slug=LEGACY_SLUG, is_public=False
+    )
+    PageRolePermission.objects.create(page=restricted, role_name="director")
+    config = {LEGACY_SLUG: {"publication": publication.pk, "target": "landing"}}
+    client.force_login(make_member("cutover-reader"))
+    # Baseline: without cutover this member cannot reach the private page.
+    baseline = client.get(f"/cms/{LEGACY_SLUG}/")
+    assert baseline.status_code != 200
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        response = client.get(f"/cms/{LEGACY_SLUG}/")
+    assert response.status_code == 302
+    assert response["Location"] == landing_url(publication)
+    # Following the redirect lands on the public anchor page.
+    followed = client.get(response["Location"])
+    assert followed.status_code == 200
+
+
 # ---------------------------------------------------------------------------
 # System check E004
 # ---------------------------------------------------------------------------
@@ -311,6 +389,25 @@ def test_check_rejects_explicit_null_config():
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=None):
         errors = check_newsletter_cutover_config(None)
     assert [e.id for e in errors] == ["newsletters.E004"]
+
+
+def test_check_accepts_absent_setting(monkeypatch):
+    """The ``_SETTING_UNSET`` sentinel branch: override_settings can only
+    produce *present* values, so remove the setting outright to pin that a
+    truly absent setting is the normal pre-cutover state, not an error."""
+    monkeypatch.delattr(settings, "NEWSLETTER_CUTOVER_REDIRECTS")
+    assert check_newsletter_cutover_config(None) == []
+
+
+def test_check_is_registered_with_django():
+    """Regression (PR review, issue #1235): E004 must run under
+    ``manage.py check``, not only when called directly -- an unregistered
+    check would let a malformed cutover config deploy silently."""
+    config = {"admin": {"publication": 1, "target": "landing"}}
+    with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
+        with pytest.raises(SystemCheckError) as exc_info:
+            call_command("check")
+    assert "newsletters.E004" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
