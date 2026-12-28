@@ -104,11 +104,14 @@ class DualPathRoutingTests(TestCase):
         self.config.use_ortools_scheduler = True
         self.config.save()
 
-        with patch(
-            "duty_roster.ortools_scheduler.generate_roster_ortools"
-        ) as mock_ortools, patch(
-            "duty_roster.roster_generator._generate_roster_legacy"
-        ) as mock_legacy:
+        with (
+            patch(
+                "duty_roster.ortools_scheduler.generate_roster_ortools"
+            ) as mock_ortools,
+            patch(
+                "duty_roster.roster_generator._generate_roster_legacy"
+            ) as mock_legacy,
+        ):
 
             # Make OR-Tools raise an exception
             mock_ortools.side_effect = RuntimeError("Solver failed")

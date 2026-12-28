@@ -14,7 +14,6 @@ URLconf.
 """
 
 from django.conf import settings
-from django.conf.urls import handler403
 from django.conf.urls.static import static
 from django.shortcuts import redirect
 from django.urls import include, path

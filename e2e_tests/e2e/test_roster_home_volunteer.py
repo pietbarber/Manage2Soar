@@ -165,7 +165,7 @@ class TestRosterHomeUnqualified(DjangoPlaywrightTestCase):
 
         # Ensure an open slot exists
         target_day = date.today() + timedelta(days=8)
-        assignment = DutyAssignment.objects.create(date=target_day)
+        DutyAssignment.objects.create(date=target_day)
 
         self.page.goto(f"{self.live_server_url}/duty_roster/")
         self.page.wait_for_selector("text=Volunteer Opportunities")

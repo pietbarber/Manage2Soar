@@ -4,12 +4,11 @@ Simplified test suite for the notification management commands.
 Tests the actual production commands with minimal mocking to verify core functionality.
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
 
 import pytest
-from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, TransactionTestCase
@@ -24,7 +23,7 @@ class TestCronJobCommandIntegration(TransactionTestCase):
     def test_distributed_locking_prevents_overlap(self):
         """Test that distributed locking prevents overlapping executions."""
         # Create lock for aging logsheets command
-        lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="notify_aging_logsheets",
             locked_by="test-pod-123",
             locked_at=timezone.now(),
@@ -117,7 +116,7 @@ class TestCronJobCommandIntegration(TransactionTestCase):
     def test_force_flag_bypasses_locks(self):
         """Test that --force flag bypasses distributed locking."""
         # Create lock for command
-        lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="notify_aging_logsheets",
             locked_by="other-pod-456",
             locked_at=timezone.now(),
@@ -138,7 +137,7 @@ class TestCronJobCommandIntegration(TransactionTestCase):
     def test_expired_locks_are_cleaned_up(self):
         """Test that expired locks are automatically cleaned up."""
         # Create expired lock
-        expired_lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="notify_aging_logsheets",
             locked_by="dead-pod-789",
             locked_at=timezone.now() - timedelta(hours=2),
@@ -227,14 +226,14 @@ class TestCronJobLockModel(TestCase):
         now = timezone.now()
 
         # Create mix of expired and fresh locks
-        expired_lock1 = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="expired1",
             locked_by="dead-pod1",
             locked_at=now - timedelta(hours=3),
             expires_at=now - timedelta(hours=2),
         )
 
-        fresh_lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="fresh1",
             locked_by="live-pod",
             locked_at=now,

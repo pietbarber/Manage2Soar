@@ -1116,9 +1116,9 @@ def _notify_member_managers_of_contact(contact_submission):
         subject = f"New Visitor Contact: {safe_subject[:100]}"  # Limit subject length
 
         # Sanitize all user input in email body
-        safe_name = contact_submission.name.replace("\r", "").replace("\n", " ")
-        safe_email = contact_submission.email.replace("\r", "").replace("\n", " ")
-        safe_phone = (
+        contact_submission.name.replace("\r", "").replace("\n", " ")
+        contact_submission.email.replace("\r", "").replace("\n", " ")
+        (
             (contact_submission.phone or "Not provided")
             .replace("\r", "")
             .replace("\n", " ")

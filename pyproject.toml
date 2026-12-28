@@ -45,7 +45,6 @@ dev = [
     "black>=26.10.1",
     "django-stubs",
     "django-stubs-ext",
-    "flake8",
     "identify",
     "isort",
     "jinja2",
@@ -61,3 +60,23 @@ dev = [
     # The single-host role installs WhiteNoise separately for its settings module.
     "whitenoise",
 ]
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+extend-exclude = [
+    "venv",
+    "env",
+    "build",
+    "dist",
+    "generated_avatars",
+    "node_modules",
+    ".eggs",
+    ".tox",
+]
+lint.select = ["E", "F"]
+# E501 is temporarily ignored while the existing baseline is cleaned up.
+lint.ignore = ["E203", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/migrations/*" = ["E501", "F401", "F841"]

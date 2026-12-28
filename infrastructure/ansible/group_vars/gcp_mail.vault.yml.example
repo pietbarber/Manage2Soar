@@ -64,4 +64,3 @@ vault_smtp_relay_password: REPLACEME_smtp2go_password
 #   openssl rand -base64 32
 
 # vault_smtp_password: "<GENERATE_WITH_openssl_rand_-base64_32>"
-

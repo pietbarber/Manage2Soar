@@ -52,7 +52,10 @@ class RecentLogsheetFilter(admin.SimpleListFilter):
         from .models import Logsheet
 
         qs = Logsheet.objects.filter(log_date__gte=two_years_ago).order_by("-log_date")
-        return [(str(l.id), l.log_date.strftime("%Y-%m-%d")) for l in qs]
+        return [
+            (str(logsheet.id), logsheet.log_date.strftime("%Y-%m-%d"))
+            for logsheet in qs
+        ]
 
     def queryset(self, request, queryset):
         value = self.value()

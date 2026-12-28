@@ -38,11 +38,17 @@ def test_main_cf_uses_configured_tls_certificate_paths():
     assert defaults["postfix_tls_key_file"] == "/etc/ssl/private/ssl-cert-snakeoil.key"
     assert "postfix_use_self_signed_cert" not in defaults
     tls_lines = "\n".join(
-        line for line in main_cf.splitlines() if "smtpd_tls_" in line and "file =" in line
+        line
+        for line in main_cf.splitlines()
+        if "smtpd_tls_" in line and "file =" in line
     )
-    rendered = Environment().from_string(tls_lines).render(
-        postfix_tls_cert_file="/custom/fullchain.pem",
-        postfix_tls_key_file="/custom/private.key",
+    rendered = (
+        Environment()
+        .from_string(tls_lines)
+        .render(
+            postfix_tls_cert_file="/custom/fullchain.pem",
+            postfix_tls_key_file="/custom/private.key",
+        )
     )
     assert "smtpd_tls_cert_file = /custom/fullchain.pem" in rendered
     assert "smtpd_tls_key_file = /custom/private.key" in rendered
@@ -50,9 +56,17 @@ def test_main_cf_uses_configured_tls_certificate_paths():
     tasks = yaml.safe_load(
         (_TEMPLATE_PATH.parent.parent / "tasks" / "main.yml").read_text()
     )
-    stat_task = next(task for task in tasks if task.get("name") == "Check configured Postfix TLS certificate and key")
+    stat_task = next(
+        task
+        for task in tasks
+        if task.get("name") == "Check configured Postfix TLS certificate and key"
+    )
     assert stat_task["ansible.builtin.stat"]["follow"] is True
-    assertion = next(task for task in tasks if task.get("name") == "Require the configured Postfix TLS certificate pair")
+    assertion = next(
+        task
+        for task in tasks
+        if task.get("name") == "Require the configured Postfix TLS certificate pair"
+    )
     checks = assertion["ansible.builtin.assert"]["that"]
     assert all("| default(false)" in check for check in checks[1:])
     assert "no_log" not in assertion
@@ -61,13 +75,19 @@ def test_main_cf_uses_configured_tls_certificate_paths():
 
 
 def test_pending_postfix_activation_is_recorded_before_config_changes():
-    tasks = yaml.safe_load((_TEMPLATE_PATH.parent.parent / "tasks/main.yml").read_text())
+    tasks = yaml.safe_load(
+        (_TEMPLATE_PATH.parent.parent / "tasks/main.yml").read_text()
+    )
     by_name = {task["name"]: task for task in tasks}
     names = list(by_name)
     preview = "Detect changes to Postfix configuration without writing to disk"
     marker = "Persist pending Postfix activation before replacing configuration"
 
-    assert names.index(preview) < names.index(marker) < names.index("Create Postfix main.cf")
+    assert (
+        names.index(preview)
+        < names.index(marker)
+        < names.index("Create Postfix main.cf")
+    )
     assert names.index(marker) < names.index("Create Postfix master.cf")
     assert by_name[preview]["check_mode"] is True
     assert by_name[preview]["loop"] == ["main.cf", "master.cf"]
@@ -519,7 +539,9 @@ def test_trusted_closeout_reinjects_only_postfix_expanded_subscriber_addresses()
     assert [call.args[:2] for call in smtp.sendmail.call_args_list] == [
         (sender, [subscriber]) for subscriber in subscribers
     ]
-    assert all(call.args == ("127.0.0.1", 10025) for call in smtp_factory.call_args_list)
+    assert all(
+        call.args == ("127.0.0.1", 10025) for call in smtp_factory.call_args_list
+    )
 
 
 def test_administrative_forward_not_detected_as_list(tmp_path):

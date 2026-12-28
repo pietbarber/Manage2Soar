@@ -707,12 +707,18 @@ class QnumAllocationTests(TestCase):
             events.append("question_upsert")
             return real_question_get_or_create(*args, **kwargs)
 
-        with mock.patch(
-            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
-        ) as fake_connect, mock.patch.object(
-            QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
-        ), mock.patch.object(
-            Question.objects, "get_or_create", side_effect=spy_question_get_or_create
+        with (
+            mock.patch(
+                "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+            ) as fake_connect,
+            mock.patch.object(
+                QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
+            ),
+            mock.patch.object(
+                Question.objects,
+                "get_or_create",
+                side_effect=spy_question_get_or_create,
+            ),
         ):
             cursor = (
                 fake_connect.return_value.cursor.return_value.__enter__.return_value
@@ -1156,7 +1162,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
     def test_must_include_with_retired_qnum_is_dropped(self):
         # The instructor view adds pool questions on top of must_include, so
         # keep the pool weight at zero to isolate must-include handling.
-        response = self._post_create(must_include="9301, 9303", weight_ICW="0")
+        self._post_create(must_include="9301, 9303", weight_ICW="0")
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301}
@@ -1164,7 +1170,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
     def test_must_include_overlong_digit_run_does_not_crash(self):
         # Mirrors the knowledgetest view: over-long digit runs are dropped
         # instead of raising ValueError -> 500.
-        response = self._post_create(must_include="9" * 5000, weight_ICW="2")
+        self._post_create(must_include="9" * 5000, weight_ICW="2")
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301, 9302}

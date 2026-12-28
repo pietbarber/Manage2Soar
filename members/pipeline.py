@@ -141,7 +141,6 @@ def redirect_unknown_users_to_application(
         # User doesn't exist - redirect to membership application
         from django.contrib import messages
         from django.shortcuts import redirect
-        from django.urls import reverse
 
         email = details.get("email", "")
         first_name = details.get("first_name", "")

@@ -8,7 +8,6 @@ These are fast Django test client tests — no browser required.
 """
 
 from django.test import Client, TestCase
-from django.urls import reverse
 
 from members.models import Member
 from siteconfig.models import MembershipStatus

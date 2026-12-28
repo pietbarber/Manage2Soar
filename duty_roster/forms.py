@@ -37,7 +37,7 @@ import calendar
 from datetime import date
 
 from django import forms
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from tinymce.widgets import TinyMCE
 

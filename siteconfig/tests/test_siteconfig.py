@@ -1258,10 +1258,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=False
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=False
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1299,10 +1303,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1329,10 +1337,14 @@ class TestPwaIconBackfill:
         def fake_delete(name):
             deleted_files.append(name)
 
-        with patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.delete", side_effect=fake_delete
+        with (
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.delete",
+                side_effect=fake_delete,
+            ),
         ):
             # Clear the logo
             config.club_logo = None

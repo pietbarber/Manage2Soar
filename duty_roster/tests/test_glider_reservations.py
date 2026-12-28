@@ -1780,7 +1780,6 @@ class TestConcurrentReservations:
         self, site_config, member, glider, future_date
     ):
         """Test that yearly limit check uses database locking to prevent race conditions."""
-        from django.db import transaction
 
         # Create reservations up to one below the limit (use different days to avoid conflicts)
         for i in range(site_config.max_reservations_per_year - 1):

@@ -5,11 +5,10 @@ Tests the actual production commands: aging logsheets, late SPRs, and duty delin
 These are the commands running in production Kubernetes CronJobs.
 """
 
-from datetime import datetime, time, timedelta
+from datetime import time, timedelta
 from io import StringIO
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
-import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -22,7 +21,6 @@ from duty_roster.management.commands.notify_aging_logsheets import (
 from duty_roster.management.commands.report_duty_delinquents import (
     Command as DutyDelinquentsCommand,
 )
-from duty_roster.models import DutyAssignment
 from instructors.management.commands.notify_late_sprs import Command as LateSPRsCommand
 from instructors.models import InstructionReport
 from logsheet.models import Airfield, Flight, Logsheet
@@ -131,7 +129,7 @@ class TestAgingLogsheetsCommand(TransactionTestCase):
         # Check email content (using keyword arguments)
         subject = kwargs["subject"]
         message = kwargs["message"]
-        from_email = kwargs["from_email"]
+        kwargs["from_email"]
         recipient_list = kwargs["recipient_list"]
 
         assert "Aging Logsheet" in subject
@@ -222,7 +220,7 @@ class TestLateSPRsCommand(TransactionTestCase):
             finalized=True,
         )
 
-        old_flight = Flight.objects.create(
+        Flight.objects.create(
             logsheet=old_logsheet,
             pilot=self.student,
             instructor=self.instructor,
@@ -772,7 +770,7 @@ class TestCronJobIntegration(TransactionTestCase):
     def test_distributed_locking_prevents_overlap(self):
         """Test that distributed locking prevents overlapping executions."""
         # Create lock for aging logsheets command
-        lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="notify_aging_logsheets",
             locked_by="test-pod-123",
             locked_at=timezone.now(),
@@ -838,7 +836,7 @@ class TestNotificationDedupe(TransactionTestCase):
         Notification.objects.create(
             user=member, message="Other important notice", url="/other/"
         )
-        count_before = Notification.objects.filter(user=member).count()
+        Notification.objects.filter(user=member).count()
 
         # Also create aging notifications to dedupe
         self._create_aging_notifications(member, count=2)

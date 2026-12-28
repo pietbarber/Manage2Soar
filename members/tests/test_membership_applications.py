@@ -2395,7 +2395,7 @@ class SSAMemberConflictModelTests(TestCase):
         """The reuse path reads the same in-memory instance for its SSA
         matching and member updates, so a concurrent contact edit must win
         there too (#1061 review)."""
-        existing = _make_existing_member()
+        _make_existing_member()
         app = _make_conflict_application()
         stale = MembershipApplication.objects.get(pk=app.pk)
         MembershipApplication.objects.filter(pk=app.pk).update(phone="555-010-8888")
@@ -2439,7 +2439,7 @@ class SSAMemberConflictModelTests(TestCase):
         assert Member.objects.filter(SSA_member_number="1061").count() == 1
 
     def test_reuse_adopts_application_email_when_unclaimed(self):
-        existing = _make_existing_member()
+        _make_existing_member()
         app = _make_conflict_application()
 
         member = app.approve_application(confirm_existing_member=True)
@@ -2449,7 +2449,7 @@ class SSAMemberConflictModelTests(TestCase):
         assert app._member_email_conflict is False
 
     def test_reuse_keeps_member_email_when_application_email_is_taken(self):
-        existing = _make_existing_member()
+        _make_existing_member()
         Member.objects.create_user(
             username="squatter1061", email="john.doe1061@example.com"
         )
@@ -2490,7 +2490,7 @@ class SSAMemberConflictModelTests(TestCase):
         # A staff/club-officer account keeps its own email address unless a
         # superuser reviews the change: the identity-edit policy must apply
         # to the reuse path too, not just direct profile edits (#1061 review).
-        existing = _make_existing_member(towpilot=True)
+        _make_existing_member(towpilot=True)
         app = _make_conflict_application()
 
         member = app.approve_application(confirm_existing_member=True)
@@ -3457,7 +3457,7 @@ class SSAConflictViewTests(TestCase):
         # the stored value), erasing the stored number and letting a later
         # approval create a duplicate member (#1061 review).
         self._login(member_manager=True)
-        existing = _make_existing_member()
+        _make_existing_member()
         app = _make_conflict_application()
 
         # Legacy review page: posts the approve action WITHOUT the

@@ -2009,7 +2009,7 @@ class TestVolunteerOpportunities:
         where the tow_pilot slot is empty.
         """
         future = date.today() + timedelta(days=7)
-        assignment = DutyAssignment.objects.create(
+        DutyAssignment.objects.create(
             date=future,
             is_scheduled=True,
         )
@@ -2634,7 +2634,7 @@ class TestVolunteerOpportunitiesEdgeCases:
     def test_no_opportunity_when_slot_filled(self, client, alice, site_config):
         """No opportunity is shown for a role that is already filled."""
         future = date.today() + timedelta(days=7)
-        assignment = DutyAssignment.objects.create(
+        DutyAssignment.objects.create(
             date=future,
             is_scheduled=True,
             tow_pilot=alice,  # alice's own slot is filled

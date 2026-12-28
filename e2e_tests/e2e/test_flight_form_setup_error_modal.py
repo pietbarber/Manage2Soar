@@ -59,7 +59,7 @@ class TestFlightFormSetupErrorModal(DjangoPlaywrightTestCase):
 
         # Click the Add Flight button to trigger the AJAX modal fetch
         add_btn = self.page.locator(
-            f"a[data-url*='add-flight'][data-bs-target='#flightModal']"
+            "a[data-url*='add-flight'][data-bs-target='#flightModal']"
         ).first
         add_btn.click()
 

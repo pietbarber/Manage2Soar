@@ -22,7 +22,6 @@ is not yet available. New code should NEVER import these directly.
 """
 
 # Backwards-compatible import; active location constants live in locations.py.
-from .locations import US_STATE_CHOICES
 
 # =============================================================================
 # DEPRECATED: Use members.utils.membership.get_all_membership_statuses() instead

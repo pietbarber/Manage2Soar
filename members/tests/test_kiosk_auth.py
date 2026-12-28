@@ -12,7 +12,6 @@ Tests cover:
 
 import json
 
-import pytest
 from django.contrib.auth import get_user
 from django.test import Client, TestCase
 from django.urls import reverse

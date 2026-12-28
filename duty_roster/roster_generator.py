@@ -1157,7 +1157,7 @@ def generate_roster(
 
             elapsed_ms = (time.perf_counter() - start_time) * 1000
             logger.info(
-                f"OR-Tools scheduler completed successfully",
+                "OR-Tools scheduler completed successfully",
                 extra={
                     "solve_time_ms": round(elapsed_ms, 2),
                     "year": year,
@@ -1205,7 +1205,7 @@ def generate_roster(
 
     elapsed_ms = (time.perf_counter() - start_time) * 1000
     logger.info(
-        f"Legacy scheduler completed successfully",
+        "Legacy scheduler completed successfully",
         extra={
             "solve_time_ms": round(elapsed_ms, 2),
             "year": year,

@@ -61,7 +61,6 @@ from django.conf import settings
 from django.core.management.base import CommandError
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils import timezone
 
 from instructors.spr_reminders import (
     ALREADY_REMINDED,

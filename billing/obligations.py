@@ -11,8 +11,8 @@ import logging
 from datetime import date
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
 from django.contrib.auth.models import Permission
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.template.loader import render_to_string
@@ -165,8 +165,7 @@ def record_completion(
     """
     obligation = ClubObligation.objects.select_for_update().get(pk=obligation.pk)
     if not obligation.is_active or (
-        expected_due_date is not None
-        and expected_due_date != obligation.next_due_date
+        expected_due_date is not None and expected_due_date != obligation.next_due_date
     ):
         raise ValidationError(ALREADY_RECORDED)
     completion = ObligationCompletion.objects.create(

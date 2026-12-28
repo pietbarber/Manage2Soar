@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import tempfile
+from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 from django.shortcuts import redirect

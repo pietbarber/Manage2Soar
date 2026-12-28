@@ -92,6 +92,15 @@ repos:
         language_version: python3
         args: [--line-length=88]
 
+  # Ruff replaces Flake8 while Black and isort remain separate hooks.
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: .venv/bin/ruff check
+        language: system
+        types: [python]
+
   # Additional security scanning for dependencies
   - repo: https://github.com/Lucas-C/pre-commit-hooks-safety
     rev: v1.4.2

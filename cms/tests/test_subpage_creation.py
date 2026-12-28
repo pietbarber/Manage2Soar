@@ -164,7 +164,7 @@ class SubpageFormPrePopulationTests(TestCase):
         url = reverse("cms:create_page") + f"?parent={self.parent_page.id}"
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, f"Create Subpage under")
+        self.assertContains(response, "Create Subpage under")
         self.assertContains(response, self.parent_page.title)
 
     def test_is_subpage_context(self):

@@ -705,7 +705,6 @@ def test_misc_charges_integration(client, active_member, logsheet_with_flights):
     3. Misc column is conditionally displayed when misc charges exist
     """
     from logsheet.models import MemberCharge
-    from members.models import Member
     from siteconfig.models import ChargeableItem
 
     # Create a chargeable item
