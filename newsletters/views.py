@@ -27,7 +27,9 @@ Access rules (settled policy, issue #1235 revision):
   and are delivered by ``publication_media``, which re-checks page access
   on every request. Draft-status gating applies to issues, not to their
   stored images: once uploaded, an image is visible to the page-access
-  audience even while the issue is a draft (documented policy).
+  audience even while the issue is a draft (policy approved by the
+  project owner during the PR #1376 review; pinned by
+  ``test_draft_issue_images_follow_page_access``).
 
 PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
 check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three

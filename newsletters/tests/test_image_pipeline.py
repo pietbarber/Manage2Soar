@@ -257,6 +257,27 @@ class TestEditorialImageUpload:
         assert response.status_code == 400
         assert "too large" in response.json()["error"]
 
+    def test_decompression_bomb_rejected(self, client, users, publication):
+        # A tiny file whose IHDR declares enormous dimensions: Pillow's
+        # bomb guard fires inside Image.open() (the pixel count exceeds
+        # twice MAX_IMAGE_PIXELS) without allocating the pixel buffer.
+        # DecompressionBombError is not an OSError/ValueError subclass,
+        # so the view must catch it explicitly or this is a 500.
+        import struct
+        import zlib
+
+        bomb = bytearray(PNG_BYTES)
+        bomb[16:20] = struct.pack(">I", 20000)  # width
+        bomb[20:24] = struct.pack(">I", 20000)  # height
+        # IHDR CRC covers type + data; patching the dimensions invalidates
+        # the stored CRC, so recompute it over bytes 12..29.
+        bomb[29:33] = struct.pack(">I", zlib.crc32(bytes(bomb[12:29])))
+        client.force_login(users["editor"])
+        response = post_upload(client, publication, png_upload(content=bytes(bomb)))
+        assert response.status_code == 400
+        assert "too large" in response.json()["error"]
+        assert "location" not in response.json()
+
     def test_csrf_enforced(self, users, publication):
         # The endpoint is deliberately NOT csrf_exempt (unlike the generic
         # members upload the review flagged): a POST without a CSRF token

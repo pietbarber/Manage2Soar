@@ -495,7 +495,8 @@ def upload_editorial_image(request, publication_pk):
     bytes to public media storage. Here the upload is gated by
     ``can_manage_newsletters`` (covering both designated publication editors
     and webmasters), CSRF-protected like every other non-exempt POST,
-    validated with Pillow (PNG/JPEG/GIF/WEBP whitelist plus a size cap),
+    validated with Pillow (PNG/JPEG/GIF/WEBP whitelist, a size cap, and
+    Pillow's decompression-bomb pixel-count guard),
     and written to the private ``newsletters`` storage alias. Reader
     delivery goes through ``newsletters:publication_media``, which
     re-checks page access on every request.
@@ -503,7 +504,9 @@ def upload_editorial_image(request, publication_pk):
     Note the publication-keyed prefix: images uploaded while an issue is
     still a draft are visible to anyone with page access once uploaded —
     draft-status gating applies to issues, not to their stored images
-    (documented policy, see docs/newsletter-editor-guide.md).
+    (documented policy, approved by the project owner during the PR
+    #1376 review; see docs/newsletter-editor-guide.md and the pinned
+    policy test ``test_draft_issue_images_follow_page_access``).
 
     Replies with ``{"location": <gated delivery URL>}``, the JSON shape
     TinyMCE's upload handler expects (static/js/newsletters-tinymce-upload.js).
@@ -529,6 +532,13 @@ def upload_editorial_image(request, publication_pk):
         with Image.open(upload) as image:
             image.verify()
             image_format = (image.format or "").upper()
+    except Image.DecompressionBombError:
+        # Pillow refuses images above twice its MAX_IMAGE_PIXELS budget.
+        # The error derives straight from Exception, so it needs its own
+        # arm here or it escapes as a 500.
+        return _no_store(
+            JsonResponse({"error": "Image dimensions are too large."}, status=400)
+        )
     except (UnidentifiedImageError, OSError, ValueError):
         image_format = ""
     extension = EDITORIAL_IMAGE_EXTENSIONS.get(image_format)

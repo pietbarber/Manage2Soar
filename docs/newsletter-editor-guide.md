@@ -64,7 +64,9 @@ publication (the publication's storage slot does not exist yet) — save the
 publication first, then insert images. Images embedded in an issue stay
 fetchable by anyone with page access even if the issue is later set back
 to draft or unpublished; issue status controls the issue itself, not the
-stored images.
+stored images. This trade-off was reviewed and explicitly approved by the
+project owner during PR #1376 review (Dec 2026). Uploads are additionally
+capped by Pillow's decompression-bomb pixel-count guard.
 
 **Third-party images are a separate disclosure.** An `http(s)` image on a
 third-party host is fetched directly by each reader's browser, so that

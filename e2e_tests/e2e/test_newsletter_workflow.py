@@ -12,6 +12,10 @@ coverage the issue asked for:
   draft -> preview -> publish -> member reader view) driven through the
   management UI with Playwright, including the PDF viewer's fallback
   links;
+* the real TinyMCE editor's image upload (issue #1374 review P1): the
+  image dialog posts through the custom handler to the gated,
+  CSRF-protected endpoint, and the delivered image renders on the issue
+  page with no JavaScript errors;
 * the cutover redirect's cache behaviour under an *actual* service
   worker: neither the newsletter routes nor the legacy cutover URL may
   enter Cache Storage, and going offline on the legacy URL must surface
@@ -163,7 +167,58 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
             status=NewsletterIssue.STATUS_DRAFT,
         )
 
-    def upload_draft_issue(self):
+    def build_test_png(self) -> bytes:
+        """A small valid PNG for the real-editor upload test."""
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (120, 80), "seagreen").save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def insert_image_via_editor(self, png_bytes: bytes) -> str:
+        """Upload an image through the real TinyMCE dialog.
+
+        Waits for the editor to initialise, opens the image dialog and
+        selects the file on its Upload tab — the same path an editor
+        takes. The custom handler (installed through the TinyMCE 6+
+        Options API) posts to the gated endpoint with the CSRF header and
+        replaces the blob with the returned delivery URL, so the img that
+        lands in the content carries the gated src. Returns that src.
+        """
+        editor_frame = self.page.frame_locator(".tox-edit-area iframe")
+        editor_frame.locator("body").click()
+        self.page.click('button[aria-label="Insert/edit image"]')
+        dialog = self.page.locator(".tox-dialog")
+        dialog.wait_for()
+        # The Upload tab exists because the widget configures an
+        # images_upload_handler; its pane (and the dropzone's file
+        # input) mounts lazily when the tab is activated.
+        dialog.locator(".tox-tab:has-text('Upload')").click()
+        # With automatic uploads the file posts the moment it is
+        # selected; capture the gated endpoint's reply, which is the
+        # delivery URL the handler resolves to.
+        with self.page.expect_response(
+            lambda res: "/manage/media/upload/" in res.url, timeout=15000
+        ) as response_info:
+            dialog.locator("input[type='file']").set_input_files(
+                files=[
+                    {
+                        "name": "photo.png",
+                        "mimeType": "image/png",
+                        "buffer": png_bytes,
+                    }
+                ]
+            )
+        location = response_info.value.json()["location"]
+        # Give the dialog a beat to adopt the returned URL, then insert.
+        self.page.wait_for_timeout(500)
+        dialog.locator("button:has-text('Save')").click()
+        gated_img = editor_frame.locator('img[src*="/newsletters/media/"]')
+        gated_img.wait_for(timeout=15000)
+        self.assertEqual(gated_img.get_attribute("src"), location)
+        return location
+
+    def upload_draft_issue(self, insert_image=False):
         """Drive the management UI: hub -> add issue -> upload -> draft."""
         self.login("nl-editor")
         self.page.goto(f"{self.live_server_url}{reverse('newsletters:manage_hub')}")
@@ -185,6 +240,8 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
                 }
             ],
         )
+        if insert_image:
+            self.insert_image_via_editor(self.build_test_png())
         self.page.click('button:has-text("Add as draft")')
         self.page.wait_for_selector('.badge:text-is("Draft")')
 
@@ -258,6 +315,44 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
             f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
         )
         self.assertEqual(response.status, 403)
+
+    def test_editor_uploads_image_through_gated_endpoint(self):
+        """P1 review: the real editor posts to the gated endpoint.
+
+        TinyMCE 6+ removed the legacy ``editor.settings`` write path, so
+        the setup hook installs its handler through the Options API
+        (``editor.options.get``/``set``). This drives the actual image
+        dialog upload and proves the round trip: handler registration,
+        the CSRF'd POST to the gated endpoint, the saved issue, and the
+        gated ``<img>`` rendering on the issue page — with no JavaScript
+        errors along the way.
+        """
+        js_errors = []
+        self.page.on("pageerror", lambda exc: js_errors.append(f"pageerror: {exc}"))
+
+        def record_console_error(msg):
+            if msg.type == "error" and "favicon" not in msg.text:
+                js_errors.append(f"console: {msg.text}")
+
+        self.page.on("console", record_console_error)
+
+        self.upload_draft_issue(insert_image=True)
+
+        # The summary was saved with the gated delivery URL, not a blob.
+        issue = NewsletterIssue.objects.get(publication=self.publication)
+        self.assertIn("/newsletters/media/", issue.summary)
+
+        # The gated image renders for the editor on the issue page: a
+        # naturalWidth above zero proves the browser fetched the
+        # access-controlled URL and decoded the delivered bytes.
+        self.page.click('a:has-text("Preview")')
+        self.page.wait_for_selector("text=Draft preview")
+        img = self.page.locator(".newsletter-issue-detail-summary img")
+        img.wait_for()
+        self.assertIn("/newsletters/media/", img.get_attribute("src"))
+        self.assertGreater(img.evaluate("el => el.naturalWidth"), 0)
+
+        self.assertEqual(js_errors, [], f"JavaScript errors on the page: {js_errors}")
 
     def test_masthead_fits_narrow_viewport(self):
         """Issue #1374 review (P3): no horizontal scroll on a phone.
