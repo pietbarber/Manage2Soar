@@ -826,7 +826,11 @@ class TestPublicationConfigure:
         assert "<h2>Welcome</h2>" in pub.intro_content
         assert "<img" in pub.intro_content
         assert "<script" not in pub.intro_content
-        assert pub.logo.name.startswith("newsletters/logos/")
+        # Truthiness first: logo is nullable, and a set logo with a path
+        # is the precondition for the path assertion below.
+        logo = pub.logo
+        assert logo and logo.name
+        assert logo.name.startswith("newsletters/logos/")
 
     def test_edit_without_new_upload_keeps_existing_logo(
         self, client, users, publication
