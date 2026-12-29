@@ -211,8 +211,8 @@ class TestLateSPRsCommand(TransactionTestCase):
         assert spr_data[0]["escalation_level"] == "NOTICE"  # 7 days = NOTICE level
 
     def test_escalation_levels(self):
-        """Test different escalation levels based on days overdue."""
-        # Test 15-day overdue flight (should be level 2)
+        """Test different escalation levels based on days outstanding."""
+        # A flight 15 days old with no report (should be REMINDER)
         old_date = timezone.now().date() - timedelta(days=15)
         old_airfield = Airfield.objects.create(identifier="KXYZ", name="Old Field")
         old_logsheet = Logsheet.objects.create(

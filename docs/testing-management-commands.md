@@ -241,7 +241,7 @@ class IntegrationTest(TransactionTestCase):
 - Test empty result set
 
 ### 2. Late SPR Command Tests  
-- Test 7/14/21/25/30 day intervals
+- Test the 7/14/21/25-day levels and FINAL in the last 7 days of the look-back
 - Test escalating notification content
 - Test instructor identification
 - Test multiple overdue reports per instructor
