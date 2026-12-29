@@ -7,13 +7,34 @@ members have booked on such a day:
 
 - ``InstructionSlot`` rows hang off the assignment and are deleted with it.
 - ``GliderReservation`` rows are tied to the date only, so nothing deletes
-  them; ``remove_day`` marks the confirmed ones cancelled.
+  them; ``remove_day`` marks the confirmed ones cancelled, unless the day is
+  already past.
+
+A reservation dated before today is left exactly as it is when its day is
+removed. No view, signal or job calls ``GliderReservation.mark_completed``
+or ``mark_no_show``, so nothing moves a reservation out of ``confirmed``
+because its date has passed; it leaves that status only when it is
+cancelled or edited in the admin. So a reservation on a past date normally
+stays ``confirmed`` whether or not it was flown; it is the only record of
+that booking, and it still counts towards the member's reservation limit
+for the year or quarter (whichever the club uses) and for the month it is
+dated in. Such a reservation is not a booking for the purposes of this
+module: it is not listed for confirmation and not reported as cancelled.
+``kept_past_reservations`` counts the ones left behind, so that the view
+can tell the publisher about them.
+
+"Today" is ``timezone.localdate()``, the current date in Django's
+``TIME_ZONE`` setting. Whether a day is past is decided once, when its
+``RemovedDay`` is built, and that answer (``RemovedDay.is_past``) is used
+for everything done with the day afterwards.
 
 The view asks the publisher to confirm before it removes a day for which
 ``collect_removed_days`` reports bookings, and afterwards calls
 ``send_day_cancelled_notifications`` so that each member who lost a booking
-is told. Cancelled instruction requests and reservations that are not in
-``confirmed`` status do not count as bookings.
+on a day that is not past is told. Nobody is notified about a past day, so
+a student whose instruction request went with one is not told. Cancelled
+instruction requests and reservations that are not in ``confirmed`` status
+do not count as bookings.
 """
 
 import logging
@@ -41,14 +62,33 @@ RESERVATION_CANCELLATION_REASON = (
 class RemovedDay:
     """An operating day leaving the roster, with what members booked on it.
 
-    ``slots`` and ``reservations`` are read when the object is built, before
-    the day is removed, because the instruction requests no longer exist
-    afterwards.
+    ``slots`` and ``reservations`` are read by ``collect_removed_days``
+    before the day is removed, because the instruction requests no longer
+    exist afterwards; ``remove_day`` reads ``reservations`` again.
+    ``collect_removed_days`` leaves ``reservations`` empty for a
+    day that is already past, and ``remove_day`` empties it for such a day,
+    so after either it holds only reservations that removing the day
+    cancels.
+
+    ``is_past`` says whether the day was before today, by
+    ``timezone.localdate()``, when the object was built. It is stored, not
+    worked out again on each use, so the day is treated the same way when it
+    is checked against the confirmation, removed and notified about, even if
+    midnight passes in between. A later request builds a new object and
+    decides again. ``is_past`` decides both whether the day's glider
+    reservations are cancelled and whether its members are notified.
+    ``collect_removed_days`` passes it in; when it is left as ``None`` it is
+    set from the date as the object is constructed.
     """
 
     assignment: object
     slots: list = field(default_factory=list)
     reservations: list = field(default_factory=list)
+    is_past: bool | None = None
+
+    def __post_init__(self):
+        if self.is_past is None:
+            self.is_past = self.date < timezone.localdate()
 
     @property
     def date(self):
@@ -80,20 +120,23 @@ class RemovedDay:
             members.setdefault(reservation.member.pk, reservation.member)
         return list(members.values())
 
-    @property
-    def is_past(self):
-        return self.date < timezone.localdate()
-
 
 def collect_removed_days(assignments):
     """Return a ``RemovedDay`` for each assignment, oldest first.
 
     Reads the active instruction requests on each assignment and the
-    confirmed glider reservations for its date.
+    confirmed glider reservations for its date. Reservations on a day that
+    is already past are not read, because ``remove_day`` does not cancel
+    them; the instruction requests on such a day are still listed, since
+    they are deleted with the assignment.
+
+    Today's date is read once here, and each day's ``is_past`` is set from
+    it.
     """
     assignments = sorted(assignments, key=lambda assignment: assignment.date)
     if not assignments:
         return []
+    today = timezone.localdate()
 
     slots_by_assignment = {}
     for slot in (
@@ -107,7 +150,11 @@ def collect_removed_days(assignments):
     reservations_by_date = {}
     for reservation in (
         GliderReservation.objects.filter(
-            date__in=[assignment.date for assignment in assignments],
+            date__in=[
+                assignment.date
+                for assignment in assignments
+                if assignment.date >= today
+            ],
             status="confirmed",
         )
         .select_related("member", "glider")
@@ -115,38 +162,55 @@ def collect_removed_days(assignments):
     ):
         reservations_by_date.setdefault(reservation.date, []).append(reservation)
 
-    return [
-        RemovedDay(
-            assignment=assignment,
-            slots=slots_by_assignment.get(assignment.pk, []),
-            reservations=reservations_by_date.get(assignment.date, []),
+    days = []
+    for assignment in assignments:
+        days.append(
+            RemovedDay(
+                assignment=assignment,
+                slots=slots_by_assignment.get(assignment.pk, []),
+                reservations=reservations_by_date.get(assignment.date, []),
+                is_past=assignment.date < today,
+            )
         )
-        for assignment in assignments
-    ]
+    return days
 
 
 def remove_day(day):
     """Cancel the day's glider reservations and delete its assignment.
+
+    A day that is already past (``day.is_past``) keeps its reservations
+    untouched, whatever ``day.reservations`` held on the way in: only the
+    assignment is deleted and ``day.reservations`` is set to an empty list.
+    ``day.is_past`` is used as it stands, not compared with today's date
+    again: a day that was today when ``collect_removed_days`` built it
+    still has its reservations cancelled if midnight passes before this
+    runs.
 
     Deleting the assignment deletes its instruction requests and role rows
     with it. The reservations are updated with a queryset ``update``, which
     skips ``GliderReservation.save`` and its validation: a reservation that
     could no longer be saved as it stands still has to be cancelled.
 
-    The confirmed reservations for the date are read again here, under a row
-    lock, and ``day.reservations`` is replaced with what was cancelled. A
-    reservation is tied to the date, not to the assignment, so locking the
-    assignment does not stop one being made after ``collect_removed_days``
-    ran; this way it is cancelled and its holder notified with the rest.
+    For a day that is not past, the confirmed reservations for the date are
+    read again here, under a row lock, and ``day.reservations`` is replaced
+    with what was cancelled. A reservation is tied to the date, not to the
+    assignment, so locking the assignment does not stop one being made
+    after ``collect_removed_days`` ran; this way it is cancelled and its
+    holder notified with the rest.
 
     Call this inside the publish transaction.
     """
-    reservations = list(
-        GliderReservation.objects.select_for_update(of=("self",))
-        .filter(date=day.date, status="confirmed")
-        .select_related("member", "glider")
-        .order_by("start_time", "pk")
-    )
+    reservations = []
+    # Checked here as well as in collect_removed_days: this is where the
+    # rows are written, and the caller may have built the day itself, with
+    # reservations on it.
+    if not day.is_past:
+        reservations = list(
+            GliderReservation.objects.select_for_update(of=("self",))
+            .filter(date=day.date, status="confirmed")
+            .select_related("member", "glider")
+            .order_by("start_time", "pk")
+        )
     if reservations:
         GliderReservation.objects.filter(
             pk__in=[reservation.pk for reservation in reservations]
@@ -163,7 +227,8 @@ def _bookings_by_member(days):
     """Group what was cancelled by member: ``{member: [(day, items), ...]}``.
 
     Past days are left out: nobody needs to be told that a day that has
-    already gone by was taken off the roster.
+    already gone by was taken off the roster. Only instruction requests can
+    have been deleted on such a day; its reservations are kept.
     """
     by_member = {}
     for day in days:
@@ -185,8 +250,49 @@ def _bookings_by_member(days):
     return by_member
 
 
+def kept_past_reservations(days, confirmed_keys=()):
+    """Count the confirmed reservations still dated on the past days in ``days``.
+
+    These are the reservations that removing a past day leaves behind: they
+    stay ``confirmed`` on a date that has no operating day any more. Call
+    this after ``remove_day``, inside the publish transaction.
+
+    ``confirmed_keys`` are the booking keys the confirmation form posted. A
+    kept reservation whose key is among them is taken to have been listed
+    for the publisher as one that would be cancelled, while its day was not
+    yet past. The keys are only compared with the reservations found on the
+    past days in ``days``, so a key for anything else counts for nothing.
+
+    One query, whatever the number of days, fetching one row per kept
+    reservation.
+
+    Returns:
+        list: one dict for each past day that has such reservations, oldest
+        first: ``date``, ``kept`` (how many reservations were kept) and
+        ``confirmed`` (how many of those the publisher had confirmed
+        cancelling).
+    """
+    past_dates = [day.date for day in days if day.is_past]
+    if not past_dates:
+        return []
+    confirmed_keys = set(confirmed_keys)
+    by_date = {}
+    for reserved_date, pk in GliderReservation.objects.filter(
+        date__in=past_dates, status="confirmed"
+    ).values_list("date", "pk"):
+        counts = by_date.setdefault(
+            reserved_date, {"date": reserved_date, "kept": 0, "confirmed": 0}
+        )
+        counts["kept"] += 1
+        if f"r{pk}" in confirmed_keys:
+            counts["confirmed"] += 1
+    return [by_date[reserved_date] for reserved_date in sorted(by_date)]
+
+
 def send_day_cancelled_notifications(days, cancelled_by):
     """Tell each member who lost a booking that the day was cancelled.
+
+    Days whose ``is_past`` is true are skipped.
 
     Creates one in-app notification and sends one e-mail per member, listing
     every removed day on which that member had a booking. Call this after
