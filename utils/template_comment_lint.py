@@ -129,8 +129,8 @@ def tracked_html_files(root: Path) -> list[Path]:
         )
     except (OSError, subprocess.CalledProcessError):
         print(
-            "template_comment_lint: git unavailable; falling back to a"
-            " directory walk under " + str(root),
+            f"template_comment_lint: git unavailable; falling back to a"
+            f" directory walk under {root}",
             file=sys.stderr,
         )
         skip = {"node_modules", ".git", "__pycache__", "staticfiles", "media"}
@@ -145,7 +145,7 @@ def tracked_html_files(root: Path) -> list[Path]:
     return [root / name for name in names if name]
 
 
-def _display_name(path: Path, root: Path):
+def _display_name(path: Path, root: Path) -> Path:
     """Path relative to ``root`` when possible, else as given (test support)."""
     try:
         return path.relative_to(root)
