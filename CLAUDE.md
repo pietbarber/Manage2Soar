@@ -15,6 +15,17 @@ This repo has **git hooks and security checks** (bandit, black, isort, django-up
 - Follow the project's existing code style (black, isort already configured)
 - Ask before modifying sensitive files (settings, config, security-related)
 
+## Django template comments
+
+- Inline comments `{# ... #}` must stay on a single line. Django does not
+  match inline comments across newlines, so a multiline one renders into the
+  page HTML verbatim (issue #1409).
+- Use the block form `{% comment %} ... {% endcomment %}` for comments that
+  span lines. Never substitute HTML comments for developer comments — they
+  remain visible in page source.
+- Enforced by the `check-template-comments` pre-commit hook
+  (`utils/template_comment_lint.py`), which scans tracked templates.
+
 ## Command execution
 
 - Prefer Claude Code's Read, Edit, and Write tools over shell redirection.

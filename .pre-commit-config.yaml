@@ -15,6 +15,16 @@ repos:
         language: script
         pass_filenames: false
 
+      # Reject multiline Django inline comments ({# ... #}): Django's inline
+      # comment syntax does not span newlines, so such comments render into
+      # the page HTML verbatim (issue #1409). The script is pure stdlib and
+      # self-scans git-tracked templates, so it needs no filenames passed.
+      - id: check-template-comments
+        name: check multiline Django inline comments
+        entry: python3 utils/template_comment_lint.py
+        language: system
+        pass_filenames: false
+
   # Python security scanning
   - repo: https://github.com/PyCQA/bandit
     rev: "1.8.6"

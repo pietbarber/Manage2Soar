@@ -238,6 +238,11 @@
 - **Affected templates**: CMS pages, biography, syllabus, instruction reports, closeouts, badge descriptions, footer, homepage, membership terms.
 - **Issue #322**: This was a recurring problem - tables would "drip to the right" and overflow the page.
 
+## Django Template Comments (issue #1409)
+- **Inline comments `{# ... #}` must stay on ONE line.** Django's inline comment syntax does not span newlines: a multiline `{# ... #}` renders into the page HTML verbatim, exposing developer comments to readers.
+- **Use the block form** `{% comment %} ... {% endcomment %}` for comments that span lines. Do not use HTML comments (`<!-- -->`) for developer comments — they stay visible in page source.
+- **Enforced:** the `check-template-comments` pre-commit hook runs `utils/template_comment_lint.py`, which scans all git-tracked `*.html` templates.
+
 ## Patterns & Structure
 - **App structure:** Each app has `models.py`, `views.py`, `admin.py`, `urls.py`, and `tests.py`.
 - **Templates:** Per-app in `templates/`; global in `templates/` root.
