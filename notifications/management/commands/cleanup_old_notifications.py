@@ -8,6 +8,12 @@ member-facing display window, ``DISPLAY_WINDOW_DAYS`` in
 Built on ``BaseCronJobCommand``, which supplies the job lock and the
 ``--dry-run`` and ``--force`` options; with ``--dry-run`` the command
 deletes no notifications and reports how many it would delete.
+
+The counts are written to the command's output (at verbosity 1 and above).
+``execute_job`` returns nothing: Django writes a command's return value to
+stdout and accepts only a string there, so returning the count made any run
+that found something to purge, dry run or not, fail after its work was done
+(issue #1394).
 """
 
 from datetime import timedelta
@@ -56,7 +62,7 @@ class Command(BaseCronJobCommand):
 
         if notification_count == 0:
             self.log_info("No old notifications found to purge")
-            return 0
+            return
 
         dismissed_count = stats["dismissed_count"]
         undismissed_count = notification_count - dismissed_count
@@ -80,5 +86,3 @@ class Command(BaseCronJobCommand):
             self.log_info(
                 f"Would purge {notification_count} notification(s) older than {purge_days} days"
             )
-
-        return notification_count
