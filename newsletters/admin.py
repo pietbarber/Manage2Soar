@@ -10,6 +10,7 @@ govern the web UI, not this screen.
 
 from django import forms
 from django.contrib import admin
+from django.core.files.storage import default_storage
 from django.db import models
 from tinymce.widgets import TinyMCE
 
@@ -66,6 +67,56 @@ class NewsletterPublicationAdmin(admin.ModelAdmin):
     list_filter = ("enabled",)
     search_fields = ("display_name", "page__title", "page__slug")
     readonly_fields = ("created_at", "updated_at")
+
+    def save_model(self, request, obj, form, change):
+        """Delete a replaced or cleared logo from public media storage.
+
+        Mirrors the cleanup in ``newsletters.manage_views.configure_edit``
+        so the interim admin screen does not leave orphaned logos fetchable
+        at their old URLs. By the time this runs, form validation has
+        already copied the uploaded/cleared logo onto ``obj``
+        (``BaseModelForm._post_clean``), so the previous path is read from
+        the database row, which is still unmodified until ``form.save()``.
+        """
+        old_logo_name = ""
+        if change:
+            old_logo_name = (
+                type(obj)
+                .objects.filter(pk=obj.pk)
+                .values_list("logo", flat=True)
+                .first()
+                or ""
+            )
+        super().save_model(request, obj, form, change)
+        new_logo_name = obj.logo.name if obj.logo else ""
+        if old_logo_name and new_logo_name != old_logo_name:
+            default_storage.delete(old_logo_name)
+
+    def delete_model(self, request, obj):
+        """Delete the row and its logo file from public media storage.
+
+        Same lifecycle promise as :meth:`save_model`: a deleted
+        publication must not leave a logo fetchable at its old URL. The
+        path is read before the row goes away. (Issue PDFs are *not*
+        deleted here: the retired-PDF recovery window governs those, and
+        publications own no PDFs of their own.)
+        """
+        logo_name = obj.logo.name if obj.logo else ""
+        super().delete_model(request, obj)
+        if logo_name:
+            default_storage.delete(logo_name)
+
+    def delete_queryset(self, request, queryset):
+        """Bulk-delete variant: collect logo paths first, delete after.
+
+        Django's default ``delete_queryset`` is a single-query delete that
+        never calls :meth:`delete_model`, so the bulk changelist action
+        needs its own cleanup.
+        """
+        logo_names = [obj.logo.name for obj in queryset if obj.logo]
+        super().delete_queryset(request, queryset)
+        for logo_name in logo_names:
+            default_storage.delete(logo_name)
 
 
 @admin.register(NewsletterIssue)

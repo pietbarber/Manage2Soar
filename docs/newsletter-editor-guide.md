@@ -10,7 +10,7 @@ Environment variables referenced here are documented in
 | Capability | Who |
 |---|---|
 | Manage the editorial workflow (add, edit, publish, unpublish, replace PDF, reorder) | Newsletter editors: superusers, webmasters, and members with a `PageMemberPermission` on the publication's anchor page |
-| Configure publications (anchor page, display name, intro, enabled flag) | Webmasters and superusers only |
+| Configure publications (anchor page, display name, intro, masthead logo, enabled flag) | Webmasters and superusers only |
 | Read published issues | Everyone who can access the anchor page and its parent pages |
 | Preview drafts | Newsletter editors only (members get 403 on draft pages and PDFs) |
 
@@ -47,10 +47,16 @@ every metadata change, including a rename of the anchor page.
 
 ## Summaries
 
-Summaries are rich text but are sanitized server-side on every save. Only
-paragraphs, line breaks, bold/italic, bullet/numbered lists, and links
-(with safe `rel`/`target`) survive; scripts, styles, and any other markup
-are stripped. The editor offers exactly what survives sanitization.
+Summaries (and publication intros) are rich text but are sanitized
+server-side on every save. Only paragraphs, line breaks, bold/italic,
+bullet/numbered lists, links (with safe `rel`/`target`), headings
+(`h1`–`h6`), `figure`/`figcaption`, and images survive; scripts, styles,
+and any other markup are stripped. The editor offers exactly what survives
+sanitization (its toolbar exposes bold/italic, lists, links, `h2`/`h3`,
+and image upload — images upload to public media storage). Note that an
+uploaded image is publicly fetchable by URL even when the issue itself is
+members-only, and an `http(s)` image on a third-party host lets that host
+see when a reader loads the page.
 
 ## Replacing a PDF and the recovery window
 
@@ -74,8 +80,10 @@ are never deleted by the application, ever.
 `/newsletters/manage/configure/` — choose the anchor page (one
 publication per page, enforced by a one-to-one relation; PROTECT stops an
 anchor page backing a publication from being deleted), display name,
-sanitized intro content, and the enabled flag. **Disabling a publication**
-turns off the reader interface (readers see the unavailable page), removes
+sanitized intro content, an optional masthead logo (public media;
+replacing or clearing it deletes the previous file), and the enabled flag.
+**Disabling a publication** turns off the reader interface (readers see
+the unavailable page), removes
 the navbar entry, and switches the cutover redirects off (legacy CMS pages
 resume serving); the management screens stay available to editors. Nothing
 is deleted; re-enabling needs no migration. Disabling is never a way to

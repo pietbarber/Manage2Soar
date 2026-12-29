@@ -851,6 +851,8 @@ class TestPublicationConfigure:
         assert response.status_code == 302
         publication.refresh_from_db()
         assert publication.logo.name == logo_name
+        # The stored file must survive too, not just the DB reference.
+        assert default_storage.exists(logo_name)
 
     def test_edit_can_clear_the_logo(self, client, users, publication):
         publication.logo.save("masthead.png", logo_upload(), save=True)
