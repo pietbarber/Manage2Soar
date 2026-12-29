@@ -10,6 +10,7 @@ Tests cover:
 """
 
 from datetime import date, timedelta
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
@@ -35,6 +36,7 @@ from duty_roster.ortools_scheduler import (
 )
 from duty_roster.roster_generator import (
     clear_operational_season_cache,
+    generate_roster,
     get_default_max_assignments_per_month,
 )
 from members.constants.membership import DEFAULT_ROLES
@@ -812,6 +814,143 @@ class ORToolsHardConstraintsTests(ORToolsSchedulerTestBase):
             2,
             f"member1 assigned {member1_assignments} times (max is 2)",
         )
+
+    def _solve_instructor_only(self, members, duty_days, preferences):
+        """Solve an instructor-only model with the repeat constraints disabled.
+
+        Leaves the monthly cap as the only hard constraint that limits how
+        often a member can be picked, so the cap tests below isolate it.
+        """
+        data = SchedulingData(
+            members=members,
+            duty_days=duty_days,
+            roles=["instructor"],
+            preferences=preferences,
+            blackouts=set(),
+            avoidances=set(),
+            pairings=set(),
+            role_scarcity={"instructor": {"scarcity_score": 1.0}},
+            earliest_duty_day=duty_days[0],
+            month_span=1,
+        )
+        scheduler = DutyRosterScheduler(
+            data,
+            enforce_anti_repeat=False,
+            enforce_adjacent_weekend_spacing=False,
+        )
+        return scheduler.solve(timeout_seconds=5.0)
+
+    @staticmethod
+    def _assignment_count(result, member):
+        return sum(
+            1
+            for day_schedule in result["schedule"]
+            for member_id in day_schedule["slots"].values()
+            if member_id == member.id
+        )
+
+    def _set_monthly_rate(self, member, rate):
+        pref = DutyPreference.objects.get(member=member)
+        pref.max_assignments_per_month = Decimal(rate)
+        pref.save()
+        return pref
+
+    def test_zero_max_assignments_member_is_never_assigned(self):
+        """A monthly rate of 0 means "never schedule me" (issue #1254)."""
+        pref1 = self._set_monthly_rate(self.member1, "0")
+        sundays = [date(2026, 3, 1) + timedelta(days=i * 7) for i in range(4)]
+
+        result = self._solve_instructor_only(
+            [self.member1, self.member2, self.member4],
+            sundays,
+            {
+                self.member1.id: pref1,
+                self.member2.id: DutyPreference.objects.get(member=self.member2),
+                self.member4.id: DutyPreference.objects.get(member=self.member4),
+            },
+        )
+
+        self.assertIn(result["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(self._assignment_count(result, self.member1), 0)
+        # Every slot is still filled, by the two members who can be scheduled.
+        self.assertEqual(
+            self._assignment_count(result, self.member2)
+            + self._assignment_count(result, self.member4),
+            len(sundays),
+        )
+
+    def test_zero_max_assignments_sole_candidate_leaves_no_eligible_member(self):
+        """A rate-0 member is not a candidate, so a slot only they could fill fails.
+
+        The scheduler reports that the same way as for any other slot without
+        candidates (for example a lone ``dont_schedule`` member): it raises
+        while building the model instead of returning a schedule.
+        """
+        pref1 = self._set_monthly_rate(self.member1, "0")
+
+        with self.assertRaises(RuntimeError) as cm:
+            self._solve_instructor_only(
+                [self.member1],
+                [date(2026, 3, 1)],
+                {self.member1.id: pref1},
+            )
+
+        self.assertIn("no eligible members", str(cm.exception).lower())
+
+    def test_zero_site_default_blocks_member_without_preference(self):
+        """A site default of 0 keeps members without a preference row off the roster."""
+        clear_operational_season_cache()
+        # The default cap is cached outside the test transaction; do not let the
+        # 0 leak into later tests.
+        self.addCleanup(clear_operational_season_cache)
+        SiteConfiguration.objects.create(
+            club_name="Test Club",
+            domain_name="example.org",
+            club_abbreviation="TC",
+            duty_default_max_assignments_per_month=0,
+        )
+        member_without_pref = Member.objects.create(
+            username="nopref_zero_default",
+            email="nopref0@test.com",
+            first_name="NoPref",
+            last_name="ZeroDefault",
+            membership_status="Full Member",
+            instructor=True,
+            is_active=True,
+        )
+        sundays = [date(2026, 3, 1), date(2026, 3, 8)]
+
+        result = self._solve_instructor_only(
+            [member_without_pref, self.member2],
+            sundays,
+            {self.member2.id: DutyPreference.objects.get(member=self.member2)},
+        )
+
+        self.assertIn(result["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(self._assignment_count(result, member_without_pref), 0)
+        self.assertEqual(self._assignment_count(result, self.member2), len(sundays))
+
+    def test_fractional_and_integer_max_assignments_still_cap(self):
+        """Non-zero rates keep their cap: 0.5 rounds up to 1 and 2 stays 2."""
+        pref1 = self._set_monthly_rate(self.member1, "0.5")
+        pref2 = self._set_monthly_rate(self.member2, "2")
+        preferences = {self.member1.id: pref1, self.member2.id: pref2}
+        sundays = [date(2026, 3, 1) + timedelta(days=i * 7) for i in range(4)]
+
+        # Three slots can only be covered by using both caps in full.
+        result = self._solve_instructor_only(
+            [self.member1, self.member2], sundays[:3], preferences
+        )
+        self.assertIn(result["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(self._assignment_count(result, self.member1), 1)
+        self.assertEqual(self._assignment_count(result, self.member2), 2)
+
+        # A fourth slot exceeds the combined cap of three.
+        result = self._solve_instructor_only(
+            [self.member1, self.member2], sundays, preferences
+        )
+        self.assertEqual(result["status"], "INFEASIBLE")
+        self.assertEqual(result["schedule"], [])
 
     def test_default_max_assignments_uses_site_configuration(self):
         """Members without preferences should use SiteConfiguration fallback cap."""
@@ -1973,6 +2112,78 @@ class ORToolsIntegrationTests(TestCase):
         )
         self.assertGreater(len(result), 0)
         print(f"\nPerformance: Solved in {solve_time:.3f}s")
+
+
+class ORToolsZeroCapRosterGenerationTests(TestCase):
+    """What ``generate_roster`` returns when a rate-0 member is the only candidate."""
+
+    @patch("duty_roster.roster_generator.is_within_operational_season")
+    def test_rate_zero_sole_instructor_leaves_instructor_slot_unfilled(
+        self, mock_in_season
+    ):
+        """The slot only a rate-0 member could fill comes back empty (issue #1254).
+
+        The OR-Tools scheduler has no candidate for the instructor slot and
+        raises, so ``generate_roster`` falls back to the legacy generator,
+        which leaves that slot unfilled and still fills the other role.
+        Every member has a saved preference, so the result does not depend on
+        the default cap for members without one.
+        """
+        mock_in_season.return_value = True
+        SiteConfiguration.objects.create(
+            club_name="Test Club",
+            domain_name="example.org",
+            club_abbreviation="TC",
+            use_ortools_scheduler=True,
+        )
+        zero_rate_instructor = Member.objects.create(
+            username="zero_rate_instructor",
+            email="zero_rate@test.com",
+            first_name="Zero",
+            last_name="Rate",
+            membership_status="Full Member",
+            instructor=True,
+            is_active=True,
+        )
+        DutyPreference.objects.create(
+            member=zero_rate_instructor,
+            instructor_percent=100,
+            max_assignments_per_month=Decimal("0"),
+        )
+        towpilot_ids = set()
+        for i in range(2):
+            towpilot = Member.objects.create(
+                username=f"zero_cap_towpilot{i}",
+                email=f"zero_cap_tow{i}@test.com",
+                first_name=f"Tow{i}",
+                last_name="Pilot",
+                membership_status="Full Member",
+                towpilot=True,
+                is_active=True,
+            )
+            DutyPreference.objects.create(
+                member=towpilot,
+                towpilot_percent=100,
+                max_assignments_per_month=8,
+            )
+            towpilot_ids.add(towpilot.id)
+
+        saturday = date(2026, 3, 7)
+        with self.assertLogs("duty_roster.generator", level="WARNING") as logs:
+            schedule = generate_roster(
+                roles=["instructor", "towpilot"],
+                start_date=saturday,
+                end_date=saturday,
+            )
+
+        self.assertTrue(
+            any("falling back to legacy algorithm" in line for line in logs.output),
+            logs.output,
+        )
+        self.assertEqual([entry["date"] for entry in schedule], [saturday])
+        slots = schedule[0]["slots"]
+        self.assertIsNone(slots["instructor"])
+        self.assertIn(slots["towpilot"], towpilot_ids)
 
 
 class ORToolsRegressionTests(TestCase):

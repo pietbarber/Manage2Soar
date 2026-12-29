@@ -172,9 +172,13 @@ class DutyRosterScheduler:
         tuples that are potentially valid (i.e., not blocked by hard constraints).
 
         This reduces the variable count by ~60-80% compared to naive full creation.
+
+        A member whose assignment cap for the range is 0 gets no variables at
+        all, exactly like a ``dont_schedule`` or suspended member.
         """
         logger.info("Creating decision variables (sparse creation)...")
         valid_tuples = set()
+        default_monthly_limit = get_default_max_assignments_per_month()
 
         for member in self.data.members:
             pref = self.data.preferences.get(member.id)
@@ -183,6 +187,17 @@ class DutyRosterScheduler:
             if pref and (pref.dont_schedule or pref.scheduling_suspended):
                 logger.debug(
                     f"Skipping {member.full_display_name}: dont_schedule or suspended"
+                )
+                continue
+
+            # A cap of 0 means "never schedule". Leaving the member without
+            # variables (rather than adding a "<= 0" constraint) also keeps them
+            # out of the fairness targets, which count every member that has a
+            # variable, and lets a slot only they could fill fail fast in
+            # _add_one_assignment_per_slot instead of as a bare INFEASIBLE.
+            if self._assignment_cap(pref, default_monthly_limit) == 0:
+                logger.debug(
+                    f"Skipping {member.full_display_name}: assignment cap is 0"
                 )
                 continue
 
@@ -216,6 +231,21 @@ class DutyRosterScheduler:
         logger.info(
             f"Created {len(self.x)} decision variables from {len(valid_tuples)} valid tuples"
         )
+
+    def _assignment_cap(
+        self, pref: DutyPreference | None, default_monthly_limit: int
+    ) -> int:
+        """Return the most assignments a member may receive in this range.
+
+        The monthly rate comes from the member's ``DutyPreference``, or from
+        ``default_monthly_limit`` when they have none, and is scaled to the
+        range by ``calculate_assignment_cap``. A result of 0 means the member
+        must not be scheduled at all.
+        """
+        monthly_limit = (
+            pref.max_assignments_per_month if pref else default_monthly_limit
+        )
+        return calculate_assignment_cap(monthly_limit, self.data.month_span)
 
     def _is_role_allowed(
         self, member: Member, role: str, pref: DutyPreference | None
@@ -336,8 +366,8 @@ class DutyRosterScheduler:
         7. Max assignments per month
 
         Additional eligibility constraints (role qualification, blackout,
-        dont_schedule/suspended, and role-percentage gating) are enforced during
-        sparse decision-variable creation.
+        dont_schedule/suspended, a zero assignment cap, and role-percentage
+        gating) are enforced during sparse decision-variable creation.
         """
         logger.info("Adding hard constraints...")
 
@@ -580,25 +610,15 @@ class DutyRosterScheduler:
 
         Members without a DutyPreference use the site-configurable default
         max-assignments-per-month value (defaulting to 8 if not configured).
+
+        A member whose cap is 0 has no decision variables (see
+        _create_decision_variables), so there is nothing to constrain here.
         """
         default_monthly_limit = get_default_max_assignments_per_month()
 
         for member in self.data.members:
             pref = self.data.preferences.get(member.id)
-            monthly_limit = (
-                pref.max_assignments_per_month if pref else default_monthly_limit
-            )
-            max_assignments = calculate_assignment_cap(
-                monthly_limit, self.data.month_span
-            )
-
-            # Honor max_assignments including 0 (which means "no assignments allowed")
-            # A value of 0 is a hard constraint: member is ineligible for any assignments
-            # This matches legacy scheduler behavior where 0 blocks all scheduling
-            if max_assignments == 0:
-                # Skip this member entirely by not adding constraints
-                # (they have no valid decision variables anyway due to sparse creation)
-                continue
+            max_assignments = self._assignment_cap(pref, default_monthly_limit)
 
             # Sum all assignments for this member
             total_assignments = [
