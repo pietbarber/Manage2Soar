@@ -2622,6 +2622,26 @@ def needed_for_solo(request, member_id):
 ####################################################
 
 
+def _hours_flown(flights):
+    """Hours from launch to landing over ``flights``, as a float.
+
+    Flights without both times add nothing. The durations are added as
+    ``timedelta`` values, which are exact, and converted to hours once at the
+    end, so a total that is exactly a requirement compares equal to it.
+    Do not add each flight as a fraction of an hour: every fraction is
+    already rounded, which made fifteen 40-minute flights 9.999999999999998
+    hours, and adding the fractions with ``sum()`` does not help (issue
+    #1398).
+    """
+    flown = timedelta()
+    for f in flights:
+        if f.launch_time and f.landing_time:
+            flown += datetime.combine(
+                f.logsheet.log_date, f.landing_time
+            ) - datetime.combine(f.logsheet.log_date, f.launch_time)
+    return flown / timedelta(hours=1)
+
+
 @active_member_required
 def needed_for_checkride(request, member_id):
     student = get_object_or_404(Member, pk=member_id)
@@ -2643,30 +2663,14 @@ def needed_for_checkride(request, member_id):
     flights = Flight.objects.filter(pilot=student)
 
     # 4) Total flight hours (sum launch→landing)
-    total_hours = 0.0
-    for f in flights:
-        if f.launch_time and f.landing_time:
-            delta = datetime.combine(
-                f.logsheet.log_date, f.landing_time
-            ) - datetime.combine(f.logsheet.log_date, f.launch_time)
-            total_hours += delta.total_seconds() / 3600.0
+    total_hours = _hours_flown(flights)
 
     total_flights = flights.count()
 
     # 5) Solo flights/hours
     solo_qs = flights.filter(instructor__isnull=True)
     solo_flights = solo_qs.count()
-    solo_hours = sum(
-        (
-            (
-                datetime.combine(f.logsheet.log_date, f.landing_time)
-                - datetime.combine(f.logsheet.log_date, f.launch_time)
-            ).total_seconds()
-            / 3600.0
-        )
-        for f in solo_qs
-        if f.launch_time and f.landing_time
-    )
+    solo_hours = _hours_flown(solo_qs)
 
     # 6) Instructor-led flights in last 2 calendar months
     instr_qs = flights.filter(
