@@ -7,6 +7,8 @@ ranges from the query string (``start``/``end`` years,
 ``util_start``/``util_end`` ISO dates, and ``all=1`` to include logsheets
 that are not finalized), calls the functions in ``analytics.queries`` and
 renders ``analytics/dashboard.html``.
+A ``start`` or ``end`` that is not a whole year between ``EARLIEST_YEAR`` and
+the current year is replaced by its default (the last fifteen years).
 
 The results go into the context both as flat variables and as the nested
 ``analytics_data`` dict, which the template emits with ``json_script`` for
@@ -34,11 +36,30 @@ def _is_active_member(user):
     return getattr(user, "membership_status", None) in active_statuses
 
 
+# Earliest year the dashboard will chart. The year charts build one series
+# per requested year, so the range has to be bounded.
+EARLIEST_YEAR = 1900
+
+
+def _parse_year(raw, default, latest):
+    """Return ``raw`` as a year between ``EARLIEST_YEAR`` and ``latest``.
+
+    Anything else (missing, not a whole number, out of range) gives
+    ``default``, the same way an unreadable ``util_start``/``util_end`` date
+    falls back to the default date range.
+    """
+    try:
+        year = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return year if EARLIEST_YEAR <= year <= latest else default
+
+
 @user_passes_test(_is_active_member, login_url="login")
 def dashboard(request):
     today = date.today()
-    start = int(request.GET.get("start", today.year - 14))
-    end = int(request.GET.get("end", today.year))
+    start = _parse_year(request.GET.get("start"), today.year - 14, today.year)
+    end = _parse_year(request.GET.get("end"), today.year, today.year)
     finalized_only = request.GET.get("all") != "1"
 
     # --- cumulative flights (defensive) ---
@@ -49,13 +70,13 @@ def dashboard(request):
 
     labels = cast(list[int], cumu_raw.get("labels") or [])
     years_list = cast(list[int], cumu_raw.get("years") or [])
-    data_map = cast(Dict[int, list[int]], cumu_raw.get("data") or {})
+    data_map = cast(Dict[int, list[int | None]], cumu_raw.get("data") or {})
     totals_map = cast(Dict[int, int], cumu_raw.get("totals") or {})
     instr_map = cast(Dict[int, int], cumu_raw.get("instr_counts") or {})
     ops_days_map = cast(Dict[int, int], cumu_raw.get("ops_days") or {})
 
     # JSON-safe keys for template
-    data_json = {str(y): (data_map.get(y) or [0] * 365) for y in years_list}
+    data_json = {str(y): (data_map.get(y) or [0] * len(labels)) for y in years_list}
     totals_json = {str(k): int(v) for k, v in totals_map.items()}
     instr_json = {str(k): int(v) for k, v in instr_map.items()}
 

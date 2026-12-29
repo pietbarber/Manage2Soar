@@ -46,7 +46,7 @@ The **Analytics** app provides read-only, presentation-grade charts for club ope
 - `/analytics/?start=2016&end=2024&all=1`
 - `/analytics/?util_start=2025-07-01&util_end=2025-08-22`
 
-> If a parameter is omitted, a sensible default is applied by the view (annual charts: the last 15 years; date-range charts: year-to-date).
+> If a parameter is omitted, a sensible default is applied by the view (annual charts: the last 15 years; date-range charts: year-to-date). The same default is used for a `start` or `end` that is not a whole year between 1900 and the current year, and for a date that cannot be read.
 
 ---
 
