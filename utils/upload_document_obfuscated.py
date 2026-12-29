@@ -3,9 +3,10 @@
 ``cms.models.upload_document_to`` calls ``upload_document_obfuscated`` for
 a document attached to a page that is not public. The stored name keeps a
 sanitized form of the original file name and adds a random token, so it
-does not hide the original name. A file name containing "script" anywhere
-has its base name replaced by ``file``, and an extension containing
-"script" is dropped.
+does not hide the original name. "script" in the base name is left alone
+(``manuscript.pdf`` keeps ``manuscript``). When "script" is found in the
+extension (``notes.script``), the extension is dropped and the base name is
+replaced by ``file``.
 """
 
 import os
@@ -26,14 +27,19 @@ def upload_document_obfuscated(instance, filename):
     - Page slugs are assumed to be safe (Django's SlugField enforces this).
 
     Note: uses os.path.splitext(), so only the last extension is preserved
-    (e.g., archive.tar.gz becomes archive.tar-<token>.gz).
+    (e.g., archive.tar.gz becomes archivetar-<token>.gz).
+    When "script" is found in the extension, in any case, the extension is
+    dropped and the base name becomes "file" (e.g., "notes.script" ->
+    "file-<token>"). "script" in the base name alone changes nothing (e.g.,
+    "manuscript.pdf" -> "manuscript-<token>.pdf").
     Existing files uploaded with the old token-only naming remain unchanged.
     """
     page_slug = instance.page.slug if instance.page else "uncategorized"
     base_filename = os.path.basename(filename)
     name, ext = os.path.splitext(base_filename)
     ext = ext.strip()
-    if ext and "script" not in ext.lower():
+    script_in_ext = "script" in ext.lower()
+    if ext and not script_in_ext:
         ext_name = re.sub(r"[^A-Za-z0-9]", "", ext.lstrip("."))
         ext = f".{ext_name}" if ext_name else ""
     else:
@@ -52,7 +58,11 @@ def upload_document_obfuscated(instance, filename):
         safe_name = re.sub(r"(?u)[^-\w]", "", safe_name)
         if not safe_name:
             safe_name = "file"
-    if "script" in base_filename.lower():
+    # Only the extension decides this. Testing the whole file name also caught
+    # ordinary names such as "manuscript.pdf" and "description.pdf" (issue #1297);
+    # a base name needs no such rule because the regex above has already reduced
+    # it to word characters and hyphens.
+    if script_in_ext:
         safe_name = "file"
     token = secrets.token_urlsafe(8)
     return f"cms/{page_slug}/{safe_name}-{token}{ext}"
