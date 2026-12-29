@@ -139,6 +139,7 @@ TEMPLATES = [
                 "social_django.context_processors.login_redirect",
                 "django.template.context_processors.static",
                 "django.template.context_processors.media",
+                "notifications.context_processors.notifications",
                 "cms.context_processors.footer_content",
                 "duty_roster.context_processors.instructor_pending_requests",
             ],
