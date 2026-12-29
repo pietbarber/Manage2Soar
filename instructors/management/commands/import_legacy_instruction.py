@@ -9,12 +9,19 @@ lesson.
 
 Things to know before running it:
 
-- There is no dry-run mode and no enclosing transaction. ``--date`` limits
-  the legacy rows read to that date and later.
+- There is no dry-run mode and no transaction around the whole run. Each
+  flight report is written with its scores in a transaction of its own;
+  ground sessions are written one statement at a time. An error while a
+  report is being written therefore leaves none of that report. ``--date``
+  limits the legacy rows read to that date and later.
 - A legacy handle with no matching ``Member.legacy_username`` ends the
   command with exit status 1; rows imported before that point stay.
-- Rows are saved through the ORM, so the ``post_save`` receivers in
-  ``instructors.signals`` run for them, student notifications among them.
+- Rows are saved through the ORM, so the receivers in
+  ``instructors.signals`` run for them: student notifications, and the
+  ``StudentProgressSnapshot`` recompute for each student after each report
+  or session is committed. The import does not need
+  ``backfill_student_progress_snapshot`` run after it. A failed recompute
+  is logged by ``instructors.signals`` and does not stop the import.
 - A narrative last updated before ``HTML_CUTOFF_EPOCH`` is wrapped in
   ``<pre>``. When a legacy timestamp exists, ``created_at`` and
   ``updated_at`` are overwritten with it through a queryset ``update``.
@@ -31,6 +38,7 @@ from datetime import datetime
 import psycopg2
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils.timezone import make_aware
 
 from instructors.models import (
@@ -163,38 +171,42 @@ class Command(BaseCommand):
                 if tz:
                     aware_legacy_dt = aware_legacy_dt.astimezone(tz)
 
-            # Check if report already exists
-            report_obj, created = InstructionReport.objects.get_or_create(
-                student=student,
-                instructor=instructor_member,
-                report_date=date,
-                defaults={"report_text": ""},
-            )
-
-            for number, mode, report_html, updated in items:
-                lesson = TrainingLesson.objects.get(code=number)
-                LessonScore.objects.update_or_create(
-                    report=report_obj, lesson=lesson, defaults={"score": mode}
+            # One transaction per report, so that the snapshot receivers in
+            # instructors.signals recompute the student once, after the
+            # report and all of its scores are stored, and not once per row.
+            with transaction.atomic():
+                # Check if report already exists
+                report_obj, created = InstructionReport.objects.get_or_create(
+                    student=student,
+                    instructor=instructor_member,
+                    report_date=date,
+                    defaults={"report_text": ""},
                 )
 
-                # If this row carries the actual narrative...
-                if report_html:
-                    if updated is not None and updated < HTML_CUTOFF_EPOCH:
-                        new_report_text = f"<pre>{report_html}</pre>"
-                    else:
-                        new_report_text = report_html
-                    if report_obj.report_text != new_report_text:
-                        report_obj.report_text = new_report_text
-                        report_obj.save()
-                        print("✍️ updated narrative", end="", flush=True)
+                for number, mode, report_html, updated in items:
+                    lesson = TrainingLesson.objects.get(code=number)
+                    LessonScore.objects.update_or_create(
+                        report=report_obj, lesson=lesson, defaults={"score": mode}
+                    )
 
-            # Patch created_at/updated_at if legacy timestamp is available
-            if aware_legacy_dt:
-                InstructionReport.objects.filter(pk=report_obj.pk).update(
-                    created_at=aware_legacy_dt, updated_at=aware_legacy_dt
-                )
-                report_obj.created_at = aware_legacy_dt
-                report_obj.updated_at = aware_legacy_dt
+                    # If this row carries the actual narrative...
+                    if report_html:
+                        if updated is not None and updated < HTML_CUTOFF_EPOCH:
+                            new_report_text = f"<pre>{report_html}</pre>"
+                        else:
+                            new_report_text = report_html
+                        if report_obj.report_text != new_report_text:
+                            report_obj.report_text = new_report_text
+                            report_obj.save()
+                            print("✍️ updated narrative", end="", flush=True)
+
+                # Patch created_at/updated_at if legacy timestamp is available
+                if aware_legacy_dt:
+                    InstructionReport.objects.filter(pk=report_obj.pk).update(
+                        created_at=aware_legacy_dt, updated_at=aware_legacy_dt
+                    )
+                    report_obj.created_at = aware_legacy_dt
+                    report_obj.updated_at = aware_legacy_dt
 
             status = "✅ Created" if created else "↺ Updated"
             self.stdout.write(

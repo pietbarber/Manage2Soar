@@ -107,7 +107,7 @@ Recomputes or creates a `StudentProgressSnapshot` for a given `Member`, storing 
 **Side Effects**
 
 * Writes to the database, updating or inserting a row in `StudentProgressSnapshot`.
-* Typically triggered by signal handlers on save of instructional models, and called directly by the `fill_instruction_report` and `log_ground_instruction` views after they write their lesson scores.
+* Called by the receivers in `instructors/signals.py` after the commit of a transaction that saved or deleted a report, ground session or lesson score (see [signals.md](signals.md)), and called directly by the `fill_instruction_report` and `log_ground_instruction` views after they write their lesson scores.
 * Runs in a transaction and locks the student's snapshot row first (`lock_student_progress_snapshot()`), so concurrent recomputes for one student take turns. The two views take the same lock before they save, and keep the save, the scores and the recompute in one transaction.
 
 **Usage Example**

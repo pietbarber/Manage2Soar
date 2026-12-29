@@ -459,10 +459,11 @@ def fill_instruction_report(request, student_id, report_date):
                                 report=report, lesson=lesson, score=score
                             )
 
-                    # The report's post_save signal refreshed the progress
-                    # snapshot before these score rows existed (and, on an
-                    # edit, before the old ones were replaced). Refresh it
-                    # again now that they are final.
+                    # Refresh the progress snapshot now that the scores are
+                    # final, inside the transaction, so that a failure here
+                    # keeps none of the save. The receivers in
+                    # instructors.signals recompute it once more after the
+                    # commit (Issue #1335), to the same values.
                     update_student_progress_snapshot(student)
 
         if changed_report is not None:
@@ -1119,9 +1120,10 @@ def log_ground_instruction(request):
                                 session=session, lesson=lesson, score=sc
                             )
 
-                    # The session's post_save signal refreshed the progress
-                    # snapshot before these score rows existed; refresh it
-                    # again now that they do.
+                    # Refresh the progress snapshot now that the scores
+                    # exist, inside the transaction. The receivers in
+                    # instructors.signals recompute it once more after the
+                    # commit (Issue #1335), to the same values.
                     if student:
                         update_student_progress_snapshot(student)
 

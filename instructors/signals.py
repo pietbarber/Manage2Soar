@@ -19,26 +19,45 @@ instructor's overdue-SPR notifications once
 ``OVERDUE_SPR_NOTIFICATION_FRAGMENT``, so that constant and the message
 written by the ``notify_late_sprs`` command have to stay in step.
 
-Other receivers refresh ``StudentProgressSnapshot`` through
-``instructors.utils.update_student_progress_snapshot``. They return early
-when ``is_safe_to_run_signals`` is false, which includes runs where
-``sys.argv`` has an element exactly equal to ``test`` or ``pytest``. The
-notification receivers do not consult it.
+Other receivers keep ``StudentProgressSnapshot`` current (Issue #1335). A
+save or delete of an ``InstructionReport``, ``GroundInstruction``,
+``LessonScore`` or ``GroundLessonScore`` notes the student it affects, and
+``instructors.utils.update_student_progress_snapshot`` runs for each noted
+student once the transaction has committed, or at once when there is none.
+The recompute is therefore never part of the transaction that wrote the
+rows: it sees all of them, it takes the lock on the student's snapshot row
+while holding no other lock, and its failure is logged without affecting
+the write. These receivers return early when ``is_safe_to_run_signals`` is
+false, which includes runs where ``sys.argv`` has an element exactly equal
+to ``test`` or ``pytest``. The notification receivers do not consult it.
+
+Model signals are not sent by ``QuerySet.update()``, ``bulk_create``,
+``bulk_update`` or raw SQL, so those leave the snapshot as it was; the
+``backfill_student_progress_snapshot`` command recomputes the snapshots of
+all active members. ``QuerySet.delete()`` does send them.
 """
 
 import logging
 import sys
+import threading
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models.signals import post_save
+from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from notifications.models import Notification
 
-from .models import GroundInstruction, InstructionReport, MemberQualification
+from .models import (
+    GroundInstruction,
+    GroundLessonScore,
+    InstructionReport,
+    LessonScore,
+    MemberQualification,
+)
 from .utils import (
     OVERDUE_SPR_NOTIFICATION_FRAGMENT,
     get_instructor_has_overdue_sprs,
@@ -280,45 +299,232 @@ def is_safe_to_run_signals():
 ####################################################
 # Signal handlers for updating StudentProgressSnapshot
 #
-# These receivers listen for post-save events on InstructionReport
-# and GroundInstruction models, and trigger a refresh of the
-# StudentProgressSnapshot for the affected student.
+# Receivers on InstructionReport, GroundInstruction, LessonScore and
+# GroundLessonScore note which students a save or delete affects. The
+# snapshots are recomputed after the surrounding transaction commits.
 ####################################################
 
+# Model -> the foreign key that leads to the snapshot's student: the student
+# itself for the two parent models, the parent for the two score models.
+_SNAPSHOT_OWNER_FIELD = {
+    InstructionReport: "student_id",
+    GroundInstruction: "student_id",
+    LessonScore: "report_id",
+    GroundLessonScore: "session_id",
+}
+_SNAPSHOT_MODELS = tuple(_SNAPSHOT_OWNER_FIELD)
 
-@receiver(post_save, sender=InstructionReport)
-def instruction_report_saved(sender, instance, **kwargs):
+# What still has to be recomputed, per thread and database alias. Database
+# connections are per thread, and so is the transaction a write belongs to.
+_pending_snapshot_refreshes = threading.local()
+
+
+class _PendingSnapshotRefreshes:
+    """Students, reports and ground sessions noted since the last recompute.
+
+    Score rows are noted by their parent's id and turned into students when
+    the recompute runs, which costs no query while the scores are written.
     """
-    Handler for InstructionReport saves.
 
-    Whenever an InstructionReport is created or updated, this
-    signal fires and calls update_student_progress_snapshot()
-    for the report's student to keep the snapshot in sync.
+    def __init__(self):
+        self.student_ids = set()
+        self.report_ids = set()
+        self.session_ids = set()
 
-    It sees only the lesson score rows that exist when the report is
-    saved. Code that writes scores afterwards has to refresh the snapshot
-    again, as ``instructors.views.fill_instruction_report`` does
-    (Issue #1257); the admin inlines do not.
+    def note(self, model, owner_id):
+        if owner_id is None:
+            return
+        if model is LessonScore:
+            self.report_ids.add(owner_id)
+        elif model is GroundLessonScore:
+            self.session_ids.add(owner_id)
+        else:
+            self.student_ids.add(owner_id)
+
+    def take(self):
+        """Return the noted student, report and session ids and forget them."""
+        noted = (self.student_ids, self.report_ids, self.session_ids)
+        self.student_ids, self.report_ids, self.session_ids = set(), set(), set()
+        return noted
+
+
+def _pending_refreshes(using):
+    by_alias = getattr(_pending_snapshot_refreshes, "by_alias", None)
+    if by_alias is None:
+        by_alias = _pending_snapshot_refreshes.by_alias = {}
+    return by_alias.setdefault(using, _PendingSnapshotRefreshes())
+
+
+def _schedule_snapshot_refresh(model, owner_ids, using):
+    """Recompute the snapshots these rows belong to once the write is committed.
+
+    Under autocommit the callback runs at once. Every call registers a
+    callback, because Django drops the ones registered inside a savepoint
+    that is rolled back; the first to run does all the work that was noted
+    and the others find nothing left, so one transaction recomputes each
+    student once. What was noted in a transaction that rolls back stays
+    behind. It is recomputed with the next training record written on the
+    same thread and database alias whose transaction commits (other commits
+    register no callback here); that costs a recompute and changes nothing.
+    """
+    pending = _pending_refreshes(using)
+    for owner_id in owner_ids:
+        pending.note(model, owner_id)
+    transaction.on_commit(lambda: _refresh_pending_snapshots(using), using=using)
+
+
+def _refresh_pending_snapshots(using):
+    """Recompute the snapshot of every student noted on this connection.
+
+    Runs after the commit, so it holds no other lock when
+    ``update_student_progress_snapshot`` takes the one on the student's
+    snapshot row, and each student is recomputed in a transaction of its
+    own. The write is already committed and a failure here cannot undo it,
+    so failures are logged and not raised; the snapshot then stays as it was
+    until the next recompute for that student.
+    """
+    student_ids, report_ids, session_ids = _pending_refreshes(using).take()
+    if not (student_ids or report_ids or session_ids):
+        return
+    try:
+        affected = set(student_ids)
+        # A parent that no longer exists was deleted, and its own post_delete
+        # receiver noted the student.
+        if report_ids:
+            affected.update(
+                InstructionReport.objects.filter(pk__in=report_ids).values_list(
+                    "student_id", flat=True
+                )
+            )
+        if session_ids:
+            affected.update(
+                GroundInstruction.objects.filter(pk__in=session_ids).values_list(
+                    "student_id", flat=True
+                )
+            )
+        # A student deleted in the same transaction has no snapshot to keep.
+        students = list(get_user_model().objects.filter(pk__in=affected).order_by("pk"))
+    except Exception:
+        # The ids are no longer pending, so the log is the only record of
+        # which snapshots were left out of date.
+        logger.exception(
+            "Could not work out which progress snapshots to refresh. They are "
+            "out of date until the next recompute for: students %s, and the "
+            "students of instruction reports %s and ground sessions %s",
+            sorted(student_ids),
+            sorted(report_ids),
+            sorted(session_ids),
+        )
+        return
+    for student in students:
+        try:
+            update_student_progress_snapshot(student)
+        except Exception:
+            logger.exception(
+                "Progress snapshot refresh failed for student %s; "
+                "the snapshot is out of date until the next recompute",
+                student.pk,
+            )
+
+
+def _stored_snapshot_owner_id(sender, instance, using):
+    field = _SNAPSHOT_OWNER_FIELD[sender]
+    return (
+        sender._base_manager.using(using)
+        .filter(pk=instance.pk)
+        .values_list(field, flat=True)
+        .first()
+    )
+
+
+def remember_prior_snapshot_owner(sender, instance, raw=False, using=None, **kwargs):
+    """Before an update, note whose snapshot the stored row counts towards.
+
+    A report or session can be given to another student, and a score moved
+    to another report or session. ``post_save`` sees only the new owner, so
+    the stored one is read here (one query per update) and kept on the
+    instance for ``training_record_saved``. Not done for fixture loads.
+
+    An instance that Django treats as new (``_state.adding``) is not looked
+    up, even when it carries the primary key of a stored row and the save
+    overwrites that row; the stored row's owner is then not refreshed.
+    """
+    instance._prior_snapshot_owner_id = None
+    if raw or instance._state.adding or instance.pk is None:
+        return
+    if not is_safe_to_run_signals():
+        return
+    instance._prior_snapshot_owner_id = _stored_snapshot_owner_id(
+        sender, instance, using
+    )
+
+
+def training_record_saved(sender, instance, using=None, **kwargs):
+    """Schedule a snapshot recompute for the student(s) a saved row affects.
+
+    Connected to ``post_save`` of the four models in ``_SNAPSHOT_MODELS``.
+    The recompute is deferred to the commit, see
+    ``_schedule_snapshot_refresh``; a transaction that writes a report and
+    its scores therefore recomputes once, after all of them.
     """
     if not is_safe_to_run_signals():
         return
-    update_student_progress_snapshot(instance.student)
+    owner_ids = {
+        getattr(instance, _SNAPSHOT_OWNER_FIELD[sender]),
+        getattr(instance, "_prior_snapshot_owner_id", None),
+    }
+    _schedule_snapshot_refresh(sender, owner_ids, using)
 
 
-@receiver(post_save, sender=GroundInstruction)
-def ground_instruction_saved(sender, instance, **kwargs):
-    """
-    Handler for GroundInstruction saves.
+def load_snapshot_owner_before_delete(sender, instance, **kwargs):
+    """Before a delete, load the owner id if the instance deferred it.
 
-    Whenever a GroundInstruction session is created or updated,
-    this signal fires and calls update_student_progress_snapshot()
-    for the session's student to update the snapshot accordingly.
-
-    It sees only the lesson score rows that exist when the session is
-    saved. Code that writes scores afterwards has to refresh the snapshot
-    again, as ``instructors.views.log_ground_instruction`` does
-    (Issue #1257); the admin inlines do not.
+    An instance fetched with ``only()`` or ``defer()`` may not hold the id
+    ``training_record_deleted`` needs, and by ``post_delete`` the row can no
+    longer be read. Reading the attribute here loads it (one query) while
+    the row still exists; an instance that already holds it costs nothing.
+    If the row is already gone there is nothing to load, and
+    ``training_record_deleted`` logs that it had no id.
     """
     if not is_safe_to_run_signals():
         return
-    update_student_progress_snapshot(instance.student)
+    field = _SNAPSHOT_OWNER_FIELD[sender]
+    if field not in instance.__dict__:
+        try:
+            getattr(instance, field)
+        except sender.DoesNotExist:
+            pass
+
+
+def training_record_deleted(sender, instance, using=None, **kwargs):
+    """Schedule a snapshot recompute for the student a deleted row counted for.
+
+    Connected to ``post_delete`` of the four models in ``_SNAPSHOT_MODELS``.
+    Uses only ids held on the deleted instance, never the related object: in
+    a cascade the parent may be gone, and then its own ``post_delete`` has
+    noted the student. The id is read from the instance's ``__dict__``,
+    because reading a deferred field here would query for the deleted row
+    and raise; ``load_snapshot_owner_before_delete`` loads it beforehand.
+    If it is absent all the same, the delete goes ahead and a warning says
+    that the snapshot was not refreshed.
+    """
+    if not is_safe_to_run_signals():
+        return
+    field = _SNAPSHOT_OWNER_FIELD[sender]
+    if field not in instance.__dict__:
+        logger.warning(
+            "Deleted %s %s without its %s loaded; the progress snapshot it "
+            "counted towards was not refreshed",
+            sender.__name__,
+            instance.pk,
+            field,
+        )
+        return
+    _schedule_snapshot_refresh(sender, {instance.__dict__[field]}, using)
+
+
+for _model in _SNAPSHOT_MODELS:
+    pre_save.connect(remember_prior_snapshot_owner, sender=_model)
+    pre_delete.connect(load_snapshot_owner_before_delete, sender=_model)
+    post_save.connect(training_record_saved, sender=_model)
+    post_delete.connect(training_record_deleted, sender=_model)
