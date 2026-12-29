@@ -11,7 +11,8 @@ a ``ValidationError`` and replaces the ``InvalidImageError`` text with a fixed
 message.
 
 ``create_square_thumbnail`` and the thumbnail sizes are also used by
-``members.utils.vcard_tools`` and the ``generate_photo_thumbnails`` command.
+``members.utils.vcard_tools`` and the ``generate_photo_thumbnails`` command,
+which also use ``upright``.
 ``resize_and_crop_profile_photo`` keeps the source format and, despite its
 name, resizes without cropping.
 """
@@ -89,6 +90,65 @@ class ImageRejectedError(ValueError):
     """
 
 
+# The turn that shows an image upright, for each value of the EXIF
+# orientation tag that calls for one. 1 means upright already.
+_ORIENTATION_TAG = 0x0112
+_UPRIGHT_TURNS = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def upright(image):
+    """Return ``image`` turned the way its EXIF orientation tag says to show it.
+
+    A phone held upright usually stores the picture on its side and records
+    the turn in that tag. Everything here re-saves the pixels without the
+    tag, so the turn has to be applied first or the photo is stored sideways
+    with nothing left for a browser to correct it by (issue #1401).
+
+    ``image`` itself is returned when there is no EXIF tag, when its value is
+    not one of the turns above, and when the EXIF data cannot be read: a
+    photo whose pixels are sound is not refused over damaged metadata, it is
+    just not turned. That is why this reads the one tag and does not call
+    ``ImageOps.exif_transpose``, which re-writes every other tag as well and
+    raises on some it cannot write. That function also falls back to an
+    orientation in XMP metadata, which browsers do not act on; turning by it
+    would store a photo differently from how it looked before the upload.
+
+    The pixels are decoded first, outside that tolerance, so a file that
+    cannot be decoded still raises here. Decoding first also finds the tag
+    of a PNG that stores it after the pixels. A TIFF is not turned here:
+    Pillow turns it while decoding, and does not put its tag in
+    ``info["exif"]``.
+    """
+    image.load()
+    data = image.info.get("exif")
+    if not data:
+        return image
+    try:
+        exif = Image.Exif()
+        exif.load(data)
+        orientation = exif.get(_ORIENTATION_TAG)
+    except MemoryError:
+        raise
+    except Exception as error:
+        if _is_not_about_the_image(error):
+            raise
+        logger.warning(
+            "Unreadable EXIF data (%s); profile photo not turned",
+            type(error).__name__,
+        )
+        return image
+    turn = _UPRIGHT_TURNS.get(orientation) if isinstance(orientation, int) else None
+    return image.transpose(turn) if turn is not None else image
+
+
 def resize_and_crop_profile_photo(uploaded_file):
     """
     Resizes and checks aspect ratio of uploaded profile photo.
@@ -162,6 +222,9 @@ def generate_profile_thumbnails(uploaded_file):
     """
     Generate all required profile photo sizes from an uploaded image.
 
+    The image is first turned upright by its EXIF orientation tag (see
+    ``upright``); the aspect-ratio rule applies to the upright image.
+
     Creates three versions:
     - Original/Large: Max 800x800, maintains aspect ratio
     - Medium: 200x200 square thumbnail for profile views
@@ -189,7 +252,7 @@ def generate_profile_thumbnails(uploaded_file):
     if hasattr(uploaded_file, "seek"):
         uploaded_file.seek(0)
     try:
-        img = Image.open(uploaded_file)
+        img = upright(Image.open(uploaded_file))
         # Always convert to RGB and save as JPEG for consistency
         img = img.convert("RGB")
     except IMAGE_DATA_ERRORS as e:
