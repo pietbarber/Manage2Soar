@@ -1,29 +1,25 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}{{ publication.display_name }} — Archive{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/newsletter.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="container my-4">
     <p class="mb-1">
         <a href="{% url 'newsletters:publication_landing' publication.pk %}">&laquo; {{ publication.display_name }}</a>
     </p>
-    <h1 class="mb-3">Archive</h1>
+    {# Masthead-lite: identity only -- no intro on interior pages. #}
+    {% include "newsletters/_partials/masthead.html" with heading_level="h1" %}
 
-    {# Link-only listing: archive pages never embed PDF viewers (issue #1235). #}
-    {% if decades %}
-        {% for decade in decades %}
-            <h2 class="h4 mt-4">{{ decade.decade }}s</h2>
-            <ul class="list-unstyled">
-                {% for entry in decade.years %}
-                    <li class="mb-1">
-                        <a href="{% url 'newsletters:archive_year' publication.pk entry.year %}">{{ entry.year }}</a>
-                        <span class="text-muted">({{ entry.count }} issue{{ entry.count|pluralize }})</span>
-                    </li>
-                {% endfor %}
-            </ul>
-        {% endfor %}
-    {% else %}
-        <p class="text-muted">No archived issues yet.</p>
-    {% endif %}
+    {# Link-only listing: archive pages never embed PDF viewers (issue #1235).
+       Decade tiles replace the old per-decade lists (issue #1374); the
+       masthead above carries the page's h1, and each decade is an h2
+       section inside the partial. #}
+    <p class="text-muted">Browse the archive by decade.</p>
+    {% include "newsletters/_partials/decade_nav.html" %}
 </div>
 {% endblock %}

@@ -20,6 +20,7 @@ from django.urls import reverse
 
 from cms.models import Page, PageMemberPermission, PageRolePermission
 from newsletters.models import NewsletterIssue, NewsletterPublication
+from newsletters.views import _decades_for
 
 pytestmark = pytest.mark.django_db
 
@@ -193,6 +194,167 @@ class TestPublicationLanding:
         assert response.status_code == 200
         assert b"No issues have been published yet" in response.content
 
+    def test_landing_keeps_current_issue_viewer(self, client, publication, make_issue):
+        # The embedded PDF viewer is a hard requirement (issue #1374):
+        # presentation changes must not remove it.
+        current = make_issue(headline="Holiday special")
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "newsletterCurrentViewer" in content
+
+    def test_landing_current_summary_precedes_viewer(
+        self, client, publication, make_issue
+    ):
+        # Issue #1374 review: the current issue's rich-text summary leads
+        # the card, above the embedded viewer.
+        make_issue(year=2025, month=11, headline="November")
+        make_issue(
+            year=2025,
+            month=12,
+            headline="December",
+            summary="<h2>Distinctive current summary</h2><p>Details inside.</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "Distinctive current summary" in content
+        assert "newsletter-current-summary" in content
+        assert content.index("Distinctive current summary") < content.index(
+            "newsletterCurrentViewer"
+        )
+
+    def test_landing_summary_ordering_not_substituted_by_other_issues(
+        self, client, publication, make_issue
+    ):
+        # An older issue's summary and a newer *draft* issue's summary must
+        # never stand in for the current issue's.
+        make_issue(
+            year=2025,
+            month=10,
+            headline="October",
+            summary="<p>Older issue summary marker</p>",
+        )
+        make_issue(
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_DRAFT,
+            headline="December draft",
+            summary="<p>Newer draft summary marker</p>",
+        )
+        make_issue(
+            year=2025,
+            month=11,
+            headline="November",
+            summary="<p>Current issue summary marker</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "Current issue summary marker" in content
+        assert "Older issue summary marker" not in content
+        assert "Newer draft summary marker" not in content
+
+    def test_landing_masthead_shows_name_and_hides_missing_logo(
+        self, client, publication, make_issue
+    ):
+        make_issue()
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "newsletter-masthead" in content
+        assert "Skylines" in content
+        # No logo uploaded: the masthead renders text-only.
+        assert "newsletter-masthead-logo" not in content
+
+    def test_landing_masthead_shows_logo_when_set(
+        self, client, publication, make_issue
+    ):
+        make_issue()
+        publication.logo.save(
+            "logo.png", ContentFile(b"\x89PNG\r\n\x1a\nfake"), save=True
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "newsletter-masthead-logo" in content
+        assert publication.logo.url in content
+
+    def test_landing_renders_rich_intro_in_masthead(self, client, publication):
+        publication.intro_content = "<h2>Welcome</h2><p>Club news.</p>"
+        publication.save()
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        # Headings survive the sanitizer (issue #1374) and render inside
+        # the masthead intro block.
+        assert "<h2>Welcome</h2>" in content
+        assert "newsletter-masthead-intro" in content
+
+    def test_interior_pages_omit_masthead_intro(self, client, publication, make_issue):
+        """The masthead intro is opt-in (``show_intro``): the archive index,
+        issue detail, and the unavailable page render the masthead as
+        identity only and must not repeat the intro (issue #1374)."""
+        publication.intro_content = "<p>Club news.</p>"
+        publication.save()
+        issue = make_issue(headline="December issue")
+        landing = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert "newsletter-masthead-intro" in landing.content.decode()
+        for url in (
+            reverse("newsletters:archive_index", args=[publication.pk]),
+            reverse("newsletters:issue_detail", args=[issue.pk]),
+        ):
+            response = client.get(url)
+            assert response.status_code == 200
+            assert "newsletter-masthead-intro" not in response.content.decode()
+        # The disabled publication's unavailable page too.
+        publication.enabled = False
+        publication.save()
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        assert "newsletter-masthead-intro" not in response.content.decode()
+
+    def test_landing_decade_tiles_group_newest_first(
+        self, client, publication, make_issue
+    ):
+        make_issue(year=2016, month=6, headline="Sixteen")
+        make_issue(year=2025, month=1, headline="Twenty-five")
+        make_issue(year=2025, month=2, headline="February twenty-five")
+        make_issue(year=2026, month=1, headline="Twenty-six")
+        make_issue(
+            year=2027,
+            month=2,
+            status=NewsletterIssue.STATUS_DRAFT,
+            headline="Hidden draft",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "newsletter-year-tile" in content
+        assert "2020s" in content and "2010s" in content
+        assert content.index("2020s") < content.index("2010s")
+        # Per-year counts appear on the tiles; drafts and draft-only
+        # years never do.
+        assert "2 issues" in content
+        assert "Hidden draft" not in content
+        assert "2027" not in content
+        # Tiles link straight to the year archive pages.
+        assert (
+            reverse("newsletters:archive_year", args=[publication.pk, 2025]) in content
+        )
+
 
 class TestIssueDetail:
     def test_published_issue_visible_to_anonymous(
@@ -204,6 +366,35 @@ class TestIssueDetail:
         pdf_url = reverse("newsletters:issue_pdf", args=[issue.pk])
         assert pdf_url.encode() in response.content
         assert_no_store(response)
+
+    def test_issue_detail_keeps_viewer(self, client, publication, make_issue):
+        # The embedded PDF viewer stays on the issue page (issue #1374).
+        issue = make_issue()
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert "newsletterIssueViewer" in response.content.decode()
+
+    def test_masthead_renders_h2_on_issue_detail(self, client, publication, make_issue):
+        # The issue page already carries its own h1, so the masthead
+        # identity renders as an h2 there (issue #1374).
+        issue = make_issue()
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        content = response.content.decode()
+        assert '<h2 class="newsletter-masthead-title' in content
+        assert '<h1 class="newsletter-masthead-title' not in content
+
+    def test_page_title_is_headline_first(self, client, publication, make_issue):
+        # SEO page titles (issue #1374): headline before the publication
+        # name, not a raw year-month.
+        issue = make_issue(headline="Turbulence in the Budget")
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        content = response.content.decode()
+        assert "Turbulence in the Budget — Skylines" in content
+
+    def test_page_title_falls_back_to_month_year(self, client, publication, make_issue):
+        issue = make_issue(year=2025, month=12)
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        content = response.content.decode()
+        assert "December 2025 — Skylines" in content
 
     def test_issue_url_survives_anchor_slug_rename(
         self, client, publication, make_issue
@@ -613,23 +804,23 @@ class TestArchives:
         assert "Turbulence in the Budget" in content
         assert "Ron Wagner earned his glider rating in four days." in content
 
-    def test_archive_year_listing_is_click_sortable(
+    def test_archive_year_renders_editorial_cards_not_tables(
         self, client, publication, make_issue
     ):
-        """The year listing is a tablesort table so readers can flip the
-        default newest-first order to chronological."""
+        """Reader-facing year listings are editorial cards (issue #1374):
+        stacked issue cards, always newest-first, with no tablesort table
+        (the management tables keep it)."""
         make_issue(year=2025, month=1, edition_order=1, headline="January")
         make_issue(year=2025, month=3, edition_order=2, headline="March")
         response = client.get(
             reverse("newsletters:archive_year", args=[publication.pk, 2025])
         )
         content = response.content.decode()
-        # tablesort-init.js initialises any table carrying the "sort" class.
-        assert 'class="table table-hover align-top sort"' in content
-        # Zero-padded year-month-edition keys sort chronologically under
-        # tablesort's default string comparison, unlike the month-name text.
-        assert 'data-sort="2025-01-001"' in content
-        assert 'data-sort="2025-03-002"' in content
+        assert "<table" not in content
+        assert "newsletter-issue-card" in content
+        assert "January" in content and "March" in content
+        # Cards stay in the queryset's newest-first order.
+        assert content.index("March") < content.index("January")
 
     def test_archive_year_excludes_drafts(self, client, publication, make_issue):
         make_issue(year=2025, month=1, headline="Visible")
@@ -690,6 +881,39 @@ class TestArchives:
         )
         assert response.status_code == 200
         assert b"temporarily unavailable" in response.content
+
+
+class TestDecadeGrouping:
+    """Boundary behaviour of the shared decade navigation (issue #1374)."""
+
+    def test_boundary_years_land_in_their_own_decades(self, publication, make_issue):
+        make_issue(year=2019, month=1, headline="A")
+        make_issue(year=2020, month=2, headline="B")
+        make_issue(year=2029, month=3, headline="C")
+        make_issue(year=2030, month=4, headline="D")
+        decades = _decades_for(publication)
+        # Newest decade first; 2019 sits in the 2010s, 2020 and 2029 in
+        # the 2020s, 2030 starts the 2030s. Years within a decade are
+        # newest-first.
+        assert [d["decade"] for d in decades] == [2030, 2020, 2010]
+        assert decades[0]["years"] == [{"year": 2030, "count": 1}]
+        assert decades[1]["years"] == [
+            {"year": 2029, "count": 1},
+            {"year": 2020, "count": 1},
+        ]
+        assert decades[2]["years"] == [{"year": 2019, "count": 1}]
+
+    def test_drafts_do_not_open_a_decade(self, publication, make_issue):
+        make_issue(year=2025, month=1, headline="Published")
+        make_issue(
+            year=2030,
+            month=2,
+            status=NewsletterIssue.STATUS_DRAFT,
+            headline="Draft only",
+        )
+        decades = _decades_for(publication)
+        # A decade whose only issue is a draft never appears.
+        assert [d["decade"] for d in decades] == [2020]
 
 
 class TestUnknownPublication:

@@ -281,14 +281,76 @@ class TestSanitizeSummaryHTML:
         assert "class=" not in out
         assert "text" in out
 
-    def test_headings_images_and_tables_reduced_to_text(self):
-        """Tags outside the allowlist are stripped, content kept."""
-        out = sanitize_summary_html(
-            "<h1>Title</h1><img src='https://example.com/a.png'>"
-            "<table><tr><td>cell</td></tr></table>"
-        )
-        assert "<h1" not in out
-        assert "<img" not in out
+    def test_tables_reduced_to_text(self):
+        """Tables stay outside the allowlist: stripped, content kept."""
+        out = sanitize_summary_html("<table><tr><td>cell</td></tr></table>")
         assert "<table" not in out
-        assert "Title" in out
         assert "cell" in out
+
+    def test_headings_survive(self):
+        """Headings h1-h6 are allowed (issue #1374)."""
+        out = sanitize_summary_html("<h1>Title</h1><h2>Section</h2><h3>Sub</h3>")
+        assert "<h1>Title</h1>" in out
+        assert "<h2>Section</h2>" in out
+        assert "<h3>Sub</h3>" in out
+
+    def test_images_survive_with_allowed_attributes(self):
+        """img tags survive with src/alt/width/height/title (issue #1374)."""
+        out = sanitize_summary_html(
+            "<img src='https://example.com/a.png' alt='A' width='600' "
+            "height='400' title='T'>"
+        )
+        assert "<img" in out
+        assert 'src="https://example.com/a.png"' in out
+        assert 'alt="A"' in out
+        assert 'width="600"' in out
+        assert "height" in out and "title" in out
+
+    def test_relative_image_src_survives(self):
+        """Relative (public media) image sources pass the protocol filter."""
+        out = sanitize_summary_html("<img src='/media/newsletters/a.png' alt='x'>")
+        assert 'src="/media/newsletters/a.png"' in out
+
+    def test_figure_and_figcaption_survive(self):
+        out = sanitize_summary_html(
+            "<figure><img src='/media/a.png' alt='x'><figcaption>Caption</figcaption></figure>"
+        )
+        assert "<figure>" in out
+        assert "<figcaption>Caption</figcaption>" in out
+
+    def test_img_event_handlers_stripped(self):
+        """Event handlers never survive, even on allowed img tags."""
+        out = sanitize_summary_html("<img src='/media/a.png' onerror='alert(1)'>")
+        assert "<img" in out
+        assert "onerror" not in out
+        assert "alert" not in out
+
+    def test_img_javascript_src_stripped(self):
+        """javascript: image sources are dropped; the tag itself remains."""
+        out = sanitize_summary_html("<img src='javascript:alert(1)' alt='x'>")
+        assert "javascript:" not in out
+        assert "alert" not in out
+
+    def test_img_data_src_stripped(self):
+        """data: image sources are dropped (they can carry inline markup)."""
+        out = sanitize_summary_html(
+            "<img src='data:image/svg+xml;base64,PHN2Zz4=' alt='x'>"
+        )
+        assert "data:" not in out
+        assert "PHN2Zz4" not in out
+
+    def test_img_srcset_stripped(self):
+        """srcset is not on the img allowlist and never survives."""
+        out = sanitize_summary_html(
+            "<img src='/media/a.png' srcset='/media/b.png 2x' alt='x'>"
+        )
+        assert 'src="/media/a.png"' in out
+        assert "srcset" not in out
+
+    def test_uppercase_tags_and_attributes_normalized(self):
+        """Uppercase markup is normalized and event handlers still stripped."""
+        out = sanitize_summary_html("<IMG SRC='/media/a.png' ONERROR='alert(1)'>")
+        assert "<img" in out
+        assert 'src="/media/a.png"' in out
+        assert "ONERROR" not in out
+        assert "onerror" not in out

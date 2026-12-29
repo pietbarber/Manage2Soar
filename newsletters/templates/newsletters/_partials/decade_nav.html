@@ -1,0 +1,34 @@
+{% comment %}
+Decade-grouped archive navigation partial (issue #1374).
+
+Years are rendered as responsive tiles, newest decade first, each linking
+straight to its year's archive page (no intermediate decade page needed).
+Context:
+  publication  required; NewsletterPublication
+  decades      required; list of {"decade": int, "years": [{"year": int,
+               "count": int}]} newest-first, as built by
+               newsletters.views._decades_for (published issues only, so
+               drafts and empty years never appear)
+{% endcomment %}
+{% if decades %}
+    {% for decade_group in decades %}
+        <section class="newsletter-decade mb-4" aria-labelledby="decade-{{ decade_group.decade }}-heading">
+            <h2 class="newsletter-decade-heading h5" id="decade-{{ decade_group.decade }}-heading">
+                {{ decade_group.decade }}s
+            </h2>
+            <div class="row g-2">
+                {% for entry in decade_group.years %}
+                    <div class="col-6 col-sm-4 col-md-3 col-lg-2">
+                        <a class="newsletter-year-tile"
+                           href="{% url 'newsletters:archive_year' publication.pk entry.year %}">
+                            <span class="newsletter-year-tile-year">{{ entry.year }}</span>
+                            <span class="newsletter-year-tile-count">{{ entry.count }} issue{{ entry.count|pluralize }}</span>
+                        </a>
+                    </div>
+                {% endfor %}
+            </div>
+        </section>
+    {% endfor %}
+{% else %}
+    <p class="text-muted">No archived issues yet.</p>
+{% endif %}

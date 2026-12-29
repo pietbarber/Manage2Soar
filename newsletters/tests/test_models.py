@@ -6,6 +6,7 @@ identity constraints.
 """
 
 import pytest
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files import File
 from django.core.files.base import ContentFile
@@ -227,6 +228,50 @@ class TestSanitizeOnSave:
         pub.refresh_from_db()
         assert "<iframe" not in pub.intro_content
         assert "<p>Welcome</p>" in pub.intro_content
+
+    def test_headings_and_images_survive_sanitization_on_save(self, publication):
+        """Issue #1374: headings and allowlisted images pass sanitize-on-save."""
+        issue = NewsletterIssue(
+            publication=publication,
+            year=2025,
+            month=8,
+            summary="<h2>Club news</h2><img src='/media/newsletters/a.png' alt='A'>",
+        )
+        issue.pdf.save("august.pdf", pdf_file())
+        issue.save()
+        issue.refresh_from_db()
+        assert "<h2>Club news</h2>" in issue.summary
+        assert "<img" in issue.summary
+        assert 'src="/media/newsletters/a.png"' in issue.summary
+
+    def test_img_event_handlers_stripped_on_save(self, publication):
+        issue = NewsletterIssue(
+            publication=publication,
+            year=2025,
+            month=9,
+            summary="<img src='/media/a.png' onerror='alert(1)'>",
+        )
+        issue.pdf.save("september.pdf", pdf_file())
+        issue.save()
+        issue.refresh_from_db()
+        assert "onerror" not in issue.summary
+        assert "alert" not in issue.summary
+
+
+class TestLogoField:
+    def test_logo_blank_by_default(self, publication):
+        publication.refresh_from_db()
+        assert not publication.logo
+
+    def test_logo_saves_under_public_media_path(self, publication):
+        publication.logo.save(
+            "masthead.png", ContentFile(b"\x89PNG\r\n\x1a\nfake"), save=True
+        )
+        publication.refresh_from_db()
+        assert publication.logo.name.startswith("newsletters/logos/")
+        # Public media storage: url() resolves (the private newsletters
+        # alias raises NotImplementedError instead).
+        assert publication.logo.url.startswith(settings.MEDIA_URL)
 
 
 class TestAnchorProtection:

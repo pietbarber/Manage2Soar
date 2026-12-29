@@ -10,7 +10,7 @@ Environment variables referenced here are documented in
 | Capability | Who |
 |---|---|
 | Manage the editorial workflow (add, edit, publish, unpublish, replace PDF, reorder) | Newsletter editors: superusers, webmasters, and members with a `PageMemberPermission` on the publication's anchor page |
-| Configure publications (anchor page, display name, intro, enabled flag) | Webmasters and superusers only |
+| Configure publications (anchor page, display name, intro, masthead logo, enabled flag) | Webmasters and superusers only |
 | Read published issues | Everyone who can access the anchor page and its parent pages |
 | Preview drafts | Newsletter editors only (members get 403 on draft pages and PDFs) |
 
@@ -47,10 +47,34 @@ every metadata change, including a rename of the anchor page.
 
 ## Summaries
 
-Summaries are rich text but are sanitized server-side on every save. Only
-paragraphs, line breaks, bold/italic, bullet/numbered lists, and links
-(with safe `rel`/`target`) survive; scripts, styles, and any other markup
-are stripped. The editor offers exactly what survives sanitization.
+Summaries (and publication intros) are rich text but are sanitized
+server-side on every save. Only paragraphs, line breaks, bold/italic,
+bullet/numbered lists, links (with safe `rel`/`target`), headings
+(`h1`–`h6`), `figure`/`figcaption`, and images survive; scripts, styles,
+and any other markup are stripped. The editor offers exactly what survives
+sanitization (its toolbar exposes bold/italic, lists, links, `h2`/`h3`,
+and image upload).
+
+**Uploaded images respect publication access.** Images inserted through
+the image button upload to the publication's private storage through a
+gated, editor-permission-checked endpoint (PNG, JPEG, GIF, WEBP; 5 MB
+maximum), and are served back only to readers who pass the publication's
+access rules. The image button is unavailable while *creating* a
+publication (the publication's storage slot does not exist yet), and
+uploading is disabled outright on the create form: the editor has no
+upload URL, no automatic uploads, and no pasted/dropped images, so
+pasting a screenshot cannot reach any endpoint. Save the publication
+first, then insert images. Images embedded in an issue stay
+fetchable by anyone with page access even if the issue is later set back
+to draft or unpublished; issue status controls the issue itself, not the
+stored images. This trade-off was reviewed and explicitly approved by the
+project owner during PR #1376 review (Dec 2026). Uploads are additionally
+capped by Pillow's decompression-bomb pixel-count guard.
+
+**Third-party images are a separate disclosure.** An `http(s)` image on a
+third-party host is fetched directly by each reader's browser, so that
+host can learn the reader's IP address and roughly when they read the
+issue. Uploaded images do not carry that disclosure; external ones do.
 
 ## Replacing a PDF and the recovery window
 
@@ -74,10 +98,14 @@ are never deleted by the application, ever.
 `/newsletters/manage/configure/` — choose the anchor page (one
 publication per page, enforced by a one-to-one relation; PROTECT stops an
 anchor page backing a publication from being deleted), display name,
-sanitized intro content, and the enabled flag. **Disabling a publication**
-turns off the reader interface (readers see the unavailable page), removes
+sanitized intro content, an optional masthead logo (public media;
+replacing or clearing it deletes the previous file), and the enabled flag.
+**Disabling a publication** turns off the reader interface (readers see
+the unavailable page), removes
 the navbar entry, and switches the cutover redirects off (legacy CMS pages
-resume serving); the management screens stay available to editors. Nothing
+resume serving); the management screens stay available to editors, who can
+still upload and preview images there (readers keep seeing 404s for a
+disabled publication's media). Nothing
 is deleted; re-enabling needs no migration. Disabling is never a way to
 reverse intentional privacy changes — the PDFs stay in private storage.
 
@@ -91,6 +119,11 @@ reverse intentional privacy changes — the PDFs stay in private storage.
   `Cache-Control: private, no-store`. The raised 404s and 405s render
   through Django's default error handler without the header; they carry
   no newsletter content.
+- Editor-uploaded images (issue summaries, publication intros) use the
+  same private storage alias, keyed under their publication, and are
+  delivered by a view that re-checks page access on every request — no
+  direct storage URLs either. Publication logos are the exception: a
+  masthead logo is branding and lives in public media.
 - The service worker never caches responses for newsletter routes, and
   skips caching redirected navigations whose final URL is a newsletter
   route, so access-controlled content cannot survive in offline Cache

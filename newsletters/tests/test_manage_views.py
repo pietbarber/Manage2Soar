@@ -14,9 +14,10 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.messages import get_messages
-from django.core.files.storage import storages
+from django.core.files.storage import default_storage, storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
@@ -786,3 +787,199 @@ class TestPurgeRetiredCommand:
         assert "negative" in err
         assert storages["newsletters"].exists(name)
         assert RetiredNewsletterPDF.objects.filter(pk=row.pk).exists()
+
+
+# Minimal valid 1x1 transparent PNG for logo-upload tests: the form's
+# ImageField validates through Pillow, so fake bytes would be rejected.
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def logo_upload(name="logo.png", content=PNG_BYTES):
+    return SimpleUploadedFile(name, content, content_type="image/png")
+
+
+class TestPublicationConfigure:
+    """Webmaster configuration with the issue #1374 logo and rich intro."""
+
+    def test_create_accepts_logo_and_sanitizes_rich_intro(self, client, users, db):
+        client.force_login(users["webmaster"])
+        page = Page.objects.create(title="Second", slug="newsletter-manage-2")
+        response = client.post(
+            reverse("newsletters:configure_create"),
+            {
+                "page": page.pk,
+                "display_name": "Second Pub",
+                "intro_content": (
+                    "<h2>Welcome</h2><p><img src='/media/a.png' alt='A'></p>"
+                    "<script>alert(1)</script>"
+                ),
+                "logo": logo_upload(),
+                "enabled": "on",
+            },
+        )
+        assert response.status_code == 302
+        pub = NewsletterPublication.objects.get(display_name="Second Pub")
+        # Headings and images survive; scripts never do.
+        assert "<h2>Welcome</h2>" in pub.intro_content
+        assert "<img" in pub.intro_content
+        assert "<script" not in pub.intro_content
+        # Truthiness first: logo is nullable, and a set logo with a path
+        # is the precondition for the path assertion below.
+        logo = pub.logo
+        assert logo and logo.name
+        assert logo.name.startswith("newsletters/logos/")
+
+    def test_edit_without_new_upload_keeps_existing_logo(
+        self, client, users, publication
+    ):
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        logo_name = publication.logo.name
+        client.force_login(users["webmaster"])
+        response = client.post(
+            reverse("newsletters:configure_edit", args=[publication.pk]),
+            {
+                "page": publication.page.pk,
+                "display_name": "Skylines",
+                "intro_content": "",
+                # logo-clear unchecked, no new file: the stored logo stays.
+                "enabled": "on",
+            },
+        )
+        assert response.status_code == 302
+        publication.refresh_from_db()
+        assert publication.logo.name == logo_name
+        # The stored file must survive too, not just the DB reference.
+        assert default_storage.exists(logo_name)
+
+    # Logo deletion is deferred to transaction.on_commit (issue #1374
+    # review), so the deletion assertions below need a real committing
+    # database; plain TestCase would never run the callbacks.
+
+    @pytest.mark.django_db(transaction=True)
+    def test_edit_can_clear_the_logo(self, client, users, publication):
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
+        client.force_login(users["webmaster"])
+        response = client.post(
+            reverse("newsletters:configure_edit", args=[publication.pk]),
+            {
+                "page": publication.page.pk,
+                "display_name": "Skylines",
+                "intro_content": "",
+                "logo-clear": "on",
+                "enabled": "on",
+            },
+        )
+        assert response.status_code == 302
+        publication.refresh_from_db()
+        assert not publication.logo
+        # The replaced object is removed from public media, not left
+        # fetchable by its old URL.
+        assert not default_storage.exists(old_name)
+
+    @pytest.mark.django_db(transaction=True)
+    def test_edit_replacing_logo_deletes_previous_file(
+        self, client, users, publication
+    ):
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
+        assert default_storage.exists(old_name)
+        client.force_login(users["webmaster"])
+        response = client.post(
+            reverse("newsletters:configure_edit", args=[publication.pk]),
+            {
+                "page": publication.page.pk,
+                "display_name": "Skylines",
+                "intro_content": "",
+                "logo": logo_upload(name="new-logo.png"),
+                "enabled": "on",
+            },
+        )
+        assert response.status_code == 302
+        publication.refresh_from_db()
+        assert publication.logo.name != old_name
+        assert default_storage.exists(publication.logo.name)
+        assert not default_storage.exists(old_name)
+
+    @pytest.mark.django_db(transaction=True)
+    def test_edit_rollback_keeps_old_logo_file(self, client, users, publication):
+        # A rolled-back edit must not have destroyed the old logo: the
+        # deletion callback is registered but never runs.
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
+        client.force_login(users["webmaster"])
+
+        class Rollback(Exception):
+            pass
+
+        with pytest.raises(Rollback):
+            with transaction.atomic():
+                response = client.post(
+                    reverse("newsletters:configure_edit", args=[publication.pk]),
+                    {
+                        "page": publication.page.pk,
+                        "display_name": "Skylines",
+                        "intro_content": "",
+                        "logo-clear": "on",
+                        "enabled": "on",
+                    },
+                )
+                assert response.status_code == 302
+                raise Rollback
+
+        publication.refresh_from_db()
+        assert publication.logo.name == old_name
+        assert default_storage.exists(old_name)
+
+    def test_create_rejects_non_image_logo(self, client, users, db):
+        """A fake PNG that Pillow cannot open fails ImageField validation."""
+        client.force_login(users["webmaster"])
+        page = Page.objects.create(title="Third", slug="newsletter-manage-3")
+        response = client.post(
+            reverse("newsletters:configure_create"),
+            {
+                "page": page.pk,
+                "display_name": "Third Pub",
+                "intro_content": "",
+                # Content type says image/png, but the bytes are not an image.
+                "logo": SimpleUploadedFile(
+                    "evil.png", b"<script>not an image", content_type="image/png"
+                ),
+                "enabled": "on",
+            },
+        )
+        # Invalid form re-renders (200) and creates nothing.
+        assert response.status_code == 200
+        assert not NewsletterPublication.objects.filter(
+            display_name="Third Pub"
+        ).exists()
+
+
+class TestIssueRichTextSummary:
+    """The issue form's summary keeps the issue #1374 allowlist."""
+
+    def test_headings_and_images_survive_issue_save(
+        self, client, users, publication, make_issue
+    ):
+        issue = make_issue()
+        client.force_login(users["editor"])
+        response = client.post(
+            reverse("newsletters:issue_edit", args=[issue.pk]),
+            edit_data(
+                issue,
+                summary=(
+                    "<h2>Club news</h2><img src='/media/a.png' alt='A'>"
+                    "<img src='x.png' onerror='alert(1)'>"
+                ),
+            ),
+        )
+        assert response.status_code == 302
+        issue.refresh_from_db()
+        assert "<h2>Club news</h2>" in issue.summary
+        assert 'src="/media/a.png"' in issue.summary
+        assert "onerror" not in issue.summary
+        assert "alert" not in issue.summary

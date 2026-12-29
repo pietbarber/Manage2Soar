@@ -3,11 +3,12 @@
 One narrative pass through the whole feature with Django's test client:
 a webmaster creates a publication, a designated editor uploads a draft
 issue, previews it (members see 403 while it is a draft), publishes it,
-members read the landing page, the issue page and the private PDF, an
-editor fixes the summary with markup that must be sanitized, a director
--- who has no newsletter rights -- is refused, the issue is unpublished
-again, and the cutover redirect toggles with the publication's enabled
-flag. Individual behaviours are covered in detail by
+members read the landing page, the issue page and the private PDF, see
+it in the archive year listing and decade navigation, an editor fixes
+the summary with markup that must be sanitized, a director -- who has
+no newsletter rights -- is refused, the issue is unpublished again, and
+the cutover redirect toggles with the publication's enabled flag.
+Individual behaviours are covered in detail by
 ``test_authorization``/``test_views``/``test_manage_views``; this module
 pins the journey itself, plus the navbar entry's appearance and absence
 and the documented revocation limitation of the retained legacy copies.
@@ -153,6 +154,19 @@ def test_full_editorial_journey(client, crew, anchor_page):
     assert response.status_code == 200
     assert response["Cache-Control"] == NO_STORE
     assert b"".join(response.streaming_content).startswith(b"%PDF-")
+
+    # --- The published issue also joins the archive navigation (issue #1374). ---
+    year_url = reverse("newsletters:archive_year", args=[pub.pk, 2025])
+    response = client.get(year_url)
+    assert response.status_code == 200
+    assert response["Cache-Control"] == NO_STORE
+    assert b"newsletter-issue-card" in response.content
+    assert issue_url.encode() in response.content
+    # The landing page's decade nav links straight to the year, counting it.
+    response = client.get(landing)
+    assert response.status_code == 200
+    assert year_url.encode() in response.content
+    assert b"1 issue" in response.content
 
     # --- A director has no newsletter rights: publish is refused. ---
     client.force_login(crew.director)

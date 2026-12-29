@@ -22,6 +22,19 @@ Access rules (settled policy, issue #1235 revision):
 - Draft issues are visible only to newsletter managers (draft preview);
   other users get 403. Drafts never appear in listings or as the current
   issue.
+- Editorial images embedded in summaries and intros (issue #1374 review)
+  live in the same private storage alias under a publication-keyed prefix
+  and are delivered by ``publication_media``, which re-checks page access
+  on every request. Draft-status gating applies to issues, not to their
+  stored images: once uploaded, an image is visible to the page-access
+  audience even while the issue is a draft (policy approved by the
+  project owner during the PR #1376 review; pinned by
+  ``test_draft_issue_images_follow_page_access``). A disabled
+  publication's images 404 for readers but stay previewable by newsletter
+  managers, who can still configure it.
+- Storage-backend failures (filesystem ``OSError`` and Google Cloud API
+  errors alike, see ``newsletters.storage_errors``) on the image path are
+  logged and reported as plain 404s / JSON errors, never as HTML 500s.
 
 PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
 check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three
@@ -34,9 +47,11 @@ rendered, redirected to, or embedded anywhere.
 """
 
 import logging
+import mimetypes
 
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
+from django.core.files.storage import storages
 from django.db.models import Count
 from django.http import (
     FileResponse,
@@ -54,6 +69,7 @@ from newsletters.models import (
     NewsletterIssue,
     NewsletterPublication,
 )
+from newsletters.storage_errors import STORAGE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +148,43 @@ def _get_issue(request, issue_pk):
     )
 
 
+def _issue_page_title(issue):
+    """Descriptive <title> for a public issue page (issue #1374 SEO).
+
+    Headline-first so search engines and readers see the article, not a
+    raw year-month; falls back to the month name when no headline is set.
+    Django's autoescaping makes the editor-supplied headline safe to
+    interpolate here.
+    """
+    if issue.headline:
+        return f"{issue.headline} — {issue.publication.display_name}"
+    return f"{issue.month_name} {issue.year} — {issue.publication.display_name}"
+
+
+def _decades_for(publication):
+    """Return published-issue year counts grouped into decades, newest first.
+
+    Shared by the landing page and the archive index so both render the same
+    decade navigation (issue #1374). Decades are plain multiples of ten
+    within the model's year bounds -- no club-specific hardcoding -- and
+    only years with at least one *published* issue appear, so drafts and
+    empty gaps are never disclosed.
+    """
+    year_counts = (
+        publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
+        .values("year")
+        .annotate(count=Count("id"))
+        .order_by("-year")
+    )
+    decades = []
+    for entry in year_counts:
+        decade = entry["year"] - entry["year"] % 10
+        if not decades or decades[-1]["decade"] != decade:
+            decades.append({"decade": decade, "years": []})
+        decades[-1]["years"].append(entry)
+    return decades
+
+
 @require_GET
 def publication_landing(request, publication_pk):
     """Landing page: intro, current issue (viewer expanded), archive links.
@@ -150,7 +203,6 @@ def publication_landing(request, publication_pk):
 
     published = publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
     current_issue = published.first()
-    years = list(published.values("year").annotate(count=Count("id")).order_by("-year"))
     return _no_store(
         render(
             request,
@@ -163,7 +215,7 @@ def publication_landing(request, publication_pk):
                     if current_issue
                     else None
                 ),
-                "years": years,
+                "decades": _decades_for(publication),
             },
         )
     )
@@ -203,6 +255,9 @@ def issue_detail(request, issue_pk):
                 "issue": issue,
                 "is_draft_preview": issue.status == NewsletterIssue.STATUS_DRAFT,
                 "pdf_url": reverse("newsletters:issue_pdf", args=[issue.pk]),
+                # Headline-first <title> for SEO (issue #1374); computed in
+                # the view so the fallback logic stays testable Python.
+                "page_title": _issue_page_title(issue),
             },
         )
     )
@@ -233,12 +288,12 @@ def issue_pdf(request, issue_pk):
         return _no_store(
             HttpResponseForbidden("This newsletter issue has not been published.")
         )
-    if not issue.pdf:
-        # The field is required on every form, but rows written through
-        # fixtures, imports, or raw queries could still carry an empty name.
+    # The field is required on every form, but rows written through
+    # fixtures, imports, or raw queries could still carry an empty name.
+    stored_name = issue.pdf.name or ""
+    if not stored_name:
         raise Http404("This newsletter issue has no PDF attached.")
 
-    stored_name = issue.pdf.name
     stored_file = None
     try:
         stored_file = issue.pdf.open("rb")
@@ -280,6 +335,83 @@ def issue_pdf(request, issue_pk):
 
 
 @require_GET
+def publication_media(request, publication_pk, name):
+    """Stream an editorial image from the private newsletters storage alias.
+
+    Delivery endpoint for images uploaded through the gated TinyMCE upload
+    (``manage_image_upload``): the access check runs on every request, so
+    revoking page access cuts off embedded images too — unlike the generic
+    public-media path the review flagged. Gate order mirrors the PDF
+    endpoint: page access first (redirect to login), then the enabled
+    flag, then storage errors as a logged 404 so failures are
+    indistinguishable from a missing image.
+
+    A disabled publication 404s for readers, but the management screens
+    stay available while it is being configured and ``upload_editorial_image``
+    accepts uploads there — so newsletter managers get a preview instead of
+    the 404 (PR #1376 review P2); the reader gate is unchanged, and the
+    preview still requires page access and carries no-store.
+
+    The existence check and the open run inside one guarded block: GCS
+    failures (``GoogleAPICallError``) are not ``OSError`` subclasses, so
+    the family comes from ``newsletters.storage_errors.STORAGE_ERRORS`` or
+    a cloud outage escapes the documented logged-404 behavior.
+
+    The ``<str:name>`` route converter never matches a forward slash, so a crafted
+    path cannot escape the publication's image prefix; the explicit
+    validation below is defense in depth for ``.``/``..``-style names and
+    stray separators.
+    """
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or name in (".", "..")
+        or name.startswith(".")
+    ):
+        raise Http404("Unknown newsletter image.")
+    if not can_access_publication(request.user, request, publication):
+        return _no_store(_access_denied(request))
+    if not publication.enabled and not can_manage_newsletters(
+        request.user, publication
+    ):
+        raise Http404("This newsletter is not available.")
+
+    stored_name = f"newsletter-images/{publication.pk}/{name}"
+    storage = storages["newsletters"]
+    stored_file = None
+    try:
+        if not storage.exists(stored_name):
+            # Http404 is not in STORAGE_ERRORS, so this propagates through
+            # the guarded block untouched.
+            raise Http404("Unknown newsletter image.")
+        stored_file = storage.open(stored_name, "rb")
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        response = FileResponse(stored_file, content_type=content_type)
+    except STORAGE_ERRORS:
+        # Existence check or open failed (missing bucket, GCS outage):
+        # close any handle that did open, log the storage path for
+        # diagnosis, but report a plain 404 so requesters see no storage
+        # details.
+        if stored_file is not None:
+            stored_file.close()
+        logger.warning(
+            "Newsletter publication %s: stored image could not be read (%s).",
+            publication.pk,
+            stored_name,
+            exc_info=True,
+        )
+        raise Http404("This newsletter image is unavailable.")
+
+    response["X-Content-Type-Options"] = "nosniff"
+    return _no_store(response)
+
+
+@require_GET
 def archive_index(request, publication_pk):
     """Full archive index: decades and years with issue counts. Link-only.
 
@@ -293,26 +425,11 @@ def archive_index(request, publication_pk):
     if error is not None:
         return _no_store(error)
 
-    year_counts = list(
-        publication.issues.filter(status=NewsletterIssue.STATUS_PUBLISHED)
-        .values("year")
-        .annotate(count=Count("id"))
-        .order_by("-year")
-    )
-    # Group years into decades newest-first without any Skyline-specific
-    # hardcoding: decades are plain multiples of ten within the model's
-    # year bounds.
-    decades = []
-    for entry in year_counts:
-        decade = entry["year"] - entry["year"] % 10
-        if not decades or decades[-1]["decade"] != decade:
-            decades.append({"decade": decade, "years": []})
-        decades[-1]["years"].append(entry)
     return _no_store(
         render(
             request,
             "newsletters/archive_index.html",
-            {"publication": publication, "decades": decades},
+            {"publication": publication, "decades": _decades_for(publication)},
         )
     )
 

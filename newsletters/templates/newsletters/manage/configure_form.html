@@ -13,7 +13,8 @@
 
     <div class="card">
         <div class="card-body p-4">
-            <form method="post">
+            {% comment %} multipart: the optional masthead logo is a file upload. {% endcomment %}
+            <form method="post" enctype="multipart/form-data">
                 {% csrf_token %}
                 {{ form.media }}
                 {% if form.non_field_errors %}
@@ -30,6 +31,10 @@
                 <div class="row g-3">
                     {% include "newsletters/manage/_form_field.html" with field=form.page col="col-md-6" icon="bi-file-earmark-text" %}
                     {% include "newsletters/manage/_form_field.html" with field=form.display_name col="col-md-6" icon="bi-type" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.logo col="col-md-6" icon="bi-image" %}
                 </div>
 
                 <div class="row g-3">

@@ -1,5 +1,9 @@
 """Browser-level newsletter acceptance tests (issue #1235, PR review).
 
+Extended for issue #1374's PR review: a narrow-viewport regression for the
+masthead (a wide logo and a long unbroken display name must not force
+horizontal scrolling on a phone).
+
 The Django-client narrative in ``newsletters/tests/test_workflow_e2e.py``
 covers the HTTP layer; this module adds the real-browser acceptance
 coverage the issue asked for:
@@ -8,6 +12,14 @@ coverage the issue asked for:
   draft -> preview -> publish -> member reader view) driven through the
   management UI with Playwright, including the PDF viewer's fallback
   links;
+* the real TinyMCE editor's image upload (issue #1374 review P1): the
+  image dialog posts through the custom handler to the gated,
+  CSRF-protected endpoint, and the delivered image renders on the issue
+  page with no JavaScript errors;
+* the publication-create form's editor with every upload path disabled
+  (second P1 review round): the live editor options show no upload URL,
+  no automatic uploads and no pasted data images, and a real drag-drop
+  and paste of a local PNG insert no image and fire no upload request;
 * the cutover redirect's cache behaviour under an *actual* service
   worker: neither the newsletter routes nor the legacy cutover URL may
   enter Cache Storage, and going offline on the legacy URL must surface
@@ -18,6 +30,9 @@ installed in the test environment): a structurally valid two-page file
 with rendered text on page one and a drawn rectangle standing in for an
 image on page two.
 """
+
+import base64
+import io
 
 from django.core.files.base import ContentFile
 from django.urls import reverse
@@ -157,7 +172,58 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
             status=NewsletterIssue.STATUS_DRAFT,
         )
 
-    def upload_draft_issue(self):
+    def build_test_png(self) -> bytes:
+        """A small valid PNG for the real-editor upload test."""
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (120, 80), "seagreen").save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def insert_image_via_editor(self, png_bytes: bytes) -> str:
+        """Upload an image through the real TinyMCE dialog.
+
+        Waits for the editor to initialise, opens the image dialog and
+        selects the file on its Upload tab — the same path an editor
+        takes. The custom handler (installed through the TinyMCE 6+
+        Options API) posts to the gated endpoint with the CSRF header and
+        replaces the blob with the returned delivery URL, so the img that
+        lands in the content carries the gated src. Returns that src.
+        """
+        editor_frame = self.page.frame_locator(".tox-edit-area iframe")
+        editor_frame.locator("body").click()
+        self.page.click('button[aria-label="Insert/edit image"]')
+        dialog = self.page.locator(".tox-dialog")
+        dialog.wait_for()
+        # The Upload tab exists because the widget configures an
+        # images_upload_handler; its pane (and the dropzone's file
+        # input) mounts lazily when the tab is activated.
+        dialog.locator(".tox-tab:has-text('Upload')").click()
+        # With automatic uploads the file posts the moment it is
+        # selected; capture the gated endpoint's reply, which is the
+        # delivery URL the handler resolves to.
+        with self.page.expect_response(
+            lambda res: "/manage/media/upload/" in res.url, timeout=15000
+        ) as response_info:
+            dialog.locator("input[type='file']").set_input_files(
+                files=[
+                    {
+                        "name": "photo.png",
+                        "mimeType": "image/png",
+                        "buffer": png_bytes,
+                    }
+                ]
+            )
+        location = response_info.value.json()["location"]
+        # Give the dialog a beat to adopt the returned URL, then insert.
+        self.page.wait_for_timeout(500)
+        dialog.locator("button:has-text('Save')").click()
+        gated_img = editor_frame.locator('img[src*="/newsletters/media/"]')
+        gated_img.wait_for(timeout=15000)
+        self.assertEqual(gated_img.get_attribute("src"), location)
+        return location
+
+    def upload_draft_issue(self, insert_image=False):
         """Drive the management UI: hub -> add issue -> upload -> draft."""
         self.login("nl-editor")
         self.page.goto(f"{self.live_server_url}{reverse('newsletters:manage_hub')}")
@@ -179,6 +245,8 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
                 }
             ],
         )
+        if insert_image:
+            self.insert_image_via_editor(self.build_test_png())
         self.page.click('button:has-text("Add as draft")')
         self.page.wait_for_selector('.badge:text-is("Draft")')
 
@@ -252,6 +320,178 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
             f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
         )
         self.assertEqual(response.status, 403)
+
+    def test_editor_uploads_image_through_gated_endpoint(self):
+        """P1 review: the real editor posts to the gated endpoint.
+
+        TinyMCE 6+ removed the legacy ``editor.settings`` write path, so
+        the setup hook installs its handler through the Options API
+        (``editor.options.get``/``set``). This drives the actual image
+        dialog upload and proves the round trip: handler registration,
+        the CSRF'd POST to the gated endpoint, the saved issue, and the
+        gated ``<img>`` rendering on the issue page — with no JavaScript
+        errors along the way.
+        """
+        js_errors = []
+        self.page.on("pageerror", lambda exc: js_errors.append(f"pageerror: {exc}"))
+
+        def record_console_error(msg):
+            if msg.type == "error" and "favicon" not in msg.text:
+                js_errors.append(f"console: {msg.text}")
+
+        self.page.on("console", record_console_error)
+
+        self.upload_draft_issue(insert_image=True)
+
+        # The summary was saved with the gated delivery URL, not a blob.
+        issue = NewsletterIssue.objects.get(publication=self.publication)
+        self.assertIn("/newsletters/media/", issue.summary)
+
+        # The gated image renders for the editor on the issue page: a
+        # naturalWidth above zero proves the browser fetched the
+        # access-controlled URL and decoded the delivered bytes.
+        self.page.click('a:has-text("Preview")')
+        self.page.wait_for_selector("text=Draft preview")
+        img = self.page.locator(".newsletter-issue-detail-summary img")
+        img.wait_for()
+        self.assertIn("/newsletters/media/", img.get_attribute("src"))
+        self.assertGreater(img.evaluate("el => el.naturalWidth"), 0)
+
+        self.assertEqual(js_errors, [], f"JavaScript errors on the page: {js_errors}")
+
+    def test_create_form_editor_blocks_uploads(self):
+        """P1 review regression: the create form's editor has no upload path.
+
+        Dropping the image toolbar button is not enough: the global
+        TINYMCE_DEFAULT_CONFIG still supplies an upload URL and automatic
+        uploads, and TinyMCE 7's core paste/drag-drop handling would post
+        pasted or dropped local images on their own. The create form (no
+        publication pk yet) must override those options to off, and a
+        real drop and paste of a local PNG must produce neither an img
+        nor any upload request.
+        """
+        webmaster = self.create_test_member(username="nl-webmaster")
+        webmaster.webmaster = True
+        webmaster.save()
+        self.login("nl-webmaster")
+        self.page.goto(
+            f"{self.live_server_url}{reverse('newsletters:configure_create')}"
+        )
+        editor_frame = self.page.frame_locator(".tox-edit-area iframe")
+        editor_frame.locator("body").click()
+
+        # The live editor options (TinyMCE 6+ exposes config only through
+        # the Options API) must show every upload path disabled.
+        options = self.page.evaluate(
+            """() => {
+                const ed = window.tinymce.activeEditor;
+                return {
+                    upload_url: ed.options.get('images_upload_url'),
+                    automatic_uploads: ed.options.get('automatic_uploads'),
+                    paste_data_images: ed.options.get('paste_data_images'),
+                };
+            }"""
+        )
+        self.assertEqual(options["upload_url"], "")
+        self.assertIs(options["automatic_uploads"], False)
+        self.assertIs(options["paste_data_images"], False)
+
+        # Any upload attempt would show up as a request to either the
+        # public members endpoint or the (absent) publication endpoint.
+        upload_requests = []
+
+        def record_upload(req):
+            if "tinymce-upload" in req.url or "/manage/media/upload/" in req.url:
+                upload_requests.append(req.url)
+
+        self.page.on("request", record_upload)
+
+        png_b64 = base64.b64encode(self.build_test_png()).decode("ascii")
+        frame = self.page.query_selector(".tox-edit-area iframe").content_frame()
+        frame.evaluate(
+            """(b64) => {
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i += 1) {
+                    bytes[i] = bin.charCodeAt(i);
+                }
+                const file = new File([bytes], 'photo.png', { type: 'image/png' });
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                const body = document.body;
+                body.dispatchEvent(new DragEvent('dragover',
+                    { dataTransfer: dt, bubbles: true, cancelable: true }));
+                body.dispatchEvent(new DragEvent('drop',
+                    { dataTransfer: dt, bubbles: true, cancelable: true }));
+                const paste = { clipboardData: dt, bubbles: true, cancelable: true };
+                body.dispatchEvent(new ClipboardEvent('paste', paste));
+                document.dispatchEvent(new ClipboardEvent('paste', paste));
+            }""",
+            png_b64,
+        )
+
+        # Give any (forbidden) upload attempt time to fire, then assert
+        # neither an inserted image nor a request to an upload endpoint.
+        self.page.wait_for_timeout(1500)
+        html = frame.evaluate("() => document.body.innerHTML")
+        self.assertNotIn("<img", html)
+        self.assertEqual(
+            upload_requests, [], f"Upload requests fired: {upload_requests}"
+        )
+
+    def test_masthead_fits_narrow_viewport(self):
+        """Issue #1374 review (P3): no horizontal scroll on a phone.
+
+        The two worst cases together: a logo much wider than any viewport
+        and a display name with no breakable characters. The logo must
+        shrink (keeping its aspect ratio) and the title must wrap or
+        break, never widen the page.
+        """
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (1600, 300), "navy").save(buffer, format="PNG")
+        self.publication.logo.save(
+            "wide-logo.png",
+            ContentFile(buffer.getvalue(), name="wide-logo.png"),
+            save=True,
+        )
+        self.publication.display_name = "SkylinesNewsletterOfUnbrokenLength"
+        self.publication.save()
+
+        self.page.set_viewport_size({"width": 375, "height": 800})
+        self.page.goto(
+            f"{self.live_server_url}"
+            f"{reverse('newsletters:publication_landing', args=[self.publication.pk])}"
+        )
+        self.page.wait_for_selector(".newsletter-masthead")
+
+        facts = self.page.evaluate(
+            r"""
+            () => {
+              const doc = document.documentElement;
+              const logo = document.querySelector(".newsletter-masthead-logo");
+              const box = logo ? logo.getBoundingClientRect() : null;
+              return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                logoWidth: box ? box.width : null,
+                logoHeight: box ? box.height : null,
+              };
+            }
+            """
+        )
+        self.assertLessEqual(
+            facts["scrollWidth"],
+            facts["clientWidth"],
+            f"page scrolls horizontally at 375px: {facts}",
+        )
+        self.assertIsNotNone(facts["logoWidth"], "masthead logo must be rendered")
+        # A 1600x300 source shrunk into the viewport keeps its aspect ratio
+        # (width/height ~ 5.33) and never exceeds the viewport width.
+        self.assertLessEqual(facts["logoWidth"], facts["clientWidth"])
+        ratio = facts["logoWidth"] / facts["logoHeight"]
+        self.assertAlmostEqual(ratio, 1600 / 300, delta=0.25)
 
     def test_cutover_redirect_never_reaches_cache_storage(self):
         """Cutover + service worker: no newsletter bytes survive offline."""
