@@ -29,7 +29,12 @@ Access rules (settled policy, issue #1235 revision):
   stored images: once uploaded, an image is visible to the page-access
   audience even while the issue is a draft (policy approved by the
   project owner during the PR #1376 review; pinned by
-  ``test_draft_issue_images_follow_page_access``).
+  ``test_draft_issue_images_follow_page_access``). A disabled
+  publication's images 404 for readers but stay previewable by newsletter
+  managers, who can still configure it.
+- Storage-backend failures (filesystem ``OSError`` and Google Cloud API
+  errors alike, see ``newsletters.storage_errors``) on the image path are
+  logged and reported as plain 404s / JSON errors, never as HTML 500s.
 
 PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
 check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three
@@ -64,6 +69,7 @@ from newsletters.models import (
     NewsletterIssue,
     NewsletterPublication,
 )
+from newsletters.storage_errors import STORAGE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -336,9 +342,20 @@ def publication_media(request, publication_pk, name):
     (``manage_image_upload``): the access check runs on every request, so
     revoking page access cuts off embedded images too — unlike the generic
     public-media path the review flagged. Gate order mirrors the PDF
-    endpoint: page access first (redirect to login), then the enabled flag
-    as a 404, then storage errors as a logged 404 so failures are
+    endpoint: page access first (redirect to login), then the enabled
+    flag, then storage errors as a logged 404 so failures are
     indistinguishable from a missing image.
+
+    A disabled publication 404s for readers, but the management screens
+    stay available while it is being configured and ``upload_editorial_image``
+    accepts uploads there — so newsletter managers get a preview instead of
+    the 404 (PR #1376 review P2); the reader gate is unchanged, and the
+    preview still requires page access and carries no-store.
+
+    The existence check and the open run inside one guarded block: GCS
+    failures (``GoogleAPICallError``) are not ``OSError`` subclasses, so
+    the family comes from ``newsletters.storage_errors.STORAGE_ERRORS`` or
+    a cloud outage escapes the documented logged-404 behavior.
 
     The ``<str:name>`` route converter never matches a forward slash, so a crafted
     path cannot escape the publication's image prefix; the explicit
@@ -359,24 +376,31 @@ def publication_media(request, publication_pk, name):
         raise Http404("Unknown newsletter image.")
     if not can_access_publication(request.user, request, publication):
         return _no_store(_access_denied(request))
-    if not publication.enabled:
+    if not publication.enabled and not can_manage_newsletters(
+        request.user, publication
+    ):
         raise Http404("This newsletter is not available.")
 
     stored_name = f"newsletter-images/{publication.pk}/{name}"
     storage = storages["newsletters"]
-    if not storage.exists(stored_name):
-        raise Http404("Unknown newsletter image.")
-
     stored_file = None
     try:
+        if not storage.exists(stored_name):
+            # Http404 is not in STORAGE_ERRORS, so this propagates through
+            # the guarded block untouched.
+            raise Http404("Unknown newsletter image.")
         stored_file = storage.open(stored_name, "rb")
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         response = FileResponse(stored_file, content_type=content_type)
-    except OSError:
+    except STORAGE_ERRORS:
+        # Existence check or open failed (missing bucket, GCS outage):
+        # close any handle that did open, log the storage path for
+        # diagnosis, but report a plain 404 so requesters see no storage
+        # details.
         if stored_file is not None:
             stored_file.close()
         logger.warning(
-            "Newsletter publication %s: stored image could not be opened (%s).",
+            "Newsletter publication %s: stored image could not be read (%s).",
             publication.pk,
             stored_name,
             exc_info=True,

@@ -48,15 +48,30 @@ def newsletter_rich_mce_attrs(publication_pk=None):
 
     Without a ``publication_pk`` there is no scoped endpoint to target (the
     publication-create form runs before a pk exists), so the image button
-    is removed from the toolbar entirely rather than left pointing at the
-    public endpoint. Every newsletter widget therefore either overrides
-    ``images_upload_url`` or drops the button — no editor can fall back to
-    the public upload path.
+    is removed from the toolbar AND every upload path is explicitly
+    disabled: the inherited ``images_upload_url`` (the generic public
+    ``/members/tinymce-upload/`` endpoint) is overridden with the empty
+    string, and ``automatic_uploads``/``paste_data_images`` are turned
+    off. Dropping the toolbar button alone is not enough — TinyMCE 7's
+    core paste handling and drag-and-drop upload local images
+    independently of the image dialog (PR #1376 review P1), so a pasted
+    screenshot on the create form would otherwise leak to the ungated
+    public endpoint before the publication exists. Every newsletter
+    widget therefore either overrides ``images_upload_url`` with the
+    gated endpoint or disables uploads entirely — no editor can fall
+    back to the public upload path.
     """
     attrs = dict(NEWSLETTER_RICH_TINYMCE_MCE_ATTRS)
     if publication_pk is None:
         attrs["toolbar"] = "bold italic | bullist numlist | h2 h3 | link"
         attrs["plugins"] = "lists link"
+        # Override the inherited public endpoint (global config) so paste
+        # and drag-and-drop have nowhere to upload even if the core paste
+        # handling tries; empty string = no upload URL configured.
+        attrs["images_upload_url"] = ""
+        # automatic_uploads=False also blocks dropping local images.
+        attrs["automatic_uploads"] = False
+        attrs["paste_data_images"] = False
     else:
         attrs["images_upload_url"] = reverse(
             "newsletters:manage_image_upload", args=[publication_pk]

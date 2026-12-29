@@ -16,6 +16,10 @@ coverage the issue asked for:
   image dialog posts through the custom handler to the gated,
   CSRF-protected endpoint, and the delivered image renders on the issue
   page with no JavaScript errors;
+* the publication-create form's editor with every upload path disabled
+  (second P1 review round): the live editor options show no upload URL,
+  no automatic uploads and no pasted data images, and a real drag-drop
+  and paste of a local PNG insert no image and fire no upload request;
 * the cutover redirect's cache behaviour under an *actual* service
   worker: neither the newsletter routes nor the legacy cutover URL may
   enter Cache Storage, and going offline on the legacy URL must surface
@@ -27,6 +31,7 @@ with rendered text on page one and a drawn rectangle standing in for an
 image on page two.
 """
 
+import base64
 import io
 
 from django.core.files.base import ContentFile
@@ -353,6 +358,86 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
         self.assertGreater(img.evaluate("el => el.naturalWidth"), 0)
 
         self.assertEqual(js_errors, [], f"JavaScript errors on the page: {js_errors}")
+
+    def test_create_form_editor_blocks_uploads(self):
+        """P1 review regression: the create form's editor has no upload path.
+
+        Dropping the image toolbar button is not enough: the global
+        TINYMCE_DEFAULT_CONFIG still supplies an upload URL and automatic
+        uploads, and TinyMCE 7's core paste/drag-drop handling would post
+        pasted or dropped local images on their own. The create form (no
+        publication pk yet) must override those options to off, and a
+        real drop and paste of a local PNG must produce neither an img
+        nor any upload request.
+        """
+        webmaster = self.create_test_member(username="nl-webmaster")
+        webmaster.webmaster = True
+        webmaster.save()
+        self.login("nl-webmaster")
+        self.page.goto(
+            f"{self.live_server_url}{reverse('newsletters:configure_create')}"
+        )
+        editor_frame = self.page.frame_locator(".tox-edit-area iframe")
+        editor_frame.locator("body").click()
+
+        # The live editor options (TinyMCE 6+ exposes config only through
+        # the Options API) must show every upload path disabled.
+        options = self.page.evaluate(
+            """() => {
+                const ed = window.tinymce.activeEditor;
+                return {
+                    upload_url: ed.options.get('images_upload_url'),
+                    automatic_uploads: ed.options.get('automatic_uploads'),
+                    paste_data_images: ed.options.get('paste_data_images'),
+                };
+            }"""
+        )
+        self.assertEqual(options["upload_url"], "")
+        self.assertIs(options["automatic_uploads"], False)
+        self.assertIs(options["paste_data_images"], False)
+
+        # Any upload attempt would show up as a request to either the
+        # public members endpoint or the (absent) publication endpoint.
+        upload_requests = []
+
+        def record_upload(req):
+            if "tinymce-upload" in req.url or "/manage/media/upload/" in req.url:
+                upload_requests.append(req.url)
+
+        self.page.on("request", record_upload)
+
+        png_b64 = base64.b64encode(self.build_test_png()).decode("ascii")
+        frame = self.page.query_selector(".tox-edit-area iframe").content_frame()
+        frame.evaluate(
+            """(b64) => {
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i += 1) {
+                    bytes[i] = bin.charCodeAt(i);
+                }
+                const file = new File([bytes], 'photo.png', { type: 'image/png' });
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                const body = document.body;
+                body.dispatchEvent(new DragEvent('dragover',
+                    { dataTransfer: dt, bubbles: true, cancelable: true }));
+                body.dispatchEvent(new DragEvent('drop',
+                    { dataTransfer: dt, bubbles: true, cancelable: true }));
+                const paste = { clipboardData: dt, bubbles: true, cancelable: true };
+                body.dispatchEvent(new ClipboardEvent('paste', paste));
+                document.dispatchEvent(new ClipboardEvent('paste', paste));
+            }""",
+            png_b64,
+        )
+
+        # Give any (forbidden) upload attempt time to fire, then assert
+        # neither an inserted image nor a request to an upload endpoint.
+        self.page.wait_for_timeout(1500)
+        html = frame.evaluate("() => document.body.innerHTML")
+        self.assertNotIn("<img", html)
+        self.assertEqual(
+            upload_requests, [], f"Upload requests fired: {upload_requests}"
+        )
 
     def test_masthead_fits_narrow_viewport(self):
         """Issue #1374 review (P3): no horizontal scroll on a phone.

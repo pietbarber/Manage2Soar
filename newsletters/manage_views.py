@@ -35,6 +35,7 @@ from newsletters.authorization import (
 from newsletters.forms import NewsletterIssueForm, NewsletterPublicationConfigForm
 from newsletters.models import NewsletterIssue, NewsletterPublication
 from newsletters.storage_cleanup import schedule_logo_deletion
+from newsletters.storage_errors import STORAGE_ERRORS
 from newsletters.views import _no_store
 from utils.upload_entropy import newsletter_image_object_name
 
@@ -510,6 +511,10 @@ def upload_editorial_image(request, publication_pk):
 
     Replies with ``{"location": <gated delivery URL>}``, the JSON shape
     TinyMCE's upload handler expects (static/js/newsletters-tinymce-upload.js).
+    Storage-backend failures — filesystem ``OSError`` as well as Google
+    Cloud Storage API errors (``GoogleAPICallError`` subclasses like
+    Forbidden or ServiceUnavailable) — are logged and reported as a JSON
+    500 error message rather than an HTML error page TinyMCE cannot parse.
     """
     publication = get_object_or_404(NewsletterPublication, pk=publication_pk)
     denied = _manage_gate(request, publication)
@@ -556,7 +561,7 @@ def upload_editorial_image(request, publication_pk):
     object_name = newsletter_image_object_name(publication.pk, upload.name, extension)
     try:
         storages["newsletters"].save(object_name, upload)
-    except OSError:
+    except STORAGE_ERRORS:
         logger.warning(
             "Editorial image upload failed to save %s", object_name, exc_info=True
         )

@@ -60,8 +60,11 @@ the image button upload to the publication's private storage through a
 gated, editor-permission-checked endpoint (PNG, JPEG, GIF, WEBP; 5 MB
 maximum), and are served back only to readers who pass the publication's
 access rules. The image button is unavailable while *creating* a
-publication (the publication's storage slot does not exist yet) — save the
-publication first, then insert images. Images embedded in an issue stay
+publication (the publication's storage slot does not exist yet), and
+uploading is disabled outright on the create form: the editor has no
+upload URL, no automatic uploads, and no pasted/dropped images, so
+pasting a screenshot cannot reach any endpoint. Save the publication
+first, then insert images. Images embedded in an issue stay
 fetchable by anyone with page access even if the issue is later set back
 to draft or unpublished; issue status controls the issue itself, not the
 stored images. This trade-off was reviewed and explicitly approved by the
@@ -100,7 +103,9 @@ replacing or clearing it deletes the previous file), and the enabled flag.
 **Disabling a publication** turns off the reader interface (readers see
 the unavailable page), removes
 the navbar entry, and switches the cutover redirects off (legacy CMS pages
-resume serving); the management screens stay available to editors. Nothing
+resume serving); the management screens stay available to editors, who can
+still upload and preview images there (readers keep seeing 404s for a
+disabled publication's media). Nothing
 is deleted; re-enabling needs no migration. Disabling is never a way to
 reverse intentional privacy changes — the PDFs stay in private storage.
 

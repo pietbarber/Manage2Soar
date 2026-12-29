@@ -2,9 +2,13 @@
 
 Covers the publication-scoped TinyMCE upload endpoint
 (``manage_image_upload``) — authorization, CSRF, Pillow validation, and
-private-storage placement — the gated delivery view (``publication_media``),
+private-storage placement — the gated delivery view (``publication_media``)
+including storage-backend failures (filesystem ``OSError`` and Google API
+errors) and the manager-only preview path while a publication is disabled,
 and the widget wiring that keeps newsletter editors off the generic
-``/members/tinymce-upload/`` endpoint.
+``/members/tinymce-upload/`` endpoint — including the explicit upload
+disabling (no upload URL, no automatic uploads, no pasted data images)
+on the publication-create form.
 """
 
 from unittest import mock
@@ -17,6 +21,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.shortcuts import resolve_url
 from django.test import Client
 from django.urls import reverse
+from google.api_core.exceptions import Forbidden, ServiceUnavailable
 
 from cms.models import Page, PageMemberPermission
 from newsletters.models import NewsletterIssue, NewsletterPublication
@@ -287,6 +292,24 @@ class TestEditorialImageUpload:
         response = csrf_client.post(upload_url(publication), {"file": png_upload()})
         assert response.status_code == 403
 
+    def test_storage_save_gcs_api_failure_returns_json_error(
+        self, client, users, publication, caplog
+    ):
+        # A Google Cloud Storage outage raises Forbidden (a
+        # GoogleAPICallError, not an OSError); the editor must still get
+        # the TinyMCE-parseable JSON error rather than an HTML 500.
+        storage = storages["newsletters"]
+        with caplog.at_level("WARNING", logger="newsletters.manage_views"):
+            with mock.patch.object(
+                storage, "save", side_effect=Forbidden("denied by IAM")
+            ):
+                client.force_login(users["editor"])
+                response = post_upload(client, publication, png_upload())
+        assert response.status_code == 500
+        assert response["Content-Type"] == "application/json"
+        assert "error" in response.json()
+        assert "failed to save" in caplog.text
+
 
 class TestPublicationMediaDelivery:
     def test_authorized_reader_gets_the_image(
@@ -336,6 +359,38 @@ class TestPublicationMediaDelivery:
         publication.save()
         object_name = cleanup_images(publication)
         name = object_name.rsplit("/", 1)[-1]
+        response = client.get(
+            reverse("newsletters:publication_media", args=[publication.pk, name])
+        )
+        assert response.status_code == 404
+
+    def test_disabled_publication_images_previewable_by_manager(
+        self, client, users, publication, cleanup_images
+    ):
+        # Management screens stay available while a publication is disabled
+        # and uploads are still permitted there, so the uploading manager
+        # must keep a working preview; readers stay behind the 404 above.
+        publication.enabled = False
+        publication.save()
+        object_name = cleanup_images(publication)
+        name = object_name.rsplit("/", 1)[-1]
+        client.force_login(users["editor"])
+        response = client.get(
+            reverse("newsletters:publication_media", args=[publication.pk, name])
+        )
+        assert response.status_code == 200
+        assert response["Cache-Control"] == NO_STORE
+
+    def test_disabled_publication_image_still_404s_for_non_manager_reader(
+        self, client, users, publication, cleanup_images
+    ):
+        # A page member with no newsletter grant is a reader for this
+        # purpose: the manager-preview exception must not widen the gate.
+        publication.enabled = False
+        publication.save()
+        object_name = cleanup_images(publication)
+        name = object_name.rsplit("/", 1)[-1]
+        client.force_login(users["regular"])
         response = client.get(
             reverse("newsletters:publication_media", args=[publication.pk, name])
         )
@@ -412,9 +467,55 @@ class TestPublicationMediaDelivery:
                 )
         assert response.status_code == 404
         # The storage failure is logged for diagnosis...
-        assert "could not be opened" in caplog.text
+        assert "could not be read" in caplog.text
         # ...but never surfaced to the requester.
         assert b"bucket offline" not in getattr(response, "content", b"")
+
+    def test_storage_existence_failure_404s_and_logs(
+        self, client, publication, cleanup_images, caplog
+    ):
+        # Production GCS raises google.api_core exceptions (not OSError)
+        # for HTTP failures; the existence check sits inside the same
+        # guarded block and must degrade to a logged 404, not a 500.
+        object_name = cleanup_images(publication)
+        name = object_name.rsplit("/", 1)[-1]
+        storage = storages["newsletters"]
+        with caplog.at_level("WARNING", logger="newsletters.views"):
+            with mock.patch.object(
+                storage, "exists", side_effect=Forbidden("denied by IAM")
+            ):
+                response = client.get(
+                    reverse(
+                        "newsletters:publication_media",
+                        args=[publication.pk, name],
+                    )
+                )
+        assert response.status_code == 404
+        assert "could not be read" in caplog.text
+        assert b"denied by IAM" not in getattr(response, "content", b"")
+
+    def test_storage_open_gcs_api_failure_404s_and_logs(
+        self, client, publication, cleanup_images, caplog
+    ):
+        # ServiceUnavailable is another representative GoogleAPICallError
+        # subclass: caught like OSError, never an HTML 500.
+        object_name = cleanup_images(publication)
+        name = object_name.rsplit("/", 1)[-1]
+        storage = storages["newsletters"]
+        with caplog.at_level("WARNING", logger="newsletters.views"):
+            with mock.patch.object(storage, "exists", return_value=True):
+                with mock.patch.object(
+                    storage, "open", side_effect=ServiceUnavailable("backend down")
+                ):
+                    response = client.get(
+                        reverse(
+                            "newsletters:publication_media",
+                            args=[publication.pk, name],
+                        )
+                    )
+        assert response.status_code == 404
+        assert "could not be read" in caplog.text
+        assert b"backend down" not in getattr(response, "content", b"")
 
 
 class TestEditorWidgetWiring:
@@ -456,20 +557,49 @@ class TestEditorWidgetWiring:
 
     def test_configure_create_form_drops_the_image_button(self, client, users):
         # While creating a publication there is no pk to scope an upload to,
-        # so the widget removes the image button entirely rather than falling
-        # back to the public endpoint.
+        # so the widget removes the image button AND explicitly disables
+        # every upload path: dropping the button alone leaves the global
+        # TINYMCE_DEFAULT_CONFIG's images_upload_url and automatic_uploads
+        # active, and TinyMCE 7's core paste/drag-drop handling would send
+        # pasted local images to the ungated public endpoint (PR #1376
+        # review, P1).
         client.force_login(users["webmaster"])
         response = client.get(reverse("newsletters:configure_create"))
         assert response.status_code == 200
         content = response.content.decode()
         assert "newsletterImageUploadSetup" not in content
         assert "| link image" not in content
-        # The global TINYMCE_DEFAULT_CONFIG's images_upload_url key still
-        # leaks into the rendered config JSON on this branch, but it is
-        # inert: the widget drops the image plugin, so TinyMCE has no upload
-        # path through the key (django-tinymce merges defaults first, then
-        # the widget's mce_attrs override).
+        # The generic public endpoint must not appear anywhere in the
+        # rendered create form.
+        assert "/members/tinymce-upload/" not in content
         assert "images_upload_handler" not in content
+        # The widget config itself overrides the inherited upload keys.
+        # (Assert on mce_attrs, not the rendered JSON: django-tinymce
+        # merges defaults first, then mce_attrs, so the override wins
+        # regardless of key order in the serialized output.)
+        attrs = response.context["form"].fields["intro_content"].widget.mce_attrs
+        assert attrs["images_upload_url"] == ""
+        assert attrs["automatic_uploads"] is False
+        assert attrs["paste_data_images"] is False
+
+    def test_admin_add_form_disables_uploads_without_publication_pk(
+        self, client, make_member
+    ):
+        # The admin add form has no object (and thus no pk) either, so it
+        # takes the same no-PK branch: no uploads, no public endpoint.
+        superuser = make_member("img-admin-add", is_superuser=True)
+        client.force_login(superuser)
+        response = client.get(reverse("admin:newsletters_newsletterpublication_add"))
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "/members/tinymce-upload/" not in content
+        assert "newsletterImageUploadSetup" not in content
+        attrs = (
+            response.context["adminform"].form.fields["intro_content"].widget.mce_attrs
+        )
+        assert attrs["images_upload_url"] == ""
+        assert attrs["automatic_uploads"] is False
+        assert attrs["paste_data_images"] is False
 
     def test_admin_change_form_targets_gated_upload_url(
         self, client, make_member, publication
