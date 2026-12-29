@@ -204,6 +204,61 @@ class TestPublicationLanding:
         content = response.content.decode()
         assert "newsletterCurrentViewer" in content
 
+    def test_landing_current_summary_precedes_viewer(
+        self, client, publication, make_issue
+    ):
+        # Issue #1374 review: the current issue's rich-text summary leads
+        # the card, above the embedded viewer.
+        make_issue(year=2025, month=11, headline="November")
+        make_issue(
+            year=2025,
+            month=12,
+            headline="December",
+            summary="<h2>Distinctive current summary</h2><p>Details inside.</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "Distinctive current summary" in content
+        assert "newsletter-current-summary" in content
+        assert content.index("Distinctive current summary") < content.index(
+            "newsletterCurrentViewer"
+        )
+
+    def test_landing_summary_ordering_not_substituted_by_other_issues(
+        self, client, publication, make_issue
+    ):
+        # An older issue's summary and a newer *draft* issue's summary must
+        # never stand in for the current issue's.
+        make_issue(
+            year=2025,
+            month=10,
+            headline="October",
+            summary="<p>Older issue summary marker</p>",
+        )
+        make_issue(
+            year=2025,
+            month=12,
+            edition_order=1,
+            status=NewsletterIssue.STATUS_DRAFT,
+            headline="December draft",
+            summary="<p>Newer draft summary marker</p>",
+        )
+        make_issue(
+            year=2025,
+            month=11,
+            headline="November",
+            summary="<p>Current issue summary marker</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        content = response.content.decode()
+        assert "Current issue summary marker" in content
+        assert "Older issue summary marker" not in content
+        assert "Newer draft summary marker" not in content
+
     def test_landing_masthead_shows_name_and_hides_missing_logo(
         self, client, publication, make_issue
     ):

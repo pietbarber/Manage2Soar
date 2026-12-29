@@ -11,6 +11,7 @@ member's ID and strips any directory part from the incoming name.
 """
 
 import os
+import re
 import secrets
 
 
@@ -156,3 +157,23 @@ def upload_newsletter_logo(instance, filename):
     name, ext = os.path.splitext(os.path.basename(filename))
     token = secrets.token_urlsafe(6)
     return f"newsletters/logos/{name}-{token}{ext}"
+
+
+def newsletter_image_object_name(publication_pk, filename, extension):
+    """Object name for an editorial image inside the private newsletters alias.
+
+    Not an ``upload_to`` callable: the TinyMCE upload endpoint (issue #1374
+    PR review) saves through the ``newsletters`` storage alias directly, so
+    there is no model instance for a Django ``FileField``. Keyed by
+    publication pk so one publication's images never share a prefix with
+    another's. ``extension`` must come from the validated image format, not
+    the user-supplied filename; the base name is sanitized here to
+    ``[A-Za-z0-9._-]`` so paths and URLs stay harmless. The random token
+    keeps object names unique.
+    """
+    name = os.path.splitext(os.path.basename(filename))[0]
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", name)[:64].strip("-.")
+    if not name:
+        name = "image"
+    token = secrets.token_urlsafe(6)
+    return f"newsletter-images/{publication_pk}/{name}-{token}.{extension}"

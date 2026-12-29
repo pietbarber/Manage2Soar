@@ -22,6 +22,12 @@ Access rules (settled policy, issue #1235 revision):
 - Draft issues are visible only to newsletter managers (draft preview);
   other users get 403. Drafts never appear in listings or as the current
   issue.
+- Editorial images embedded in summaries and intros (issue #1374 review)
+  live in the same private storage alias under a publication-keyed prefix
+  and are delivered by ``publication_media``, which re-checks page access
+  on every request. Draft-status gating applies to issues, not to their
+  stored images: once uploaded, an image is visible to the page-access
+  audience even while the issue is a draft (documented policy).
 
 PDF delivery mirrors ``cms.views.document_pdf`` (GET-only, ``%PDF-`` magic
 check, nosniff/SAMEORIGIN/CSP frame-ancestors headers) with three
@@ -34,9 +40,11 @@ rendered, redirected to, or embedded anywhere.
 """
 
 import logging
+import mimetypes
 
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
+from django.core.files.storage import storages
 from django.db.models import Count
 from django.http import (
     FileResponse,
@@ -272,12 +280,12 @@ def issue_pdf(request, issue_pk):
         return _no_store(
             HttpResponseForbidden("This newsletter issue has not been published.")
         )
-    if not issue.pdf:
-        # The field is required on every form, but rows written through
-        # fixtures, imports, or raw queries could still carry an empty name.
+    # The field is required on every form, but rows written through
+    # fixtures, imports, or raw queries could still carry an empty name.
+    stored_name = issue.pdf.name or ""
+    if not stored_name:
         raise Http404("This newsletter issue has no PDF attached.")
 
-    stored_name = issue.pdf.name
     stored_file = None
     try:
         stored_file = issue.pdf.open("rb")
@@ -316,6 +324,65 @@ def issue_pdf(request, issue_pk):
         raise Http404("This newsletter issue is unavailable.")
 
     return _with_pdf_headers(response)
+
+
+@require_GET
+def publication_media(request, publication_pk, name):
+    """Stream an editorial image from the private newsletters storage alias.
+
+    Delivery endpoint for images uploaded through the gated TinyMCE upload
+    (``manage_image_upload``): the access check runs on every request, so
+    revoking page access cuts off embedded images too — unlike the generic
+    public-media path the review flagged. Gate order mirrors the PDF
+    endpoint: page access first (redirect to login), then the enabled flag
+    as a 404, then storage errors as a logged 404 so failures are
+    indistinguishable from a missing image.
+
+    The ``<str:name>`` route converter never matches a forward slash, so a crafted
+    path cannot escape the publication's image prefix; the explicit
+    validation below is defense in depth for ``.``/``..``-style names and
+    stray separators.
+    """
+    publication = get_object_or_404(
+        NewsletterPublication.objects.select_related("page"),
+        pk=publication_pk,
+    )
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or name in (".", "..")
+        or name.startswith(".")
+    ):
+        raise Http404("Unknown newsletter image.")
+    if not can_access_publication(request.user, request, publication):
+        return _no_store(_access_denied(request))
+    if not publication.enabled:
+        raise Http404("This newsletter is not available.")
+
+    stored_name = f"newsletter-images/{publication.pk}/{name}"
+    storage = storages["newsletters"]
+    if not storage.exists(stored_name):
+        raise Http404("Unknown newsletter image.")
+
+    stored_file = None
+    try:
+        stored_file = storage.open(stored_name, "rb")
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        response = FileResponse(stored_file, content_type=content_type)
+    except OSError:
+        if stored_file is not None:
+            stored_file.close()
+        logger.warning(
+            "Newsletter publication %s: stored image could not be opened (%s).",
+            publication.pk,
+            stored_name,
+            exc_info=True,
+        )
+        raise Http404("This newsletter image is unavailable.")
+
+    response["X-Content-Type-Options"] = "nosniff"
+    return _no_store(response)
 
 
 @require_GET

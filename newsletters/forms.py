@@ -11,6 +11,7 @@ that having happened — views must never save user input directly, per the
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
+from django.urls import reverse
 from tinymce.widgets import TinyMCE
 
 from cms.models import Page
@@ -33,6 +34,55 @@ NEWSLETTER_RICH_TINYMCE_MCE_ATTRS = {
 }
 
 
+def newsletter_rich_mce_attrs(publication_pk=None):
+    """Return a fresh mce_attrs dict for a newsletter rich-text widget.
+
+    Editorial images must respect publication access, so uploads route to
+    the gated, publication-scoped endpoint (``manage_image_upload``) that
+    writes into the private newsletters storage alias — never to the
+    generic public ``/members/tinymce-upload/`` endpoint that the global
+    ``TINYMCE_DEFAULT_CONFIG`` points at. Widget attrs override the global
+    defaults at render time (django-tinymce merges settings first, then
+    ``mce_attrs``), so overriding ``images_upload_url`` here retargets
+    uploads for this editor only.
+
+    Without a ``publication_pk`` there is no scoped endpoint to target (the
+    publication-create form runs before a pk exists), so the image button
+    is removed from the toolbar entirely rather than left pointing at the
+    public endpoint. Every newsletter widget therefore either overrides
+    ``images_upload_url`` or drops the button — no editor can fall back to
+    the public upload path.
+    """
+    attrs = dict(NEWSLETTER_RICH_TINYMCE_MCE_ATTRS)
+    if publication_pk is None:
+        attrs["toolbar"] = "bold italic | bullist numlist | h2 h3 | link"
+        attrs["plugins"] = "lists link"
+    else:
+        attrs["images_upload_url"] = reverse(
+            "newsletters:manage_image_upload", args=[publication_pk]
+        )
+        # Resolved by django-tinymce's init script to the setup hook in
+        # static/js/newsletters-tinymce-upload.js, which installs a
+        # per-editor upload handler (CSRF header, JSON "location" reply).
+        attrs["setup"] = "newsletterImageUploadSetup"
+    return attrs
+
+
+class NewsletterTinyMCE(TinyMCE):
+    """TinyMCE widget that pulls in the newsletter image-upload setup script.
+
+    ``form.media`` (rendered by the manage templates and the admin change
+    form) then includes ``static/js/newsletters-tinymce-upload.js``, which
+    defines the ``newsletterImageUploadSetup`` hook referenced by the
+    widget's ``mce_attrs``. The script must load after the TinyMCE library
+    and before ``DOMContentLoaded`` — the same contract as
+    ``static/js/tinymce-youtube-fix.js``.
+    """
+
+    class Media:
+        js = ("js/newsletters-tinymce-upload.js",)
+
+
 class NewsletterPublicationConfigForm(forms.ModelForm):
     """Webmaster-only publication configuration.
 
@@ -44,9 +94,12 @@ class NewsletterPublicationConfigForm(forms.ModelForm):
         model = NewsletterPublication
         fields = ["page", "display_name", "intro_content", "logo", "enabled"]
         widgets = {
-            "intro_content": TinyMCE(
+            # Class-level default; __init__ replaces it with a per-instance
+            # widget carrying this publication's gated upload URL (or no
+            # image button at all while creating).
+            "intro_content": NewsletterTinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
+                mce_attrs=newsletter_rich_mce_attrs(),
             ),
             # Explicit widget: the logo lives in public media storage, so
             # ClearableFileInput's default "currently: <link>" rendering is
@@ -57,6 +110,12 @@ class NewsletterPublicationConfigForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Fresh widget per form instance: the upload URL is scoped to the
+        # publication's pk, which only exists once the instance does.
+        self.fields["intro_content"].widget = NewsletterTinyMCE(
+            attrs={"class": "form-control"},
+            mce_attrs=newsletter_rich_mce_attrs(self.instance.pk),
+        )
         used = NewsletterPublication.objects.exclude(pk=self.instance.pk).values_list(
             "page_id", flat=True
         )
@@ -97,16 +156,27 @@ class NewsletterIssueForm(forms.ModelForm):
             "pdf",
         ]
         widgets = {
-            "summary": TinyMCE(
+            # Class-level default; __init__ replaces it with a per-instance
+            # widget targeting the issue's publication upload endpoint.
+            "summary": NewsletterTinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
+                mce_attrs=newsletter_rich_mce_attrs(),
             ),
             # Never let the widget touch the private storage's url().
             "pdf": forms.FileInput,
         }
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, publication_pk=None, **kwargs):
         super().__init__(*args, **kwargs)
+        # The upload URL is publication-scoped. On the edit path the
+        # instance carries it; on the add path the view passes it
+        # explicitly, since the instance has no pk yet.
+        if publication_pk is None:
+            publication_pk = self.instance.publication_id
+        self.fields["summary"].widget = NewsletterTinyMCE(
+            attrs={"class": "form-control"},
+            mce_attrs=newsletter_rich_mce_attrs(publication_pk),
+        )
         for name in (
             "year",
             "month",

@@ -53,10 +53,23 @@ bullet/numbered lists, links (with safe `rel`/`target`), headings
 (`h1`–`h6`), `figure`/`figcaption`, and images survive; scripts, styles,
 and any other markup are stripped. The editor offers exactly what survives
 sanitization (its toolbar exposes bold/italic, lists, links, `h2`/`h3`,
-and image upload — images upload to public media storage). Note that an
-uploaded image is publicly fetchable by URL even when the issue itself is
-members-only, and an `http(s)` image on a third-party host lets that host
-see when a reader loads the page.
+and image upload).
+
+**Uploaded images respect publication access.** Images inserted through
+the image button upload to the publication's private storage through a
+gated, editor-permission-checked endpoint (PNG, JPEG, GIF, WEBP; 5 MB
+maximum), and are served back only to readers who pass the publication's
+access rules. The image button is unavailable while *creating* a
+publication (the publication's storage slot does not exist yet) — save the
+publication first, then insert images. Images embedded in an issue stay
+fetchable by anyone with page access even if the issue is later set back
+to draft or unpublished; issue status controls the issue itself, not the
+stored images.
+
+**Third-party images are a separate disclosure.** An `http(s)` image on a
+third-party host is fetched directly by each reader's browser, so that
+host can learn the reader's IP address and roughly when they read the
+issue. Uploaded images do not carry that disclosure; external ones do.
 
 ## Replacing a PDF and the recovery window
 
@@ -99,6 +112,11 @@ reverse intentional privacy changes — the PDFs stay in private storage.
   `Cache-Control: private, no-store`. The raised 404s and 405s render
   through Django's default error handler without the header; they carry
   no newsletter content.
+- Editor-uploaded images (issue summaries, publication intros) use the
+  same private storage alias, keyed under their publication, and are
+  delivered by a view that re-checks page access on every request — no
+  direct storage URLs either. Publication logos are the exception: a
+  masthead logo is branding and lives in public media.
 - The service worker never caches responses for newsletter routes, and
   skips caching redirected navigations whose final URL is a newsletter
   route, so access-controlled content cannot survive in offline Cache

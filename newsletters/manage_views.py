@@ -13,13 +13,17 @@ every response carries ``Cache-Control: private, no-store`` like the reader
 views, so protected management pages are never cached or replayed offline.
 """
 
+import logging
+
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.core.files.storage import default_storage
+from django.core.files.storage import storages
 from django.db import transaction
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
+from PIL import Image, UnidentifiedImageError
 
 from members.decorators import active_member_required
 from newsletters.authorization import (
@@ -30,7 +34,11 @@ from newsletters.authorization import (
 # Same-app reuse: the reader views define the no-store response helper.
 from newsletters.forms import NewsletterIssueForm, NewsletterPublicationConfigForm
 from newsletters.models import NewsletterIssue, NewsletterPublication
+from newsletters.storage_cleanup import schedule_logo_deletion
 from newsletters.views import _no_store
+from utils.upload_entropy import newsletter_image_object_name
+
+logger = logging.getLogger(__name__)
 
 MANAGE_FORBIDDEN_MESSAGE = (
     "You do not have permission to manage this newsletter. "
@@ -38,6 +46,19 @@ MANAGE_FORBIDDEN_MESSAGE = (
     "ask a webmaster if you need access."
 )
 CONFIGURE_FORBIDDEN_MESSAGE = "Newsletter configuration is webmaster-only."
+
+# Editorial image upload limits (TinyMCE summaries and intros).
+MAX_EDITORIAL_IMAGE_BYTES = 5 * 1024 * 1024
+# Format whitelist: extensions derive from the Pillow-decoded format, never
+# the user-supplied filename. SVG is deliberately excluded — it is XML that
+# can carry scripts, and a sanitizer that allows <img src="….svg"> cannot
+# neutralize it.
+EDITORIAL_IMAGE_EXTENSIONS = {
+    "PNG": "png",
+    "JPEG": "jpg",
+    "GIF": "gif",
+    "WEBP": "webp",
+}
 
 
 def _forbidden(message):
@@ -178,7 +199,12 @@ def configure_create(request):
 @active_member_required
 def configure_edit(request, publication_pk):
     """Webmaster-only edit of a publication's anchor page, name, logo,
-    intro, and flag."""
+    intro, and flag.
+
+    A replaced or cleared logo file is deleted only after the save commits
+    (``schedule_logo_deletion``), so a rolled-back save never loses the
+    file its row still references.
+    """
     denied = _configure_gate(request)
     if denied:
         return denied
@@ -198,7 +224,7 @@ def configure_edit(request, publication_pk):
             form.save()
             new_logo_name = publication.logo.name if publication.logo else ""
             if old_logo_name and new_logo_name != old_logo_name:
-                default_storage.delete(old_logo_name)
+                schedule_logo_deletion(old_logo_name)
             messages.success(
                 request, f'Publication "{publication.display_name}" updated.'
             )
@@ -280,7 +306,11 @@ def issue_add(request, publication_pk):
     )
 
     if request.method == "POST":
-        form = NewsletterIssueForm(request.POST, request.FILES)
+        # publication_pk scopes the summary editor's image-upload endpoint;
+        # the instance has no publication yet on the add path.
+        form = NewsletterIssueForm(
+            request.POST, request.FILES, publication_pk=publication.pk
+        )
         # edition_order is assigned under the publication lock below, not by
         # the editor: remove the field so no submitted value is trusted.
         del form.fields["edition_order"]
@@ -336,7 +366,9 @@ def issue_add(request, publication_pk):
                     },
                 )
             )
-        form = NewsletterIssueForm(initial={"year": year, "month": month})
+        form = NewsletterIssueForm(
+            initial={"year": year, "month": month}, publication_pk=publication.pk
+        )
         del form.fields["edition_order"]
 
     return _issue_form_response(request, form, publication, force=force)
@@ -445,4 +477,89 @@ def issue_move(request, issue_pk):
             messages.info(request, f"Issue {issue} is already at the {direction} edge.")
     return redirect(
         "newsletters:manage_issue_list", publication_pk=issue.publication.pk
+    )
+
+
+####################################################
+# Editorial image uploads (TinyMCE)
+####################################################
+
+
+@active_member_required
+@require_POST
+def upload_editorial_image(request, publication_pk):
+    """Store a TinyMCE image upload for one publication (issue #1374 review).
+
+    Replaces the generic ``members:tinymce_image_upload`` endpoint for
+    newsletter editors: that endpoint is CSRF-exempt and writes unvalidated
+    bytes to public media storage. Here the upload is gated by
+    ``can_manage_newsletters`` (covering both designated publication editors
+    and webmasters), CSRF-protected like every other non-exempt POST,
+    validated with Pillow (PNG/JPEG/GIF/WEBP whitelist plus a size cap),
+    and written to the private ``newsletters`` storage alias. Reader
+    delivery goes through ``newsletters:publication_media``, which
+    re-checks page access on every request.
+
+    Note the publication-keyed prefix: images uploaded while an issue is
+    still a draft are visible to anyone with page access once uploaded —
+    draft-status gating applies to issues, not to their stored images
+    (documented policy, see docs/newsletter-editor-guide.md).
+
+    Replies with ``{"location": <gated delivery URL>}``, the JSON shape
+    TinyMCE's upload handler expects (static/js/newsletters-tinymce-upload.js).
+    """
+    publication = get_object_or_404(NewsletterPublication, pk=publication_pk)
+    denied = _manage_gate(request, publication)
+    if denied:
+        return denied
+
+    upload = request.FILES.get("file")
+    if upload is None:
+        return _no_store(JsonResponse({"error": "No file was uploaded."}, status=400))
+    if upload.size > MAX_EDITORIAL_IMAGE_BYTES:
+        return _no_store(
+            JsonResponse({"error": "Image is too large (5 MB maximum)."}, status=400)
+        )
+
+    # Structural validation before storing: the extension is derived from
+    # the decoded format, never the user-supplied filename, so a text file
+    # renamed to .png (or an SVG, which Pillow cannot identify as an image
+    # format) is rejected outright.
+    try:
+        with Image.open(upload) as image:
+            image.verify()
+            image_format = (image.format or "").upper()
+    except (UnidentifiedImageError, OSError, ValueError):
+        image_format = ""
+    extension = EDITORIAL_IMAGE_EXTENSIONS.get(image_format)
+    if extension is None:
+        return _no_store(
+            JsonResponse(
+                {"error": "Only PNG, JPEG, GIF, and WEBP images are accepted."},
+                status=400,
+            )
+        )
+
+    # verify() leaves the file positioned arbitrarily; storage reads from
+    # the current position, so rewind before saving the original bytes.
+    upload.seek(0)
+    object_name = newsletter_image_object_name(publication.pk, upload.name, extension)
+    try:
+        storages["newsletters"].save(object_name, upload)
+    except OSError:
+        logger.warning(
+            "Editorial image upload failed to save %s", object_name, exc_info=True
+        )
+        return _no_store(
+            JsonResponse({"error": "Upload failed; please try again."}, status=500)
+        )
+    return _no_store(
+        JsonResponse(
+            {
+                "location": reverse(
+                    "newsletters:publication_media",
+                    args=[publication.pk, object_name.rsplit("/", 1)[-1]],
+                )
+            }
+        )
     )

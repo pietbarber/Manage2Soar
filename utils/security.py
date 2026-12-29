@@ -189,14 +189,23 @@ def _member_html_allowed_attribute(tag, name, value):
 # stripped: this is deliberately stricter than ``sanitize_member_html``
 # because newsletter copy does not need arbitrary layout.
 #
-# Images are served from the public media storage (TinyMCE's upload
-# endpoint), so an image embedded in a members-only issue's description is
-# publicly readable by URL; the issue's PDF itself stays private. External
-# ``http(s)`` sources are also accepted: a reader's browser will fetch the
-# third-party URL directly, so the image host can learn the reader's IP
-# and roughly when they read the issue. This is the accepted trade-off for
-# issue #1374: logos and cover images are branding, and a fully private
-# image pipeline was judged out of scope.
+# Image access control is split in two (issue #1374 PR review):
+#
+# - Uploaded images respect publication access. Newsletter editors upload
+#   through a gated, publication-scoped endpoint
+#   (``newsletters:manage_image_upload``) into the private newsletters
+#   storage alias, and delivery runs through ``publication_media``, which
+#   re-checks page access on every request. The generic
+#   ``members:tinymce_image_upload`` endpoint (public media storage, no
+#   editorial-authorization check) is not used by newsletter editors.
+#   Publication logos remain public media by decision: a masthead image is
+#   branding, not restricted content.
+# - Third-party image requests are disclosed separately. External
+#   ``http(s)`` sources are still accepted by the sanitizer: a reader's
+#   browser fetches the third-party URL directly, so the image host can
+#   learn the reader's IP and roughly when they read the issue. That is a
+#   property of embedding external URLs, independent of where uploaded
+#   images live; editors are pointed at it in the editor guide.
 _SUMMARY_HTML_ALLOWED_TAGS = [
     "a",
     "b",
@@ -248,7 +257,7 @@ def sanitize_summary_html(html) -> str:
     ``javascript:``/``data:`` URLs are stripped, while the plain text is
     preserved (``strip=True``). Headings, lists, links, and images
     (relative or absolute ``http(s)`` sources) survive; see the section
-    comment for the public-media image trade-off.
+    comment for how image access control and third-party requests differ.
 
     Newsletter models sanitize on save; views should still render the stored
     value as-is (the stored copy is the single authoritative sanitized text).

@@ -11,8 +11,9 @@ would silently misroute requests. Publication landing and archive URLs
 use the immutable publication PK, not the (renamable) anchor slug.
 
 Management routes live under ``manage/``. The literal segments
-(``manage/``, ``configure/``, ``issue/``) cannot collide with the int-keyed
-reader routes above: Django's ``<int:...>`` converters only match digits.
+(``manage/``, ``configure/``, ``issue/``, ``media/``) cannot collide with
+the int-keyed reader routes above: Django's ``<int:...>`` converters only
+match digits.
 """
 
 from django.urls import path
@@ -73,11 +74,26 @@ urlpatterns = [
         manage_views.issue_move,
         name="issue_move",
     ),
+    # Gated TinyMCE image upload (issue #1374 review): POST-only, writes to
+    # the private newsletters storage alias. "media" is not digits, so it
+    # cannot be confused with manage/<int:publication_pk>/.
+    path(
+        "manage/media/upload/<int:publication_pk>/",
+        manage_views.upload_editorial_image,
+        name="manage_image_upload",
+    ),
     # Reader views.
     path(
         "issue/<int:issue_pk>/",
         views.issue_detail,
         name="issue_detail",
+    ),
+    # Gated delivery for uploaded editorial images; re-checks page access
+    # on every request. The <str:name> converter never matches a slash.
+    path(
+        "media/<int:publication_pk>/<str:name>/",
+        views.publication_media,
+        name="publication_media",
     ),
     path(
         "issue/<int:issue_pk>/pdf/",

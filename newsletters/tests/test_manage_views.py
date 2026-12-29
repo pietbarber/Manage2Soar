@@ -17,6 +17,7 @@ from django.contrib.messages import get_messages
 from django.core.files.storage import default_storage, storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 
@@ -854,6 +855,11 @@ class TestPublicationConfigure:
         # The stored file must survive too, not just the DB reference.
         assert default_storage.exists(logo_name)
 
+    # Logo deletion is deferred to transaction.on_commit (issue #1374
+    # review), so the deletion assertions below need a real committing
+    # database; plain TestCase would never run the callbacks.
+
+    @pytest.mark.django_db(transaction=True)
     def test_edit_can_clear_the_logo(self, client, users, publication):
         publication.logo.save("masthead.png", logo_upload(), save=True)
         old_name = publication.logo.name
@@ -875,6 +881,7 @@ class TestPublicationConfigure:
         # fetchable by its old URL.
         assert not default_storage.exists(old_name)
 
+    @pytest.mark.django_db(transaction=True)
     def test_edit_replacing_logo_deletes_previous_file(
         self, client, users, publication
     ):
@@ -897,6 +904,36 @@ class TestPublicationConfigure:
         assert publication.logo.name != old_name
         assert default_storage.exists(publication.logo.name)
         assert not default_storage.exists(old_name)
+
+    @pytest.mark.django_db(transaction=True)
+    def test_edit_rollback_keeps_old_logo_file(self, client, users, publication):
+        # A rolled-back edit must not have destroyed the old logo: the
+        # deletion callback is registered but never runs.
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
+        client.force_login(users["webmaster"])
+
+        class Rollback(Exception):
+            pass
+
+        with pytest.raises(Rollback):
+            with transaction.atomic():
+                response = client.post(
+                    reverse("newsletters:configure_edit", args=[publication.pk]),
+                    {
+                        "page": publication.page.pk,
+                        "display_name": "Skylines",
+                        "intro_content": "",
+                        "logo-clear": "on",
+                        "enabled": "on",
+                    },
+                )
+                assert response.status_code == 302
+                raise Rollback
+
+        publication.refresh_from_db()
+        assert publication.logo.name == old_name
+        assert default_storage.exists(old_name)
 
     def test_create_rejects_non_image_logo(self, client, users, db):
         """A fake PNG that Pillow cannot open fails ImageField validation."""

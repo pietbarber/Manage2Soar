@@ -1,5 +1,9 @@
 """Browser-level newsletter acceptance tests (issue #1235, PR review).
 
+Extended for issue #1374's PR review: a narrow-viewport regression for the
+masthead (a wide logo and a long unbroken display name must not force
+horizontal scrolling on a phone).
+
 The Django-client narrative in ``newsletters/tests/test_workflow_e2e.py``
 covers the HTTP layer; this module adds the real-browser acceptance
 coverage the issue asked for:
@@ -18,6 +22,8 @@ installed in the test environment): a structurally valid two-page file
 with rendered text on page one and a drawn rectangle standing in for an
 image on page two.
 """
+
+import io
 
 from django.core.files.base import ContentFile
 from django.urls import reverse
@@ -252,6 +258,60 @@ class NewsletterWorkflowE2E(DjangoPlaywrightTestCase):
             f"{reverse('newsletters:manage_issue_list', args=[self.publication.pk])}"
         )
         self.assertEqual(response.status, 403)
+
+    def test_masthead_fits_narrow_viewport(self):
+        """Issue #1374 review (P3): no horizontal scroll on a phone.
+
+        The two worst cases together: a logo much wider than any viewport
+        and a display name with no breakable characters. The logo must
+        shrink (keeping its aspect ratio) and the title must wrap or
+        break, never widen the page.
+        """
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (1600, 300), "navy").save(buffer, format="PNG")
+        self.publication.logo.save(
+            "wide-logo.png",
+            ContentFile(buffer.getvalue(), name="wide-logo.png"),
+            save=True,
+        )
+        self.publication.display_name = "SkylinesNewsletterOfUnbrokenLength"
+        self.publication.save()
+
+        self.page.set_viewport_size({"width": 375, "height": 800})
+        self.page.goto(
+            f"{self.live_server_url}"
+            f"{reverse('newsletters:publication_landing', args=[self.publication.pk])}"
+        )
+        self.page.wait_for_selector(".newsletter-masthead")
+
+        facts = self.page.evaluate(
+            r"""
+            () => {
+              const doc = document.documentElement;
+              const logo = document.querySelector(".newsletter-masthead-logo");
+              const box = logo ? logo.getBoundingClientRect() : null;
+              return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                logoWidth: box ? box.width : null,
+                logoHeight: box ? box.height : null,
+              };
+            }
+            """
+        )
+        self.assertLessEqual(
+            facts["scrollWidth"],
+            facts["clientWidth"],
+            f"page scrolls horizontally at 375px: {facts}",
+        )
+        self.assertIsNotNone(facts["logoWidth"], "masthead logo must be rendered")
+        # A 1600x300 source shrunk into the viewport keeps its aspect ratio
+        # (width/height ~ 5.33) and never exceeds the viewport width.
+        self.assertLessEqual(facts["logoWidth"], facts["clientWidth"])
+        ratio = facts["logoWidth"] / facts["logoHeight"]
+        self.assertAlmostEqual(ratio, 1600 / 300, delta=0.25)
 
     def test_cutover_redirect_never_reaches_cache_storage(self):
         """Cutover + service worker: no newsletter bytes survive offline."""

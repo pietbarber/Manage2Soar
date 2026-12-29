@@ -11,6 +11,7 @@ import pytest
 from django.contrib import admin
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.test import RequestFactory
 from django.urls import reverse
 
@@ -59,7 +60,16 @@ def change_data(publication, **overrides):
     return data
 
 
+class _Rollback(Exception):
+    """Raised to force an enclosing ``transaction.atomic()`` block to roll back."""
+
+
 class TestPublicationAdminLogoCleanup:
+    # Logo deletion is deferred to transaction.on_commit, so the tests that
+    # assert a file was deleted must run with a real committing database
+    # (TransactionTestCase semantics); plain TestCase would never fire them.
+
+    @pytest.mark.django_db(transaction=True)
     def test_admin_replacing_logo_deletes_previous_file(
         self, client, admin_user, publication
     ):
@@ -85,6 +95,7 @@ class TestPublicationAdminLogoCleanup:
         assert default_storage.exists(logo.name)
         assert not default_storage.exists(old_name)
 
+    @pytest.mark.django_db(transaction=True)
     def test_admin_clearing_logo_deletes_file(self, client, admin_user, publication):
         publication.logo.save(
             "masthead.png",
@@ -118,6 +129,7 @@ class TestPublicationAdminLogoCleanup:
         assert publication.logo.name == logo_name
         assert default_storage.exists(logo_name)
 
+    @pytest.mark.django_db(transaction=True)
     def test_admin_deleting_publication_deletes_logo_file(
         self, client, admin_user, publication
     ):
@@ -139,6 +151,7 @@ class TestPublicationAdminLogoCleanup:
         assert not NewsletterPublication.objects.filter(pk=publication.pk).exists()
         assert not default_storage.exists(old_name)
 
+    @pytest.mark.django_db(transaction=True)
     def test_admin_bulk_delete_deletes_logo_files(self, admin_user, publication):
         # The bulk changelist action uses delete_queryset (a single-query
         # delete that never calls delete_model), so it needs its own path.
@@ -155,3 +168,28 @@ class TestPublicationAdminLogoCleanup:
         )
         assert not NewsletterPublication.objects.filter(pk=publication.pk).exists()
         assert not default_storage.exists(old_name)
+
+    @pytest.mark.django_db(transaction=True)
+    def test_admin_rollback_keeps_old_logo_file(self, client, admin_user, publication):
+        # A rolled-back save must not have destroyed the old logo: the
+        # deletion callback is registered but never runs.
+        publication.logo.save(
+            "masthead.png",
+            SimpleUploadedFile("masthead.png", PNG_BYTES, content_type="image/png"),
+            save=True,
+        )
+        old_name = publication.logo.name
+        client.force_login(admin_user)
+
+        with pytest.raises(_Rollback):
+            with transaction.atomic():
+                response = client.post(
+                    change_url(publication),
+                    change_data(publication, **{"logo-clear": "on"}),
+                )
+                assert response.status_code == 302
+                raise _Rollback
+
+        publication.refresh_from_db()
+        assert publication.logo.name == old_name
+        assert default_storage.exists(old_name)

@@ -28,6 +28,13 @@
                         <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">{{ current_issue.headline }}</a>
                     </h3>
                 {% endif %}
+                {# Sanitized-on-save rich text (issue #1374 review): the
+                   current issue's summary leads the card, above the viewer. #}
+                {% if current_issue.summary %}
+                    <div class="newsletter-current-summary mb-3">
+                        {{ current_issue.summary|safe }}
+                    </div>
+                {% endif %}
                 <p class="mb-3">
                     <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">Read this issue</a>
                 </p>

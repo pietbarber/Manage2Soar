@@ -10,17 +10,16 @@ govern the web UI, not this screen.
 
 from django import forms
 from django.contrib import admin
-from django.core.files.storage import default_storage
 from django.db import models
-from tinymce.widgets import TinyMCE
 
-from .forms import NEWSLETTER_RICH_TINYMCE_MCE_ATTRS
+from .forms import NewsletterTinyMCE, newsletter_rich_mce_attrs
 from .models import (
     NewsletterImportBatch,
     NewsletterIssue,
     NewsletterIssueSource,
     NewsletterPublication,
 )
+from .storage_cleanup import schedule_logo_deletion
 
 
 class NewsletterPublicationAdminForm(forms.ModelForm):
@@ -29,16 +28,21 @@ class NewsletterPublicationAdminForm(forms.ModelForm):
     ``intro_content`` uses the same TinyMCE configuration as
     ``NewsletterPublicationConfigForm`` (only what the server-side
     sanitizer keeps survives), so the interim admin screen does not offer
-    a plainer editor than the web UI it stands in for.
+    a plainer editor than the web UI it stands in for. The intro widget is
+    replaced per instance by :meth:`NewsletterPublicationAdmin.get_form`
+    so admin uploads target the gated publication-scoped endpoint.
     """
 
     class Meta:
         model = NewsletterPublication
         fields = "__all__"
         widgets = {
-            "intro_content": TinyMCE(
+            # Class-level default; get_form replaces it with a per-row
+            # widget carrying this publication's gated upload URL (or no
+            # image button at all on the add form).
+            "intro_content": NewsletterTinyMCE(
                 attrs={"class": "form-control"},
-                mce_attrs=NEWSLETTER_RICH_TINYMCE_MCE_ATTRS,
+                mce_attrs=newsletter_rich_mce_attrs(),
             ),
         }
 
@@ -68,6 +72,24 @@ class NewsletterPublicationAdmin(admin.ModelAdmin):
     search_fields = ("display_name", "page__title", "page__slug")
     readonly_fields = ("created_at", "updated_at")
 
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        """Retarget the intro widget's image uploads per publication row.
+
+        The class-level widget config carries no upload endpoint; without
+        this override the admin change form would fall back to the global
+        ``TINYMCE_DEFAULT_CONFIG`` public upload URL (issue #1374 review).
+        ``ModelAdmin`` caches forms per (user, object) key, so mutating
+        the cached form's widget with this row's pk cannot leak across
+        rows or requests. The signature mirrors ``ModelAdmin.get_form``
+        (including ``change``) so the override stays compatible.
+        """
+        form = super().get_form(request, obj, change, **kwargs)
+        form.base_fields["intro_content"].widget = NewsletterTinyMCE(
+            attrs={"class": "form-control"},
+            mce_attrs=newsletter_rich_mce_attrs(obj.pk if obj else None),
+        )
+        return form
+
     def save_model(self, request, obj, form, change):
         """Delete a replaced or cleared logo from public media storage.
 
@@ -77,6 +99,9 @@ class NewsletterPublicationAdmin(admin.ModelAdmin):
         already copied the uploaded/cleared logo onto ``obj``
         (``BaseModelForm._post_clean``), so the previous path is read from
         the database row, which is still unmodified until ``form.save()``.
+        The deletion runs only after the save commits
+        (``schedule_logo_deletion``), so a rolled-back save never loses
+        the file its row still references.
         """
         old_logo_name = ""
         if change:
@@ -90,33 +115,35 @@ class NewsletterPublicationAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
         new_logo_name = obj.logo.name if obj.logo else ""
         if old_logo_name and new_logo_name != old_logo_name:
-            default_storage.delete(old_logo_name)
+            schedule_logo_deletion(old_logo_name)
 
     def delete_model(self, request, obj):
         """Delete the row and its logo file from public media storage.
 
         Same lifecycle promise as :meth:`save_model`: a deleted
         publication must not leave a logo fetchable at its old URL. The
-        path is read before the row goes away. (Issue PDFs are *not*
-        deleted here: the retired-PDF recovery window governs those, and
+        path is read before the row goes away, and the file deletion is
+        deferred until the delete commits. (Issue PDFs are *not* deleted
+        here: the retired-PDF recovery window governs those, and
         publications own no PDFs of their own.)
         """
         logo_name = obj.logo.name if obj.logo else ""
         super().delete_model(request, obj)
         if logo_name:
-            default_storage.delete(logo_name)
+            schedule_logo_deletion(logo_name)
 
     def delete_queryset(self, request, queryset):
         """Bulk-delete variant: collect logo paths first, delete after.
 
         Django's default ``delete_queryset`` is a single-query delete that
         never calls :meth:`delete_model`, so the bulk changelist action
-        needs its own cleanup.
+        needs its own cleanup. Each file deletion is deferred until the
+        bulk delete commits (``schedule_logo_deletion``).
         """
         logo_names = [obj.logo.name for obj in queryset if obj.logo]
         super().delete_queryset(request, queryset)
         for logo_name in logo_names:
-            default_storage.delete(logo_name)
+            schedule_logo_deletion(logo_name)
 
 
 @admin.register(NewsletterIssue)
