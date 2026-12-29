@@ -9,16 +9,19 @@ developer comments must therefore use the block form
 
 This module is the repository's guard against that regression. It is pure
 standard library (no Django import) so the ``check-template-comments``
-pre-commit hook can run it from a bare checkout, and it is importable so the
-regression tests in ``utils/tests/test_template_comment_lint.py`` can feed it
-fixture strings. Run directly (``python3 utils/template_comment_lint.py``) it
-scans every git-tracked ``*.html`` template and exits nonzero on any violation.
+pre-commit hook can run it with only a system ``python3``, and it is
+importable so the regression tests in
+``utils/tests/test_template_comment_lint.py`` can feed it fixture strings.
+Run directly (``python3 utils/template_comment_lint.py``) it scans every
+git-tracked ``*.html`` template and exits nonzero on any violation.
 
 Known approximation: regions Django treats as literal -- ``{% verbatim %}``
 blocks, ``{% comment %}`` blocks and HTML comments -- are masked out before
-scanning, so a ``{#`` that only *looks* broken inside them is not flagged. An
-unbalanced ``{#`` inside such a region would still confuse Django's own lexer
-in ways this check does not model; that is accepted as out of scope.
+scanning, so a ``{#`` that only *looks* broken inside them is not flagged.
+Inside ``{% comment %}`` blocks and HTML comments the content never reaches
+the rendered page as developer commentary, so masking is exact; inside
+``{% verbatim %}`` the passthrough is intentional template text rather than
+a comment, so there is nothing to flag either.
 """
 
 from __future__ import annotations
@@ -68,9 +71,10 @@ def scan_text(text: str) -> list[Violation]:
     """Return violations in template source ``text``.
 
     A ``{#`` is a violation when the matching ``#}`` is not on the same line:
-    Django then renders the comment (and everything up to the next token) into
-    the output. A ``{#`` with no ``#}`` anywhere after it is reported as
-    unterminated; both forms leak developer text into the page.
+    Django's lexer never matches it as a comment token, so the ``{#``, the
+    comment body and any stray ``#}`` later in the file are all rendered into
+    the output as plain text. A ``{#`` with no ``#}`` anywhere after it is
+    reported as unterminated; both forms leak developer text into the page.
     """
     masked = _mask_literal_regions(text)
     violations: list[Violation] = []
@@ -111,9 +115,10 @@ def scan_text(text: str) -> list[Violation]:
 def tracked_html_files(root: Path) -> list[Path]:
     """Git-tracked ``*.html`` files under ``root``.
 
-    Falls back to a directory walk (skipping vendored/generated trees) when
-    the checkout is not a git repository, so the module also works from an
-    sdist-style tree.
+    Falls back to a directory walk (skipping vendored/generated trees and
+    user-uploaded media) when the checkout is not a git repository, so the
+    module also works from an sdist-style tree. The fallback announces itself
+    on stderr: it can mask git problems, so it must not be silent.
     """
     try:
         out = subprocess.run(
@@ -123,30 +128,57 @@ def tracked_html_files(root: Path) -> list[Path]:
             capture_output=True,
         )
     except (OSError, subprocess.CalledProcessError):
+        print(
+            "template_comment_lint: git unavailable; falling back to a"
+            " directory walk under " + str(root),
+            file=sys.stderr,
+        )
         skip = {"node_modules", ".git", "__pycache__", "staticfiles", "media"}
         return sorted(
             p
             for p in root.rglob("*.html")
             if not any(part in skip for part in p.relative_to(root).parts)
         )
-    names = out.stdout.decode().split("\0")
+    # ``git ls-files -z`` emits raw NUL-separated paths; decode explicitly so
+    # results do not depend on the host locale.
+    names = out.stdout.decode("utf-8").split("\0")
     return [root / name for name in names if name]
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entry point: scan tracked templates, exit 1 on violations."""
+def _display_name(path: Path, root: Path):
+    """Path relative to ``root`` when possible, else as given (test support)."""
+    try:
+        return path.relative_to(root)
+    except ValueError:
+        return path
+
+
+def main() -> int:
+    """CLI entry point: scan tracked templates, exit 1 on violations.
+
+    Exits 1 also when no templates were found at all: a scan that covered
+    nothing must not report a silent pass, because pre-commit only surfaces
+    a hook's output when the hook fails.
+    """
     root = Path(__file__).resolve().parent.parent
     files = tracked_html_files(root)
+    if not files:
+        print(
+            "template_comment_lint: no templates found under "
+            f"{root} -- is this the repository root?",
+            file=sys.stderr,
+        )
+        return 1
     failed = False
     for path in files:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            print(f"{path.relative_to(root)}: cannot read template ({exc})")
+            print(f"{_display_name(path, root)}: cannot read template ({exc})")
             failed = True
             continue
         for violation in scan_text(text):
-            print(f"{path.relative_to(root)}:{violation.line}: {violation.message}")
+            print(f"{_display_name(path, root)}:{violation.line}: {violation.message}")
             failed = True
     if failed:
         print(
@@ -159,4 +191,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

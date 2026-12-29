@@ -12,6 +12,7 @@ Test functions are module-level on purpose: pytest.ini does not set
 
 from pathlib import Path
 
+from utils import template_comment_lint
 from utils.template_comment_lint import scan_text, tracked_html_files
 
 
@@ -73,6 +74,34 @@ def test_violation_after_masked_region_reports_original_line():
     violations = scan_text(text)
     assert len(violations) == 1
     assert violations[0].line == 5
+
+
+def test_main_exits_one_on_violation(monkeypatch, tmp_path, capsys):
+    # Pin the hook's contract: main() -- the entry point the pre-commit hook
+    # runs -- must translate violations into a nonzero exit code.
+    bad = tmp_path / "bad.html"
+    bad.write_text("{# broken\ncomment #}\n", encoding="utf-8")
+    monkeypatch.setattr(template_comment_lint, "tracked_html_files", lambda root: [bad])
+    assert template_comment_lint.main() == 1
+    assert "bad.html:1" in capsys.readouterr().out
+
+
+def test_main_exits_zero_when_all_clean(monkeypatch, tmp_path, capsys):
+    good = tmp_path / "good.html"
+    good.write_text("{# fine #}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        template_comment_lint, "tracked_html_files", lambda root: [good]
+    )
+    assert template_comment_lint.main() == 0
+    assert "bad" not in capsys.readouterr().out
+
+
+def test_main_exits_one_when_no_templates_found(monkeypatch, capsys):
+    # A scan that covered nothing must fail loudly: pre-commit only surfaces
+    # a hook's output when the hook fails, so exit 0 would be a silent pass.
+    monkeypatch.setattr(template_comment_lint, "tracked_html_files", lambda root: [])
+    assert template_comment_lint.main() == 1
+    assert "no templates found" in capsys.readouterr().err
 
 
 def test_all_tracked_templates_clean():

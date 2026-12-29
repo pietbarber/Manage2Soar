@@ -221,6 +221,9 @@ class TestPublicationLanding:
         )
         assert response.status_code == 200
         content = response.content
+        # Positive control: the populated current-issue card really rendered,
+        # so the absence assertions below cannot pass on an empty page.
+        assert b"December flying" in content
         for marker in (
             b"visual centerpiece",
             b"Sanitized-on-save",
@@ -407,6 +410,8 @@ class TestIssueDetail:
         response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
         assert response.status_code == 200
         content = response.content
+        # Positive control: the issue page really rendered its headline.
+        assert b"December flying" in content
         for marker in (b"Masthead-lite", b"access-controlled PDF"):
             assert marker not in content
 
@@ -819,6 +824,8 @@ class TestArchives:
         )
         assert response.status_code == 200
         content = response.content
+        # Positive control: the archive index template really rendered.
+        assert b"Browse the archive by decade" in content
         for marker in (b"Link-only listing", b"Decade tiles replace"):
             assert marker not in content
 
