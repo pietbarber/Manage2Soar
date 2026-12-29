@@ -4,16 +4,20 @@ A day that stays in the roster is updated in place, so the instruction
 requests that hang off its ``DutyAssignment`` survive. A day that is dropped
 from the roster while members have instruction requests or glider
 reservations on it is only removed after the publisher confirms, and those
-members are then told that the day and their bookings are cancelled.
+members are then told that the day and their bookings are cancelled. Glider
+reservations dated before today are the exception: removing their day leaves
+them as they are, and the publisher is told that they were kept.
 """
 
-from datetime import date, timedelta
+import logging
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
 from django.contrib.messages import get_messages
 from django.core import mail
 from django.urls import reverse
+from django.utils import timezone
 
 from duty_roster import roster_publish
 from duty_roster.models import (
@@ -29,11 +33,13 @@ from notifications.models import Notification
 from siteconfig.models import SiteConfiguration
 
 # Two operating days a month ahead, a week apart, and the range around them.
-DAY_ONE = date.today() + timedelta(days=30)
+DAY_ONE = timezone.localdate() + timedelta(days=30)
 DAY_TWO = DAY_ONE + timedelta(days=7)
 RANGE_START = DAY_ONE - timedelta(days=2)
 RANGE_END = DAY_TWO + timedelta(days=2)
 OUTSIDE_RANGE = RANGE_END + timedelta(days=10)
+# An operating day that has already gone by.
+PAST_DAY = timezone.localdate() - timedelta(days=3)
 
 pytestmark = pytest.mark.django_db
 
@@ -47,7 +53,7 @@ def make_member(username, **extra):
         last_name="Member",
         is_active=True,
         membership_status="Full Member",
-        joined_club=date.today(),
+        joined_club=timezone.localdate(),
         **extra,
     )
 
@@ -59,8 +65,51 @@ def booking_keys(*days):
     return ",".join(key for day in removed for key in day.booking_keys)
 
 
-def shown_messages(response):
-    return [str(message) for message in get_messages(response.wsgi_request)]
+def shown_messages(response, level=None):
+    """The messages the response carries; with ``level``, only those at it."""
+    return [
+        str(message)
+        for message in get_messages(response.wsgi_request)
+        if level is None or message.level_tag == level
+    ]
+
+
+def kept_notices(response):
+    """The info messages saying that reservations on a past day were kept."""
+    return [
+        message for message in shown_messages(response, "info") if "kept" in message
+    ]
+
+
+def notification_pks():
+    """Every notification there is, to compare before and after a publish."""
+    return set(Notification.objects.values_list("pk", flat=True))
+
+
+def long_date(day):
+    """The date as the notices and the publisher's messages write it."""
+    return day.strftime("%A, %B %-d, %Y")
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Return ``set_today(day)``: ``timezone.localdate()`` then returns ``day``.
+
+    Calling it again moves the date, which is how a test lets midnight pass
+    between two steps.
+    """
+    real_localdate = timezone.localdate
+
+    def set_today(day):
+        monkeypatch.setattr(
+            timezone,
+            "localdate",
+            lambda value=None, tz=None: (
+                day if value is None else real_localdate(value, tz)
+            ),
+        )
+
+    return set_today
 
 
 @pytest.fixture(autouse=True)
@@ -129,19 +178,22 @@ def glider():
 
 @pytest.fixture
 def publisher(client, rostermeister, airfield):
-    """Return ``publish(entries, **post)``: store a draft, then POST publish."""
+    """Return ``publish(entries, **post)``: store a draft, then POST publish.
+
+    ``range_start`` and ``range_end`` replace the default draft range.
+    """
     client.login(username="rm1308", password="testpass123")
     url = reverse("duty_roster:propose_roster")
 
-    def publish(entries, **post):
+    def publish(entries, range_start=RANGE_START, range_end=RANGE_END, **post):
         session = client.session
         session["proposed_roster"] = [
             {"date": day.isoformat(), "slots": slots, "diagnostics": {}}
             for day, slots in entries
         ]
         session["proposed_roster_range"] = {
-            "start_date": RANGE_START.isoformat(),
-            "end_date": RANGE_END.isoformat(),
+            "start_date": range_start.isoformat(),
+            "end_date": range_end.isoformat(),
         }
         session.save()
         with patch(
@@ -524,12 +576,13 @@ def test_confirming_a_different_day_does_not_cancel_this_one(
 def test_a_dropped_day_in_the_past_needs_confirmation_but_sends_no_notice(
     client, rostermeister, airfield, instructor, student
 ):
-    past = date.today() - timedelta(days=3)
+    past = timezone.localdate() - timedelta(days=3)
     dropped = DutyAssignment.objects.create(
         date=past, location=airfield, instructor=instructor
     )
     request_instruction(dropped, student, instructor)
     mail.outbox.clear()
+    notices = notification_pks()
     client.login(username="rm1308", password="testpass123")
     url = reverse("duty_roster:propose_roster")
 
@@ -549,7 +602,7 @@ def test_a_dropped_day_in_the_past_needs_confirmation_but_sends_no_notice(
     assert publish(confirm_cancel_bookings=booking_keys(past)).status_code == 302
     assert not DutyAssignment.objects.filter(pk=dropped.pk).exists()
     assert mail.outbox == []
-    assert not Notification.objects.filter(user=student).exists()
+    assert notification_pks() == notices
 
 
 def test_a_failure_part_way_through_publishing_undoes_everything(
@@ -586,6 +639,30 @@ def test_a_failure_part_way_through_publishing_undoes_everything(
     assert not DutyAssignment.objects.filter(date=new_day).exists()
     assert mail.outbox == []
     assert not Notification.objects.filter(user=student).exists()
+
+
+def test_a_publish_that_is_undone_says_nothing_about_kept_reservations(
+    publisher, airfield, glider, student
+):
+    past = DutyAssignment.objects.create(date=PAST_DAY, location=airfield)
+    reservation = reserve(glider, student, PAST_DAY)
+
+    # The past day is removed, and its reservation counted as kept, before
+    # the new day's insert fails.
+    with patch.object(
+        DutyAssignment.objects, "create", side_effect=RuntimeError("insert failed")
+    ):
+        response = publisher([(DAY_ONE, {})], range_start=PAST_DAY - timedelta(days=1))
+
+    assert response.status_code == 302
+    assert DutyAssignment.objects.filter(pk=past.pk).exists()
+    assert not DutyAssignment.objects.filter(date=DAY_ONE).exists()
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    # The day was not removed after all, so nothing was kept.
+    (shown,) = shown_messages(response)
+    assert "Could not publish roster" in shown
+    assert "kept" not in shown
 
 
 # ---------------------------------------------------------------------------
@@ -674,6 +751,591 @@ def test_a_reservation_that_is_not_confirmed_is_left_alone(
     assert reservation.status == status
     assert reservation.cancellation_reason == "Earlier reason"
     assert mail.outbox == []
+
+
+# ---------------------------------------------------------------------------
+# Glider reservations on a day that has already gone by are kept
+# ---------------------------------------------------------------------------
+
+
+def reservation_counts(member, day):
+    """The member's yearly, quarterly and monthly counts for ``day``'s period."""
+    return (
+        GliderReservation.get_member_yearly_count(member, year=day.year),
+        GliderReservation.get_member_quarterly_count(
+            member, year=day.year, month=day.month
+        ),
+        GliderReservation.get_member_monthly_count(
+            member, year=day.year, month=day.month
+        ),
+    )
+
+
+def test_remove_day_leaves_a_past_reservation_as_it_is(airfield, glider, student):
+    assignment = DutyAssignment.objects.create(date=PAST_DAY, location=airfield)
+    reservation = reserve(glider, student, PAST_DAY)
+    # Built by hand, so that only remove_day stands between the reservation
+    # and its cancellation.
+    day = roster_publish.RemovedDay(assignment=assignment, reservations=[reservation])
+    assert day.is_past is True
+    assert reservation_counts(student, PAST_DAY) == (1, 1, 1)
+
+    roster_publish.remove_day(day)
+
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    assert reservation.cancelled_at is None
+    assert reservation.cancellation_reason == ""
+    assert reservation_counts(student, PAST_DAY) == (1, 1, 1)
+    assert day.reservations == []
+    assert not day.has_bookings
+    # The day itself still goes.
+    assert not DutyAssignment.objects.filter(pk=assignment.pk).exists()
+
+
+def test_collect_removed_days_does_not_list_past_reservations(
+    airfield, glider, instructor, student, second_student
+):
+    past = DutyAssignment.objects.create(date=PAST_DAY, location=airfield)
+    slot = request_instruction(past, student, instructor)
+    reserve(glider, second_student, PAST_DAY)
+    ahead = DutyAssignment.objects.create(date=DAY_ONE, location=airfield)
+    upcoming = reserve(glider, second_student, DAY_ONE)
+
+    past_day, future_day = roster_publish.collect_removed_days([ahead, past])
+
+    assert past_day.date == PAST_DAY
+    assert past_day.is_past is True
+    assert past_day.reservations == []
+    # Its instruction requests are still listed.
+    assert past_day.slots == [slot]
+    assert past_day.booking_keys == [f"s{slot.pk}"]
+    assert past_day.members == [student]
+    assert future_day.is_past is False
+    assert future_day.reservations == [upcoming]
+    assert future_day.booking_keys == [f"r{upcoming.pk}"]
+
+
+def test_a_past_day_with_only_a_reservation_has_no_bookings(airfield, glider, student):
+    assignment = DutyAssignment.objects.create(date=PAST_DAY, location=airfield)
+    reserve(glider, student, PAST_DAY)
+
+    (day,) = roster_publish.collect_removed_days([assignment])
+
+    assert day.booking_keys == []
+    assert not day.has_bookings
+
+
+@pytest.mark.parametrize(
+    "days_from_today, expected_status",
+    [(-1, "confirmed"), (0, "cancelled"), (1, "cancelled")],
+)
+def test_only_reservations_dated_before_today_are_kept(
+    clock, airfield, glider, student, days_from_today, expected_status
+):
+    """The date ``timezone.localdate()`` returns, here ``DAY_TWO``, is today."""
+    reserved_day = DAY_TWO + timedelta(days=days_from_today)
+    assignment = DutyAssignment.objects.create(date=reserved_day, location=airfield)
+    reservation = reserve(glider, student, reserved_day)
+    clock(DAY_TWO)
+
+    (day,) = roster_publish.collect_removed_days([assignment])
+    listed = [r.pk for r in day.reservations]
+    roster_publish.remove_day(day)
+
+    reservation.refresh_from_db()
+    assert reservation.status == expected_status
+    kept = expected_status == "confirmed"
+    assert listed == ([] if kept else [reservation.pk])
+    assert [r.pk for r in day.reservations] == listed
+    assert day.is_past is kept
+
+
+@pytest.mark.parametrize("days_ago", [1, 3])
+def test_publishing_a_draft_that_drops_a_past_day_keeps_its_reservation_and_asks_nothing(
+    publisher, clock, site_config, airfield, glider, student, days_ago
+):
+    today = timezone.localdate()
+    clock(today)
+    past = today - timedelta(days=days_ago)
+    site_config.allow_glider_reservations = True
+    site_config.max_reservations_per_year = 1
+    site_config.save()
+    dropped = DutyAssignment.objects.create(date=past, location=airfield)
+    reservation = reserve(glider, student, past)
+    assert reservation_counts(student, past) == (1, 1, 1)
+    mail.outbox.clear()
+    notices = notification_pks()
+
+    # No confirmation is posted: the reservation is the day's only booking.
+    response = publisher(
+        [],
+        range_start=past - timedelta(days=1),
+        range_end=past + timedelta(days=1),
+    )
+
+    assert response.status_code == 302
+    assert not DutyAssignment.objects.filter(pk=dropped.pk).exists()
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    assert reservation.cancelled_at is None
+    assert reservation.cancellation_reason == ""
+    # It still counts, and still uses up the member's one reservation.
+    assert reservation_counts(student, past) == (1, 1, 1)
+    can_reserve, _reason = GliderReservation.can_member_reserve(
+        student, year=past.year, month=past.month
+    )
+    assert can_reserve is False
+    assert mail.outbox == []
+    assert notification_pks() == notices
+    # The publisher is told the reservation was kept, and nothing else
+    # about bookings.
+    (kept_notice,) = kept_notices(response)
+    assert long_date(past) in kept_notice
+    assert "removed from the roster" in kept_notice
+    assert "1 glider reservation(s) on it were kept" in kept_notice
+    assert "still count towards" in kept_notice
+    assert shown_messages(response, "warning") == []
+    shown = " ".join(shown_messages(response)).lower()
+    assert "booking" not in shown
+    assert "cancel" not in shown
+
+
+def test_a_past_day_is_confirmed_for_its_requests_but_not_its_reservation(
+    publisher, airfield, glider, instructor, student, second_student
+):
+    dropped = DutyAssignment.objects.create(
+        date=PAST_DAY, location=airfield, instructor=instructor
+    )
+    slot = request_instruction(dropped, student, instructor)
+    reservation = reserve(glider, second_student, PAST_DAY)
+    mail.outbox.clear()
+    notices = notification_pks()
+    past_range = {
+        "range_start": PAST_DAY - timedelta(days=1),
+        "range_end": PAST_DAY + timedelta(days=1),
+    }
+
+    first = publisher([], **past_range)
+
+    assert first.status_code == 200
+    (pending,) = first.context["cancel_confirmation"]
+    assert pending.date == PAST_DAY
+    assert pending.reservations == []
+    assert first.context["cancel_confirmation_bookings"] == f"s{slot.pk}"
+    content = first.content.decode()
+    assert "Instruction request: Student Member" in content
+    assert "Glider reservation:" not in content
+    assert "Pupil Member" not in content
+    # Nothing is said about kept reservations until the day is removed.
+    assert not any("kept" in message for message in shown_messages(first))
+
+    second = publisher([], confirm_cancel_bookings=f"s{slot.pk}", **past_range)
+
+    assert second.status_code == 302
+    assert not DutyAssignment.objects.filter(pk=dropped.pk).exists()
+    assert not InstructionSlot.objects.filter(pk=slot.pk).exists()
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    assert reservation_counts(second_student, PAST_DAY) == (1, 1, 1)
+    assert mail.outbox == []
+    assert notification_pks() == notices
+    assert any(
+        "1 glider reservation(s) on it were kept" in message
+        for message in shown_messages(second, "info")
+    )
+
+
+def test_removing_a_past_and_a_future_day_cancels_only_the_future_reservation(
+    publisher, airfield, glider, student
+):
+    """One member holds a reservation on each day, so one notice could name both."""
+    DutyAssignment.objects.create(date=PAST_DAY, location=airfield)
+    DutyAssignment.objects.create(date=DAY_TWO, location=airfield)
+    past_reservation = reserve(glider, student, PAST_DAY)
+    upcoming = reserve(glider, student, DAY_TWO)
+    mail.outbox.clear()
+    notices = notification_pks()
+    whole_range = {"range_start": PAST_DAY - timedelta(days=1)}
+
+    first = publisher([(DAY_ONE, {})], **whole_range)
+
+    # Only the future day is put to the publisher.
+    assert first.status_code == 200
+    (pending,) = first.context["cancel_confirmation"]
+    assert pending.date == DAY_TWO
+    assert [reservation.pk for reservation in pending.reservations] == [upcoming.pk]
+    offered = first.context["cancel_confirmation_bookings"]
+    assert offered == f"r{upcoming.pk}"
+    assert first.content.decode().count("Glider reservation: Student Member") == 1
+    assert DutyAssignment.objects.filter(date=PAST_DAY).exists()
+
+    second = publisher([(DAY_ONE, {})], confirm_cancel_bookings=offered, **whole_range)
+
+    assert second.status_code == 302
+    assert not DutyAssignment.objects.filter(date__in=[PAST_DAY, DAY_TWO]).exists()
+    past_reservation.refresh_from_db()
+    assert past_reservation.status == "confirmed"
+    assert past_reservation.cancelled_at is None
+    assert reservation_counts(student, PAST_DAY) == (1, 1, 1)
+    upcoming.refresh_from_db()
+    assert upcoming.status == "cancelled"
+    # The one notice the member gets names the future day only.
+    assert [m.to for m in mail.outbox] == [[student.email]]
+    assert long_date(DAY_TWO) in mail.outbox[0].body
+    assert long_date(PAST_DAY) not in mail.outbox[0].body
+    (notice,) = Notification.objects.exclude(pk__in=notices)
+    assert notice.user == student
+    assert long_date(DAY_TWO) in notice.message
+    assert long_date(PAST_DAY) not in notice.message
+    shown = " ".join(shown_messages(second))
+    assert "1 operating day(s) with bookings removed" in shown
+    assert "1 of 1 member(s)" in shown
+    # The past day's reservation is reported as kept, not as cancelled.
+    (kept_notice,) = kept_notices(second)
+    assert long_date(PAST_DAY) in kept_notice
+    assert "1 glider reservation(s) on it were kept" in kept_notice
+    assert kept_notice.endswith("reservation limits.")
+    assert not any(
+        "confirmed cancelling" in message for message in shown_messages(second)
+    )
+
+
+def test_a_reservation_dated_today_is_still_cancelled(
+    publisher, clock, airfield, glider, student
+):
+    today = timezone.localdate()
+    clock(today)
+    DutyAssignment.objects.create(date=today, location=airfield)
+    reservation = reserve(glider, student, today)
+    mail.outbox.clear()
+    todays_range = {
+        "range_start": today - timedelta(days=1),
+        "range_end": today + timedelta(days=1),
+    }
+
+    first = publisher([], **todays_range)
+
+    assert first.status_code == 200
+    assert first.context["cancel_confirmation_bookings"] == f"r{reservation.pk}"
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+
+    second = publisher([], confirm_cancel_bookings=f"r{reservation.pk}", **todays_range)
+
+    assert second.status_code == 302
+    reservation.refresh_from_db()
+    assert reservation.status == "cancelled"
+    assert reservation.cancelled_at is not None
+    assert reservation_counts(student, today) == (0, 0, 0)
+    assert [m.to for m in mail.outbox] == [[student.email]]
+    assert Notification.objects.filter(user=student).count() == 1
+    assert not any("kept" in message for message in shown_messages(second))
+
+
+# ---------------------------------------------------------------------------
+# Whether a day is past is decided once, when the day is read
+# ---------------------------------------------------------------------------
+
+
+def test_a_hand_built_day_decides_whether_it_is_past_when_it_is_built(clock, airfield):
+    today = timezone.localdate()
+    assignment = DutyAssignment(date=today, location=airfield)
+    clock(today)
+    day = roster_publish.RemovedDay(assignment=assignment)
+    assert day.is_past is False
+
+    clock(today + timedelta(days=1))
+
+    assert day.is_past is False
+    assert roster_publish.RemovedDay(assignment=assignment).is_past is True
+    # A value passed in is kept as given.
+    assert roster_publish.RemovedDay(assignment=assignment, is_past=False).is_past is (
+        False
+    )
+
+
+def test_a_day_read_as_today_is_still_cancelled_if_midnight_passes_before_removal(
+    clock, airfield, glider, student
+):
+    today = timezone.localdate()
+    clock(today)
+    assignment = DutyAssignment.objects.create(date=today, location=airfield)
+    reservation = reserve(glider, student, today)
+    (day,) = roster_publish.collect_removed_days([assignment])
+    assert day.booking_keys == [f"r{reservation.pk}"]
+
+    clock(today + timedelta(days=1))
+    roster_publish.remove_day(day)
+
+    reservation.refresh_from_db()
+    assert reservation.status == "cancelled"
+    assert [r.pk for r in day.reservations] == [reservation.pk]
+    assert roster_publish.kept_past_reservations([day]) == []
+
+
+def test_a_day_removed_as_today_is_still_notified_if_midnight_passes_before_the_notices(
+    clock, airfield, glider, rostermeister, student
+):
+    today = timezone.localdate()
+    clock(today)
+    assignment = DutyAssignment.objects.create(date=today, location=airfield)
+    reserve(glider, student, today)
+    (day,) = roster_publish.collect_removed_days([assignment])
+    roster_publish.remove_day(day)
+    mail.outbox.clear()
+    notices = notification_pks()
+
+    clock(today + timedelta(days=1))
+    result = roster_publish.send_day_cancelled_notifications([day], rostermeister)
+
+    assert result["member_count"] == 1
+    assert result["notified_count"] == 1
+    assert [m.to for m in mail.outbox] == [[student.email]]
+    (notice,) = Notification.objects.exclude(pk__in=notices)
+    assert notice.user == student
+
+
+def test_a_day_read_as_past_is_never_cancelled(clock, airfield, glider, student):
+    today = timezone.localdate()
+    yesterday = today - timedelta(days=1)
+    clock(today)
+    assignment = DutyAssignment.objects.create(date=yesterday, location=airfield)
+    reservation = reserve(glider, student, yesterday)
+    (day,) = roster_publish.collect_removed_days([assignment])
+    assert day.is_past is True
+
+    # Even if the date then read were one on which the day is not past.
+    clock(yesterday)
+    roster_publish.remove_day(day)
+
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    assert reservation.cancelled_at is None
+    assert day.reservations == []
+    assert not DutyAssignment.objects.filter(pk=assignment.pk).exists()
+    assert roster_publish.send_day_cancelled_notifications([day], student) == {
+        "member_count": 0,
+        "notified_count": 0,
+        "no_email": [],
+        "errors": [],
+    }
+
+
+@pytest.mark.parametrize("notices_fail", [False, True])
+def test_midnight_during_the_publish_still_notifies_or_names_the_member(
+    publisher, clock, airfield, glider, student, notices_fail
+):
+    today = timezone.localdate()
+    clock(today)
+    DutyAssignment.objects.create(date=today, location=airfield)
+    reservation = reserve(glider, student, today)
+    mail.outbox.clear()
+
+    def notify_after_midnight(days, cancelled_by):
+        clock(today + timedelta(days=1))
+        if notices_fail:
+            raise RuntimeError("boom")
+        return roster_publish.send_day_cancelled_notifications(days, cancelled_by)
+
+    with patch(
+        "duty_roster.views.send_day_cancelled_notifications",
+        side_effect=notify_after_midnight,
+    ):
+        response = publisher(
+            [],
+            confirm_cancel_bookings=f"r{reservation.pk}",
+            range_start=today - timedelta(days=1),
+            range_end=today + timedelta(days=1),
+        )
+
+    assert response.status_code == 302
+    reservation.refresh_from_db()
+    assert reservation.status == "cancelled"
+    shown = " ".join(shown_messages(response))
+    if notices_fail:
+        # The publisher is given the name to contact.
+        assert mail.outbox == []
+        assert "could not be notified" in shown
+        assert "Student Member" in shown
+    else:
+        assert [m.to for m in mail.outbox] == [[student.email]]
+        assert "1 of 1 member(s)" in shown
+    assert "kept" not in shown
+
+
+def test_midnight_between_the_prompt_and_the_confirmation_keeps_the_reservation(
+    publisher, clock, caplog, airfield, glider, student, second_student
+):
+    today = timezone.localdate()
+    clock(today)
+    dropped = DutyAssignment.objects.create(date=today, location=airfield)
+    reservation = reserve(glider, student, today)
+    # Confirmed and on a past date, but not on a day that is being removed.
+    elsewhere = reserve(glider, second_student, today - timedelta(days=5))
+    mail.outbox.clear()
+    notices = notification_pks()
+    todays_range = {
+        "range_start": today - timedelta(days=1),
+        "range_end": today + timedelta(days=1),
+    }
+
+    first = publisher([], **todays_range)
+
+    assert first.status_code == 200
+    offered = first.context["cancel_confirmation_bookings"]
+    assert offered == f"r{reservation.pk}"
+
+    clock(today + timedelta(days=1))
+    with caplog.at_level(logging.INFO, logger="duty_roster.views"):
+        second = publisher(
+            [],
+            confirm_cancel_bookings=f"{offered},r{elsewhere.pk},rubbish,r",
+            **todays_range,
+        )
+
+    # The day is past by now, so it goes without its reservation.
+    assert second.status_code == 302
+    assert not DutyAssignment.objects.filter(pk=dropped.pk).exists()
+    reservation.refresh_from_db()
+    assert reservation.status == "confirmed"
+    assert reservation.cancelled_at is None
+    elsewhere.refresh_from_db()
+    assert elsewhere.status == "confirmed"
+    assert mail.outbox == []
+    assert notification_pks() == notices
+    # The publisher confirmed a cancellation that did not happen, and is
+    # told so in the one message about the day, which is a warning.
+    (warning,) = shown_messages(second, "warning")
+    assert warning == (
+        f"{long_date(today)} is already past and was removed from the roster; "
+        "1 glider reservation(s) on it were kept and still count towards the "
+        "members' reservation limits, including 1 that you confirmed "
+        "cancelling before the day ended."
+    )
+    assert kept_notices(second) == []
+    logged = [
+        record.getMessage()
+        for record in caplog.records
+        if "confirmed cancelling" in record.getMessage()
+    ]
+    assert logged == [
+        f"Kept 1 glider reservation(s) on {today.isoformat()} that the publisher "
+        "confirmed cancelling: the day is now past"
+    ]
+
+
+def test_each_removed_past_day_gets_its_own_message_with_its_own_counts(
+    publisher, clock, caplog, airfield, glider, student, second_student
+):
+    today = timezone.localdate()
+    clock(today)
+    older = today - timedelta(days=5)
+    spare = Glider.objects.create(
+        make="Schleicher",
+        model="ASK-23",
+        n_number="N1309",
+        competition_number="39",
+        seats=1,
+        is_active=True,
+        club_owned=True,
+    )
+    DutyAssignment.objects.create(date=today, location=airfield)
+    DutyAssignment.objects.create(date=older, location=airfield)
+    confirmed = reserve(glider, student, today)
+    unconfirmed = reserve(spare, second_student, today)
+    on_older_day = reserve(glider, student, older)
+    whole_range = {
+        "range_start": older - timedelta(days=1),
+        "range_end": today + timedelta(days=1),
+    }
+
+    first = publisher([], **whole_range)
+
+    # Only today's reservations are put to the publisher.
+    assert first.status_code == 200
+    assert first.context["cancel_confirmation_bookings"].split(",") == [
+        f"r{confirmed.pk}",
+        f"r{unconfirmed.pk}",
+    ]
+
+    clock(today + timedelta(days=1))
+    with caplog.at_level(logging.INFO, logger="duty_roster.views"):
+        second = publisher(
+            [], confirm_cancel_bookings=f"r{confirmed.pk}", **whole_range
+        )
+
+    assert second.status_code == 302
+    assert not DutyAssignment.objects.filter(date__in=[today, older]).exists()
+    for reservation in (confirmed, unconfirmed, on_older_day):
+        reservation.refresh_from_db()
+        assert reservation.status == "confirmed"
+    # Today's day had a reservation the publisher confirmed, so it is a
+    # warning, and it counts the kept and the confirmed separately.
+    (warning,) = shown_messages(second, "warning")
+    assert long_date(today) in warning
+    assert "2 glider reservation(s) on it were kept" in warning
+    assert "including 1 that you confirmed" in warning
+    # The older day had none, so it is an info, whatever today's day had.
+    (kept_notice,) = kept_notices(second)
+    assert long_date(older) in kept_notice
+    assert "1 glider reservation(s) on it were kept" in kept_notice
+    assert kept_notice.endswith("reservation limits.")
+    logged = [
+        record.getMessage()
+        for record in caplog.records
+        if "confirmed cancelling" in record.getMessage()
+    ]
+    assert logged == [
+        f"Kept 1 glider reservation(s) on {today.isoformat()} that the publisher "
+        "confirmed cancelling: the day is now past"
+    ]
+
+
+def test_kept_past_reservations_counts_each_past_day_in_one_query(
+    clock, django_assert_num_queries, airfield, glider, student, second_student
+):
+    today = timezone.localdate()
+    clock(today)
+    older, recent = today - timedelta(days=9), today - timedelta(days=2)
+    spare = Glider.objects.create(
+        make="Schleicher",
+        model="ASK-23",
+        n_number="N1309",
+        competition_number="39",
+        seats=1,
+        is_active=True,
+        club_owned=True,
+    )
+    assignments = [
+        DutyAssignment.objects.create(date=day, location=airfield)
+        for day in (today, recent, older)
+    ]
+    first = reserve(glider, student, older)
+    reserve(spare, second_student, older)
+    reserve(glider, student, recent)
+    # Not counted: cancelled, dated today, and on a past date not in the days.
+    GliderReservation.objects.filter(
+        pk=reserve(spare, second_student, recent).pk
+    ).update(status="cancelled")
+    reserve(glider, student, today)
+    stray = reserve(glider, student, today - timedelta(days=4))
+    days = roster_publish.collect_removed_days(assignments)
+    for day in days:
+        roster_publish.remove_day(day)
+
+    with django_assert_num_queries(1):
+        kept = roster_publish.kept_past_reservations(
+            days, {f"r{first.pk}", f"r{stray.pk}", "s1", "rubbish"}
+        )
+
+    assert kept == [
+        {"date": older, "kept": 2, "confirmed": 1},
+        {"date": recent, "kept": 1, "confirmed": 0},
+    ]
+    # With no past day there is nothing to look up.
+    with django_assert_num_queries(0):
+        assert roster_publish.kept_past_reservations(days[-1:], {f"r{first.pk}"}) == []
 
 
 # ---------------------------------------------------------------------------
@@ -792,7 +1454,7 @@ def test_publishing_without_a_draft_in_the_session_changes_nothing(
     """A second click, or a session that expired, posts with no draft."""
     # Today is always inside the range the view falls back to.
     kept = DutyAssignment.objects.create(
-        date=date.today(), location=airfield, instructor=instructor
+        date=timezone.localdate(), location=airfield, instructor=instructor
     )
     client.login(username="rm1308", password="testpass123")
     url = reverse("duty_roster:propose_roster")

@@ -27,8 +27,11 @@ Things to know before editing:
   deleted. If members have instruction requests or glider reservations on
   a day that would be deleted, nothing is published until the publisher
   confirms; ``duty_roster.roster_publish`` then cancels those bookings and
-  notifies the members. Afterwards the calendar-invite e-mails are sent
-  through ``send_roster_published_notifications``.
+  notifies the members. Glider reservations dated before today are not
+  bookings in this sense: they are neither listed nor cancelled when their
+  day is deleted, and the publisher is told how many were kept. Afterwards
+  the calendar-invite e-mails are sent through
+  ``send_roster_published_notifications``.
 - Several of the crew sign-up and rescind views change the ``DutyAssignment``
   under ``select_for_update`` and call ``notify_ops_status`` after the
   transaction. ``volunteer_fill_role`` claims an empty slot with a conditional
@@ -124,6 +127,7 @@ from .roster_generator import (
 )
 from .roster_publish import (
     collect_removed_days,
+    kept_past_reservations,
     remove_day,
     send_day_cancelled_notifications,
 )
@@ -3534,6 +3538,9 @@ def propose_roster(request):
             }
 
             cancelled_days = []
+            # Past days removed with confirmed glider reservations still on
+            # them, as kept_past_reservations reports them.
+            kept_on_past_days = []
             days_needing_confirmation = []
             # Instructors whose pending-request badge may be out of date.
             instructors_to_refresh = set()
@@ -3578,6 +3585,9 @@ def propose_roster(request):
                         remove_day(day)
                         if day.has_bookings:
                             cancelled_days.append(day)
+                    kept_on_past_days = kept_past_reservations(
+                        removed_days, confirmed_bookings
+                    )
 
                     unsupported_assigned_roles = set()
                     for e in draft_entries:
@@ -3809,6 +3819,34 @@ def propose_roster(request):
                         )
                     for error in cancel_result["errors"]:
                         messages.warning(request, error)
+
+            # A reservation on a removed day that is already past is kept.
+            # Say so: it is left on a date with no operating day, and it
+            # may be one the publisher confirmed cancelling, on a
+            # confirmation page shown before midnight. One message per day:
+            # a warning if any of them had been confirmed, else an info.
+            for kept in kept_on_past_days:
+                kept_date = kept["date"].strftime("%A, %B %-d, %Y")
+                kept_notice = (
+                    f"{kept_date} is already past and was removed from the "
+                    f"roster; {kept['kept']} glider reservation(s) on it were "
+                    "kept and still count towards the members' reservation "
+                    "limits"
+                )
+                if kept["confirmed"]:
+                    logger.info(
+                        "Kept %d glider reservation(s) on %s that the publisher "
+                        "confirmed cancelling: the day is now past",
+                        kept["confirmed"],
+                        kept["date"].isoformat(),
+                    )
+                    messages.warning(
+                        request,
+                        f"{kept_notice}, including {kept['confirmed']} that "
+                        "you confirmed cancelling before the day ended.",
+                    )
+                else:
+                    messages.info(request, f"{kept_notice}.")
 
             request.session.pop("proposed_roster", None)
             request.session.pop("proposed_roster_range", None)
