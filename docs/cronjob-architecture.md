@@ -131,7 +131,7 @@ Uses PostgreSQL's atomic operations:
 
 ### 📊 Recent Production Metrics
 - **Aging Logsheets**: Found 1 logsheet (11 days old), notified Todd Morris & Bob Alexander
-- **Pending SPR Reminders**: Consolidates same-day missing reports into one notification per instructor, plus an email when the instructor has an address, after the flying day closes
+- **Pending SPR Reminders**: Consolidates same-day missing reports into one email per instructor, when the instructor has an address, after the flying day closes, and keeps the instructor's one in-app SPR notice up to date
 - **Late SPRs**: Checked 34 instructional flights, no overdue SPRs found
 - **Duty Delinquents**: Found 19 delinquent members, notifications sent to 4 Member Managers only
 - **Notification Cleanup**: New monthly job to purge notifications older than 60 days (both dismissed and undismissed)

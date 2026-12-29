@@ -14,11 +14,16 @@ in ``QUALIFICATION_ALLOWED_PERMISSIONS`` and the groups returned by
 and excludes it from the form. Where the field is shown, its choices are
 groups that meet the same role-metadata conditions, have a grant row, hold at
 least one allowed permission and hold none outside the allowed set.
+
+``SPRReminderStateAdmin`` is read-only: it lists the instructors whose
+reminder e-mails are failing first, and the rows are written by
+``instructors.spr_reminders`` alone.
 """
 
 from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import Group, Permission
+from django.db.models import F
 from reversion.admin import VersionAdmin
 from tinymce.models import HTMLField
 from tinymce.widgets import TinyMCE
@@ -34,6 +39,7 @@ from .models import (
     LessonScore,
     MemberQualification,
     QualificationPermissionGrant,
+    SPRReminderState,
     SyllabusDocument,
     TrainingLesson,
     TrainingPhase,
@@ -360,3 +366,66 @@ class MemberQualificationAdmin(AdminHelperMixin, admin.ModelAdmin):
     autocomplete_fields = ("member", "qualification", "instructor")
 
     admin_helper_message = "Member qualifications: assign or revoke qualifications for members. Prefer issuing via the training workflow."
+
+
+class SPRReminderHasFailuresFilter(admin.SimpleListFilter):
+    """Narrow the list to instructors with, or without, failures recorded."""
+
+    title = "failures recorded"
+    parameter_name = "has_failures"
+
+    def lookups(self, request, model_admin):
+        return (("yes", "Yes"), ("no", "No"))
+
+    def queryset(self, request, queryset):
+        if self.value() == "yes":
+            return queryset.filter(consecutive_failures__gt=0)
+        if self.value() == "no":
+            return queryset.filter(consecutive_failures=0)
+        return queryset
+
+
+@admin.register(SPRReminderState)
+class SPRReminderStateAdmin(admin.ModelAdmin):
+    """Read-only view of the e-mail failures recorded for SPR reminders.
+
+    Nothing can be added, changed or deleted on these pages. A row still
+    goes when its instructor is deleted: see ``has_delete_permission``. The
+    list leaves out ``failed_address`` and cannot be searched by it; the
+    address is shown on the row's own page only. Rows with a failure come
+    first, the latest failure at the top, and those without follow:
+    PostgreSQL would otherwise sort their empty ``last_failure_at`` before
+    every date.
+    """
+
+    list_display = (
+        "instructor",
+        "consecutive_failures",
+        "failure_permanent",
+        "failure_error_class",
+        "last_failure_at",
+    )
+    list_filter = (SPRReminderHasFailuresFilter, "failure_permanent")
+    list_select_related = ("instructor",)
+    ordering = (F("last_failure_at").desc(nulls_last=True), "instructor_id")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        """Refuse deletion on this model's own pages, not elsewhere.
+
+        Deleting a member in the admin asks every registered model whose
+        rows would go with it for this permission, and refuses the whole
+        deletion if one says no. Answering False everywhere would make any
+        instructor with a row here impossible to delete. So the ordinary
+        permission applies when the request is for another model's page.
+        """
+        match = request.resolver_match
+        own_page = match is not None and (match.url_name or "").startswith(
+            f"{self.opts.app_label}_{self.opts.model_name}_"
+        )
+        return False if own_page else super().has_delete_permission(request, obj)

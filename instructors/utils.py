@@ -10,10 +10,15 @@ query for request-time use. Both count a flight's age from the club's date
 so the reminder job and the display agree on the day whatever the server's
 time zone. ``get_overdue_sprs`` returns one entry per flight, labelled by
 ``get_spr_escalation_level``, whose top level depends on ``max_days``.
-``get_pending_sprs_for_date`` returns one entry per instructor and student. Stored
-reminder notifications are recognised later by the two
-``*_NOTIFICATION_FRAGMENT`` substrings, so changing that text stops older
-notifications from matching.
+``get_pending_sprs_for_date`` returns one entry per instructor and student.
+``get_outstanding_sprs`` returns every report still owed, pending and
+overdue, one entry per instructor, student and date; it is what the
+consolidated in-app notice lists, and ``get_instructor_has_outstanding_sprs``
+is its ``EXISTS`` form. How that notice and the reminder e-mails are tracked
+is in ``instructors.spr_reminders``. The two ``*_NOTIFICATION_FRAGMENT``
+substrings recognise the reminder notifications written before that
+tracking existed; no notification written now contains either, and changing
+them stops those older notifications from matching.
 
 Logbook time: ``classify_logbook_flight_minutes`` sorts one flight's
 minutes into dual, solo, PIC and instruction given, while
@@ -322,6 +327,83 @@ def get_instructor_has_overdue_sprs(instructor, max_days=30, as_of_date=None):
         .filter(has_report=False)
         .exists()
     )
+
+
+def _unreported_flights(as_of, max_days, instructor=None):
+    """Return the instruction flights with no report, 0 to ``max_days`` days old.
+
+    A queryset of flights on finalized logsheets that have a pilot and an
+    instructor and no ``InstructionReport`` for that instructor, student and
+    date; one instructor's when ``instructor`` is given.
+    """
+    report_exists = InstructionReport.objects.filter(
+        instructor_id=OuterRef("instructor_id"),
+        student_id=OuterRef("pilot_id"),
+        report_date=OuterRef("logsheet__log_date"),
+    )
+    flights = Flight.objects.filter(
+        instructor__isnull=False,
+        pilot__isnull=False,
+        logsheet__finalized=True,
+        logsheet__log_date__gte=as_of - timedelta(days=max_days),
+        logsheet__log_date__lte=as_of,
+    )
+    if instructor is not None:
+        flights = flights.filter(instructor=instructor)
+    return flights.filter(~Exists(report_exists))
+
+
+def get_outstanding_sprs(max_days=30, as_of_date=None, instructor=None):
+    """Return every report still owed, pending and overdue, by instructor.
+
+    What the consolidated in-app notice lists: the reports for flights on
+    finalized logsheets from ``as_of_date`` (default: the club's date today)
+    back to ``max_days`` days before it, the day itself included. Each
+    entry is one report (an instructor, a student and a flight date, however
+    many flights) with ``student``, ``flight_date``, ``days_outstanding``
+    and ``escalation_level``: ``get_spr_escalation_level`` for that age and
+    this ``max_days`` from 7 days on, ``None`` below. Entries are ordered by
+    flight date, oldest first.
+    """
+    as_of = as_of_date or get_club_today()
+    flights = (
+        _unreported_flights(as_of, max_days, instructor)
+        .select_related("instructor", "pilot", "logsheet")
+        .order_by("logsheet__log_date", "pilot__last_name", "pilot__first_name", "pk")
+    )
+    outstanding = {}
+    seen = set()
+    for flight in flights:
+        flight_date = flight.logsheet.log_date
+        key = (flight.instructor_id, flight.pilot_id, flight_date)
+        if key in seen:
+            continue
+        seen.add(key)
+        age = (as_of - flight_date).days
+        outstanding.setdefault(flight.instructor, []).append(
+            {
+                "student": flight.pilot,
+                "flight_date": flight_date,
+                "days_outstanding": age,
+                "escalation_level": (
+                    get_spr_escalation_level(age, max_days) if age >= 7 else None
+                ),
+            }
+        )
+    return outstanding
+
+
+def get_instructor_has_outstanding_sprs(instructor, max_days=30, as_of_date=None):
+    """Return True when the instructor owes any report, pending or overdue.
+
+    The ``EXISTS`` form of ``get_outstanding_sprs`` for request-time use,
+    over the same flights. Reading the club's date costs one query when
+    ``as_of_date`` is not given.
+    """
+    if not instructor:
+        return False
+    as_of = as_of_date or get_club_today()
+    return _unreported_flights(as_of, max_days, instructor).exists()
 
 
 def is_overdue_spr_notification_message(message):
