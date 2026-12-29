@@ -4,10 +4,11 @@
 resized original and medium and small square thumbnails. It raises
 ``InvalidImageError`` for a file it cannot open or decode and
 ``ImageRejectedError`` for an aspect ratio outside the allowed range; both
-are ``ValueError`` subclasses. The profile photo form
-(``clean_profile_photo``) and ``MemberAdmin.save_model`` call it and turn
-those into a ``ValidationError``; the form replaces the ``InvalidImageError``
-text with a fixed message.
+are ``ValueError`` subclasses.
+``members.forms.process_profile_photo_upload``, which the member photo form
+and the admin change form call from ``clean_profile_photo``, turns those into
+a ``ValidationError`` and replaces the ``InvalidImageError`` text with a fixed
+message.
 
 ``create_square_thumbnail`` and the thumbnail sizes are also used by
 ``members.utils.vcard_tools`` and the ``generate_photo_thumbnails`` command.
