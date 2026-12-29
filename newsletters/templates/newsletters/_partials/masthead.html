@@ -2,12 +2,17 @@
 Publication masthead partial (issue #1374).
 
 Renders the publication's identity: display name, optional logo, and
-optional rich-text intro. Context:
+optionally the rich-text intro. Context:
   publication  required; NewsletterPublication (logo and intro_content may
                be empty -- the text-only default masthead then renders with
                no image and no intro block)
-  heading_level optional; "h1" (default) on the landing page, "h2" on pages
-               that already carry their own h1 (issue detail, archive)
+  show_intro   opt-in; render intro_content. Interior pages (archive,
+               issue detail, unavailable) intentionally omit it so the
+               masthead stays identity-only; the landing page passes
+               ``show_intro=1``.
+  heading_level optional; "h2" renders the name as an h2 on pages that
+               already carry their own h1 (issue detail); every other
+               include renders an h1.
 intro_content is sanitized on save (NewsletterPublication.save); the logo
 lives in public media storage.
 {% endcomment %}
@@ -18,11 +23,13 @@ lives in public media storage.
                  src="{{ publication.logo.url }}"
                  alt="{{ publication.display_name }} logo">
         {% endif %}
-        <{% if heading_level %}{{ heading_level }}{% else %}h1{% endif %} class="newsletter-masthead-title mb-0">
-            {{ publication.display_name }}
-        </{% if heading_level %}{{ heading_level }}{% else %}h1{% endif %}>
+        {% if heading_level == "h2" %}
+            <h2 class="newsletter-masthead-title mb-0">{{ publication.display_name }}</h2>
+        {% else %}
+            <h1 class="newsletter-masthead-title mb-0">{{ publication.display_name }}</h1>
+        {% endif %}
     </div>
-    {% if publication.intro_content %}
+    {% if show_intro and publication.intro_content %}
         <div class="newsletter-masthead-intro mt-2">{{ publication.intro_content|safe }}</div>
     {% endif %}
 </header>

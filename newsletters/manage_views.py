@@ -15,6 +15,7 @@ views, so protected management pages are never cached or replayed offline.
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
+from django.core.files.storage import default_storage
 from django.db import transaction
 from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -183,12 +184,21 @@ def configure_edit(request, publication_pk):
         return denied
     publication = get_object_or_404(NewsletterPublication, pk=publication_pk)
     if request.method == "POST":
+        # Capture the previous logo path *before* building the form: a
+        # ModelForm's validation copies uploaded/cleared values onto the
+        # instance, so after is_valid() the old path is no longer readable.
+        # Remembering it lets a replaced or cleared logo be removed from
+        # public media storage instead of lingering, fetchable by URL.
+        old_logo_name = publication.logo.name if publication.logo else ""
         # request.FILES carries the optional masthead logo upload (issue #1374).
         form = NewsletterPublicationConfigForm(
             request.POST, request.FILES, instance=publication
         )
         if form.is_valid():
             form.save()
+            new_logo_name = publication.logo.name if publication.logo else ""
+            if old_logo_name and new_logo_name != old_logo_name:
+                default_storage.delete(old_logo_name)
             messages.success(
                 request, f'Publication "{publication.display_name}" updated.'
             )

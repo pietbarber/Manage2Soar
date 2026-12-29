@@ -9,8 +9,8 @@
 
 {% block content %}
 <div class="container my-4">
-    {# Masthead: display name, optional logo, optional rich-text intro. #}
-    {% include "newsletters/_partials/masthead.html" %}
+    {# Masthead: display name, optional logo, rich-text intro (landing only). #}
+    {% include "newsletters/_partials/masthead.html" with show_intro=1 %}
 
     {# Current issue is the visual centerpiece: date + headline, the rich-text
        description above the viewer, then the embedded viewer itself (the

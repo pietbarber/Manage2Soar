@@ -496,6 +496,11 @@ TINYMCE_DEFAULT_CONFIG = {
     "pdf_external_proxy_url": PDF_EXTERNAL_PROXY_URL_FOR_CLIENT,
     "pdf_external_proxy_allowed_hosts": CMS_EXTERNAL_PDF_PROXY_ALLOWED_HOSTS,
     "pdf_external_sign_url": CMS_EXTERNAL_PDF_PROXY_SIGN_URL,
+    # Image uploads for the rich-text editors (including the newsletter
+    # masthead/summary editor, issue #1374) hit the members-only endpoint
+    # that saves into public media storage; kept in sync with settings.py.
+    "images_upload_url": "/members/tinymce-upload/",
+    "images_upload_credentials": True,  # include CSRF token
     "extended_valid_elements": (
         "iframe[src|width|height|frameborder|sandbox|referrerpolicy|loading|title|allow|allowfullscreen],"
         "div[class|style]"

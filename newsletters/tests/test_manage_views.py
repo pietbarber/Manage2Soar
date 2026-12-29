@@ -14,7 +14,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.messages import get_messages
-from django.core.files.storage import storages
+from django.core.files.storage import default_storage, storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.urls import reverse
@@ -850,6 +850,7 @@ class TestPublicationConfigure:
 
     def test_edit_can_clear_the_logo(self, client, users, publication):
         publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
         client.force_login(users["webmaster"])
         response = client.post(
             reverse("newsletters:configure_edit", args=[publication.pk]),
@@ -864,6 +865,55 @@ class TestPublicationConfigure:
         assert response.status_code == 302
         publication.refresh_from_db()
         assert not publication.logo
+        # The replaced object is removed from public media, not left
+        # fetchable by its old URL.
+        assert not default_storage.exists(old_name)
+
+    def test_edit_replacing_logo_deletes_previous_file(
+        self, client, users, publication
+    ):
+        publication.logo.save("masthead.png", logo_upload(), save=True)
+        old_name = publication.logo.name
+        assert default_storage.exists(old_name)
+        client.force_login(users["webmaster"])
+        response = client.post(
+            reverse("newsletters:configure_edit", args=[publication.pk]),
+            {
+                "page": publication.page.pk,
+                "display_name": "Skylines",
+                "intro_content": "",
+                "logo": logo_upload(name="new-logo.png"),
+                "enabled": "on",
+            },
+        )
+        assert response.status_code == 302
+        publication.refresh_from_db()
+        assert publication.logo.name != old_name
+        assert default_storage.exists(publication.logo.name)
+        assert not default_storage.exists(old_name)
+
+    def test_create_rejects_non_image_logo(self, client, users, db):
+        """A fake PNG that Pillow cannot open fails ImageField validation."""
+        client.force_login(users["webmaster"])
+        page = Page.objects.create(title="Third", slug="newsletter-manage-3")
+        response = client.post(
+            reverse("newsletters:configure_create"),
+            {
+                "page": page.pk,
+                "display_name": "Third Pub",
+                "intro_content": "",
+                # Content type says image/png, but the bytes are not an image.
+                "logo": SimpleUploadedFile(
+                    "evil.png", b"<script>not an image", content_type="image/png"
+                ),
+                "enabled": "on",
+            },
+        )
+        # Invalid form re-renders (200) and creates nothing.
+        assert response.status_code == 200
+        assert not NewsletterPublication.objects.filter(
+            display_name="Third Pub"
+        ).exists()
 
 
 class TestIssueRichTextSummary:

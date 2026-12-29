@@ -330,3 +330,27 @@ class TestSanitizeSummaryHTML:
         out = sanitize_summary_html("<img src='javascript:alert(1)' alt='x'>")
         assert "javascript:" not in out
         assert "alert" not in out
+
+    def test_img_data_src_stripped(self):
+        """data: image sources are dropped (they can carry inline markup)."""
+        out = sanitize_summary_html(
+            "<img src='data:image/svg+xml;base64,PHN2Zz4=' alt='x'>"
+        )
+        assert "data:" not in out
+        assert "PHN2Zz4" not in out
+
+    def test_img_srcset_stripped(self):
+        """srcset is not on the img allowlist and never survives."""
+        out = sanitize_summary_html(
+            "<img src='/media/a.png' srcset='/media/b.png 2x' alt='x'>"
+        )
+        assert 'src="/media/a.png"' in out
+        assert "srcset" not in out
+
+    def test_uppercase_tags_and_attributes_normalized(self):
+        """Uppercase markup is normalized and event handlers still stripped."""
+        out = sanitize_summary_html("<IMG SRC='/media/a.png' ONERROR='alert(1)'>")
+        assert "<img" in out
+        assert 'src="/media/a.png"' in out
+        assert "ONERROR" not in out
+        assert "onerror" not in out

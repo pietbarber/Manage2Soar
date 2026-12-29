@@ -20,10 +20,9 @@
     Editorial card listing (issue #1374): each issue is a stacked card --
     month link, headline link, then the summary teaser -- so readers can
     judge whether to open an issue without a database-style table. Cards
-    are always newest-first (the queryset's Meta.ordering), so the
-    reader-facing page no longer uses the tablesort control; management
-    tables keep it. Archive pages remain link-only: they never embed PDF
-    viewers.
+    are always newest-first (the queryset's Meta.ordering), so this
+    reader-facing listing uses no tablesort control at all. Archive pages
+    remain link-only: they never embed PDF viewers.
     {% endcomment %}
     {% if issues %}
         {% for issue in issues %}

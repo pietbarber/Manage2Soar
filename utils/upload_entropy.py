@@ -149,8 +149,9 @@ def upload_newsletter_logo(instance, filename):
     banners): a masthead image is publication branding, not restricted
     content. The path is flat (no pk directory) because a *new* publication
     has no pk yet when Django evaluates upload_to; the random token keeps
-    object names unique under ``file_overwrite=False``, and nothing in the
-    path depends on mutable publication data (display name, slug).
+    object names unique even where the storage would otherwise overwrite
+    an existing file, and nothing in the path depends on mutable
+    publication data (display name, slug).
     """
     name, ext = os.path.splitext(os.path.basename(filename))
     token = secrets.token_urlsafe(6)

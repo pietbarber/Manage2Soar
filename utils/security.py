@@ -191,9 +191,12 @@ def _member_html_allowed_attribute(tag, name, value):
 #
 # Images are served from the public media storage (TinyMCE's upload
 # endpoint), so an image embedded in a members-only issue's description is
-# publicly readable by URL; the issue's PDF itself stays private. This is
-# the accepted trade-off for issue #1374: logos and cover images are
-# branding, and a fully private image pipeline was judged out of scope.
+# publicly readable by URL; the issue's PDF itself stays private. External
+# ``http(s)`` sources are also accepted: a reader's browser will fetch the
+# third-party URL directly, so the image host can learn the reader's IP
+# and roughly when they read the issue. This is the accepted trade-off for
+# issue #1374: logos and cover images are branding, and a fully private
+# image pipeline was judged out of scope.
 _SUMMARY_HTML_ALLOWED_TAGS = [
     "a",
     "b",

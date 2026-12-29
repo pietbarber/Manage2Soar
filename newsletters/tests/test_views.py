@@ -20,6 +20,7 @@ from django.urls import reverse
 
 from cms.models import Page, PageMemberPermission, PageRolePermission
 from newsletters.models import NewsletterIssue, NewsletterPublication
+from newsletters.views import _decades_for
 
 pytestmark = pytest.mark.django_db
 
@@ -242,6 +243,33 @@ class TestPublicationLanding:
         assert "<h2>Welcome</h2>" in content
         assert "newsletter-masthead-intro" in content
 
+    def test_interior_pages_omit_masthead_intro(self, client, publication, make_issue):
+        """The masthead intro is opt-in (``show_intro``): the archive index,
+        issue detail, and the unavailable page render the masthead as
+        identity only and must not repeat the intro (issue #1374)."""
+        publication.intro_content = "<p>Club news.</p>"
+        publication.save()
+        issue = make_issue(headline="December issue")
+        landing = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert "newsletter-masthead-intro" in landing.content.decode()
+        for url in (
+            reverse("newsletters:archive_index", args=[publication.pk]),
+            reverse("newsletters:issue_detail", args=[issue.pk]),
+        ):
+            response = client.get(url)
+            assert response.status_code == 200
+            assert "newsletter-masthead-intro" not in response.content.decode()
+        # The disabled publication's unavailable page too.
+        publication.enabled = False
+        publication.save()
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        assert "newsletter-masthead-intro" not in response.content.decode()
+
     def test_landing_decade_tiles_group_newest_first(
         self, client, publication, make_issue
     ):
@@ -289,6 +317,15 @@ class TestIssueDetail:
         issue = make_issue()
         response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
         assert "newsletterIssueViewer" in response.content.decode()
+
+    def test_masthead_renders_h2_on_issue_detail(self, client, publication, make_issue):
+        # The issue page already carries its own h1, so the masthead
+        # identity renders as an h2 there (issue #1374).
+        issue = make_issue()
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        content = response.content.decode()
+        assert '<h2 class="newsletter-masthead-title' in content
+        assert '<h1 class="newsletter-masthead-title' not in content
 
     def test_page_title_is_headline_first(self, client, publication, make_issue):
         # SEO page titles (issue #1374): headline before the publication
@@ -789,6 +826,39 @@ class TestArchives:
         )
         assert response.status_code == 200
         assert b"temporarily unavailable" in response.content
+
+
+class TestDecadeGrouping:
+    """Boundary behaviour of the shared decade navigation (issue #1374)."""
+
+    def test_boundary_years_land_in_their_own_decades(self, publication, make_issue):
+        make_issue(year=2019, month=1, headline="A")
+        make_issue(year=2020, month=2, headline="B")
+        make_issue(year=2029, month=3, headline="C")
+        make_issue(year=2030, month=4, headline="D")
+        decades = _decades_for(publication)
+        # Newest decade first; 2019 sits in the 2010s, 2020 and 2029 in
+        # the 2020s, 2030 starts the 2030s. Years within a decade are
+        # newest-first.
+        assert [d["decade"] for d in decades] == [2030, 2020, 2010]
+        assert decades[0]["years"] == [{"year": 2030, "count": 1}]
+        assert decades[1]["years"] == [
+            {"year": 2029, "count": 1},
+            {"year": 2020, "count": 1},
+        ]
+        assert decades[2]["years"] == [{"year": 2019, "count": 1}]
+
+    def test_drafts_do_not_open_a_decade(self, publication, make_issue):
+        make_issue(year=2025, month=1, headline="Published")
+        make_issue(
+            year=2030,
+            month=2,
+            status=NewsletterIssue.STATUS_DRAFT,
+            headline="Draft only",
+        )
+        decades = _decades_for(publication)
+        # A decade whose only issue is a draft never appears.
+        assert [d["decade"] for d in decades] == [2020]
 
 
 class TestUnknownPublication:
