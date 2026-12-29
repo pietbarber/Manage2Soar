@@ -120,7 +120,7 @@ Uses PostgreSQL's atomic operations:
 
 ### 🕒 Active Production Schedule
 - **Daily 6:00 AM UTC**: Pre-op duty emails (for next day) ✅ **DEPLOYED**
-- **Daily 7:00 AM UTC**: Pending SPR reminder digest for the most recent finalized flying day with pending SPRs (may fall back to an older finalized day within `--max-days`) ✅ **CONFIGURED**
+- **Daily 7:00 AM UTC**: Pending SPR reminder digest for the most recent finalized flying day that still has an instructor to remind (may fall back to an older finalized day within `--max-days`) ✅ **CONFIGURED**
 - **Daily 8:00 AM UTC**: Aging logsheet notifications ✅ **DEPLOYED**
 - **Weekly Sunday 9:00 AM UTC**: Maintenance digest ✅ **DEPLOYED**
 - **Weekly Monday 10:00 AM UTC**: Late SPR notifications ✅ **DEPLOYED**
@@ -131,7 +131,7 @@ Uses PostgreSQL's atomic operations:
 
 ### 📊 Recent Production Metrics
 - **Aging Logsheets**: Found 1 logsheet (11 days old), notified Todd Morris & Bob Alexander
-- **Pending SPR Reminders**: Consolidates same-day missing reports into one email per instructor after the flying day closes
+- **Pending SPR Reminders**: Consolidates same-day missing reports into one notification per instructor, plus an email when the instructor has an address, after the flying day closes
 - **Late SPRs**: Checked 34 instructional flights, no overdue SPRs found
 - **Duty Delinquents**: Found 19 delinquent members, notifications sent to 4 Member Managers only
 - **Notification Cleanup**: New monthly job to purge notifications older than 60 days (both dismissed and undismissed)
