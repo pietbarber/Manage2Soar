@@ -18,6 +18,13 @@ depend on copying files around by hand.
 | Inspect what a target tenant already has | See [Preflight](#step-2--import-into-the-target-tenant) |
 | Force-load (upsert, **no delete**) | `bash loaddata/syllabus-demo/import_syllabus_demo.sh --force` |
 
+> **Where these commands run:** the paths above are relative to a checkout of
+> this repository. The application image built from this repo's `Dockerfile`
+> does not contain `loaddata/` (`.dockerignore` excludes it), so
+> `/app/loaddata/syllabus-demo/` is not present in a tenant pod running
+> that image. To import into a tenant, stage the directory into the pod as
+> shown in Step 2.
+
 ## What "the training syllabus" is
 
 The training program is modeled by three **self-contained** models in the
@@ -147,14 +154,27 @@ The import script is **safe-by-default**. It:
 
 ### Recommended: run inside the target tenant's app pod
 
+The image built from this repo's `Dockerfile` does not include the `loaddata/`
+tree (`.dockerignore` excludes it), so there is no
+`/app/loaddata/syllabus-demo/import_syllabus_demo.sh` in the pod and running
+that path is **not supported**. From a reviewed checkout of this repository,
+copy the fixture directory into the pod first, then run the script from the
+copied location:
+
 ```bash
-NS=tenant-masa   # <-- target tenant
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
+kubectl cp "loaddata/syllabus-demo" "$NS/$POD:/tmp/syllabus-demo" -c django
 kubectl exec -n "$NS" -c django "$POD" -- \
-  bash /app/loaddata/syllabus-demo/import_syllabus_demo.sh
+  bash /tmp/syllabus-demo/import_syllabus_demo.sh
 ```
+
+The script finds its fixtures next to itself and runs `python manage.py` from
+the pod's working directory, so it does not need to live under `/app`. This
+procedure has not been verified against a live cluster.
 
 Expected output on a clean (empty) target:
 
@@ -185,22 +205,6 @@ Expected output on a tenant that **already** has a syllabus (script refuses):
 
 ABORT: This tenant already has a training syllabus.
 ...
-```
-
-### If the pod does not have the script mounted
-
-The image built from this repo's `Dockerfile` does not include the `loaddata/`
-tree (`.dockerignore` excludes it), so `kubectl cp` the fixture
-directory in first, then run the script:
-
-```bash
-NS=tenant-masa
-POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
-  | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
-
-kubectl cp "loaddata/syllabus-demo" "$NS/$POD:/tmp/syllabus-demo" -c django
-kubectl exec -n "$NS" -c django "$POD" -- \
-  bash /tmp/syllabus-demo/import_syllabus_demo.sh
 ```
 
 ### Manual (no script) — if you prefer raw commands
@@ -256,15 +260,41 @@ kubectl exec -n "$NS" -c django "$POD" -- \
 
 ## Rollback
 
-Because the three models are **independent** of member data, rolling back an
-import is safe and simple. **This is a destructive delete** — confirm the target
-tenant is the right one first.
+Rolling back an import deletes the three syllabus models. On a tenant where no
+lesson has been scored yet, nothing else is affected. Once instructors have
+recorded scores, deleting the lessons also deletes those scores (step 1 below
+counts them). **This is a destructive delete** — confirm the target tenant is
+the right one first.
 
 ```bash
-NS=tenant-masa
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
+# 1) Read-only: confirm the namespace and pod, and see what would be deleted
+echo "namespace=$NS pod=$POD"
+kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
+from instructors.models import (
+    TrainingPhase, TrainingLesson, SyllabusDocument, LessonScore, GroundLessonScore,
+)
+print("TrainingPhase:", TrainingPhase.objects.count())
+print("TrainingLesson:", TrainingLesson.objects.count())
+print("SyllabusDocument:", SyllabusDocument.objects.count())
+print("LessonScore (deleted with lessons):", LessonScore.objects.count())
+print("GroundLessonScore (deleted with lessons):", GroundLessonScore.objects.count())
+'
+# A non-zero LessonScore or GroundLessonScore count means members already have
+# scores recorded against these lessons; deleting the lessons deletes those
+# scores too.
+```
+
+Stop here and review the counts. Run the next block only if they are what you
+expect for the tenant printed above. It uses the `NS` and `POD` values set in
+the block above, so run it in the same shell.
+
+```bash
+# 2) Destructive: delete the syllabus rows
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from instructors.models import TrainingPhase, TrainingLesson, SyllabusDocument
 TrainingLesson.objects.all().delete()

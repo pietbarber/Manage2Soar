@@ -24,8 +24,9 @@
 #     target (holds whether the target started empty or with overlapping pks).
 #
 # Intended use (production / per-tenant):
-#   The deployed image may not ship this repo's loaddata/ tree, so copy the
-#   seed into the pod first, then run it from the copied location:
+#   The application image does not contain this repo's loaddata/ tree
+#   (.dockerignore excludes it), so copy the seed into the pod first, then
+#   run it from the copied location:
 #     NS=<tenant-ns>
 #     POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
 #           | grep -vE 'clearsessions|expire|notify|process|send|cron' | head -1 \

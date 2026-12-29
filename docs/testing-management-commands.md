@@ -261,11 +261,17 @@ class IntegrationTest(TransactionTestCase):
 ## Running Tests
 
 ```bash
-# Run all command tests
-python manage.py test --pattern="test_*command*"
+# Run the notification command tests and other command test modules
+pytest utils/tests/test_notification_commands.py \
+       duty_roster/tests/test_duty_delinquents_command.py \
+       logsheet/tests/test_update_flight_costs_command.py
 
-# Run specific command tests
-python manage.py test app.tests.test_my_command
+# Run one test class, or one test, from a module
+pytest utils/tests/test_notification_commands.py::TestAgingLogsheetsCommand
+pytest utils/tests/test_notification_commands.py::TestLateSPRsCommand::test_escalation_levels
+
+# List the tests a selection would run, without running them
+pytest --collect-only -q utils/tests/test_notification_commands.py
 
 # Run with coverage
 pytest --cov=utils.management.commands --cov=app.management.commands
