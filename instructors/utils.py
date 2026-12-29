@@ -19,7 +19,12 @@ Logbook time: ``classify_logbook_flight_minutes`` sorts one flight's
 minutes into dual, solo, PIC and instruction given, while
 ``get_logbook_glider_time_summary`` and ``get_flight_summary_for_member``
 total flights with ORM filters of their own. Their rules are not identical,
-so check all three when changing one.
+so check all three when changing one. ``flight_has_instructor_q`` is the
+query form of "this flight had an instructor, member or named", shared by
+the two summaries, the logbook's opening balance, the checkride page and
+the first-solo date on the instruction record;
+the rules still differ in other respects, such as whether a flight with a
+passenger is solo.
 
 ``update_student_progress_snapshot`` recomputes a student's
 ``StudentProgressSnapshot`` from the report, session and score rows stored
@@ -334,7 +339,9 @@ def is_overdue_spr_notification_message(message):
 #
 # Generates a per-glider summary of flight activity for the given member,
 # aggregating counts, total durations, and most recent dates for solo,
-# dual (with instructor), given (instructor) and total flights.
+# dual (with instructor), given (instructor) and total flights. "With
+# instructor" means a member instructor or a guest or legacy instructor
+# name; solo is every other flight as pilot, with or without a passenger.
 #
 # Parameters:
 # - member: Member instance acting as either pilot or instructor.
@@ -360,15 +367,13 @@ def is_overdue_spr_notification_message(message):
 def get_flight_summary_for_member(member):
     pilot_qs = Flight.objects.filter(pilot=member, glider__isnull=False)
 
-    def summarize(qs, prefix, extra_filter=None):
+    def summarize(qs, prefix):
         """
         Helper to aggregate a queryset of Flight objects:
         - Count of flights (prefix_count)
         - Sum of durations with zero fallback (prefix_time)
         - Maximum log_date (prefix_last)
         """
-        if extra_filter:
-            qs = qs.filter(**extra_filter)
         return qs.values(n_number=F("glider__n_number")).annotate(
             **{
                 f"{prefix}_count": Count("id"),
@@ -381,8 +386,11 @@ def get_flight_summary_for_member(member):
             }
         )
 
-    solo = summarize(pilot_qs, "solo", {"instructor__isnull": True})
-    with_i = summarize(pilot_qs, "with", {"instructor__isnull": False})
+    # "With instructor" includes an instructor who is not a member, recorded
+    # only by name (issue #1386); every pilot flight is in exactly one of
+    # the two.
+    solo = summarize(pilot_qs.exclude(flight_has_instructor_q()), "solo")
+    with_i = summarize(pilot_qs.filter(flight_has_instructor_q()), "with")
     given = summarize(
         Flight.objects.filter(instructor=member, glider__isnull=False), "given"
     )
@@ -452,6 +460,36 @@ def has_logbook_instructor_context(flight):
     )
 
 
+# A character that ``str.strip()`` keeps. PostgreSQL's ``\S`` is not enough:
+# under the usual locales it treats U+00A0 (no-break space), U+0085, U+2007,
+# U+202F and U+001C to U+001F as non-space, and ``str.strip()`` removes them.
+_NOT_BLANK_REGEX = (
+    r"[^\s\u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a"
+    r"\u2028\u2029\u202f\u205f\u3000]"
+)
+
+
+def flight_has_instructor_q():
+    """``Q`` for flights with any instructor: a member, or only a name.
+
+    The query form of ``has_logbook_instructor_context``. A flight with an
+    instructor who is not a member has no ``instructor`` row, only a name in
+    ``guest_instructor_name`` or ``legacy_instructor_name`` (legacy imports
+    write both when no member matches), so testing the ``instructor`` row
+    alone reads such a dual flight as solo (issue #1386). A name that is
+    ``NULL``, empty or only whitespace is no instructor, with whitespace as
+    ``str.strip()`` defines it, so the two rules select the same flights.
+
+    Use ``filter(flight_has_instructor_q())`` for flights with an instructor
+    and ``exclude(flight_has_instructor_q())`` for flights without one.
+    """
+    return (
+        Q(instructor__isnull=False)
+        | Q(guest_instructor_name__regex=_NOT_BLANK_REGEX)
+        | Q(legacy_instructor_name__regex=_NOT_BLANK_REGEX)
+    )
+
+
 def classify_logbook_flight_minutes(flight, member_id, rating_date):
     """Classify one flight's minutes into logbook buckets for a member."""
     flight_date = flight.logsheet.log_date if flight.logsheet else None
@@ -510,11 +548,7 @@ def get_logbook_glider_time_summary(member):
     rating_date = getattr(member, "private_glider_checkride_date", None)
 
     empty_duration = Value(timedelta(0), output_field=DurationField())
-    instructor_present_filter = (
-        Q(instructor__isnull=False)
-        | (Q(guest_instructor_name__isnull=False) & ~Q(guest_instructor_name=""))
-        | (Q(legacy_instructor_name__isnull=False) & ~Q(legacy_instructor_name=""))
-    )
+    instructor_present_filter = flight_has_instructor_q()
     dual_filter = Q(pilot=member) & instructor_present_filter
     # Solo = no instructor AND no passenger of any kind (member, name, or legacy).
     # legacy_passenger_name is nullable, so use the isnull/blank pattern.

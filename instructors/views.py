@@ -47,8 +47,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import user_passes_test
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Max, Q, Sum, Value
-from django.db.models.functions import Coalesce, Trim
+from django.db.models import Count, Max, Q, Sum
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 
@@ -95,6 +94,7 @@ from instructors.models import (
 )
 from instructors.utils import (
     classify_logbook_flight_minutes,
+    flight_has_instructor_q,
     get_flight_summary_for_member,
     get_logbook_glider_time_summary,
     get_student_lesson_max_scores,
@@ -1611,9 +1611,12 @@ def member_instruction_record(request, member_id):
         sessions.append({"date": g.date, "type": "ground"})
     sessions.sort(key=lambda x: x["date"])
 
-    # Find the date of first true "solo" (flight with no instructor)
+    # Find the date of first true "solo": the first flight with no
+    # instructor, member or named (a guest or legacy instructor has no
+    # ``instructor`` row, issue #1386).
     first_solo = (
-        Flight.objects.filter(pilot=member, instructor__isnull=True)
+        Flight.objects.filter(pilot=member)
+        .exclude(flight_has_instructor_q())
         .order_by("logsheet__log_date")
         .values_list("logsheet__log_date", flat=True)
         .first()
@@ -2392,11 +2395,7 @@ def member_logbook(request, member_id=None):
     opening_balance = None
     if selected_year is not None:
         opening_balance_cutoff = datetime.date(selected_year, 1, 1)
-        instructor_present_filter = (
-            Q(instructor__isnull=False)
-            | Q(guest_instructor_name_trimmed__gt="")
-            | Q(legacy_instructor_name_trimmed__gt="")
-        )
+        instructor_present_filter = flight_has_instructor_q()
         pilot_non_instruction_filter = Q(pilot=member) & ~instructor_present_filter
         dual_received_filter = Q(pilot=member) & instructor_present_filter
         solo_filter = (
@@ -2412,14 +2411,7 @@ def member_logbook(request, member_id=None):
                 logsheet__log_date__gte=rating_date
             )
 
-        prior_flights = Flight.objects.alias(
-            guest_instructor_name_trimmed=Trim(
-                Coalesce("guest_instructor_name", Value(""))
-            ),
-            legacy_instructor_name_trimmed=Trim(
-                Coalesce("legacy_instructor_name", Value(""))
-            ),
-        ).filter(
+        prior_flights = Flight.objects.filter(
             Q(pilot=member) | Q(instructor=member),
             logsheet__log_date__lt=opening_balance_cutoff,
         )
@@ -2670,14 +2662,17 @@ def needed_for_checkride(request, member_id):
 
     total_flights = flights.count()
 
-    # 5) Solo flights/hours
-    solo_qs = flights.filter(instructor__isnull=True)
+    # 5) Solo flights/hours: flights with no instructor, member or named.
+    # A flight with an instructor who is not a member has only a name, in
+    # ``guest_instructor_name`` or ``legacy_instructor_name``; it is a
+    # training flight, not a solo one (issue #1386).
+    solo_qs = flights.exclude(flight_has_instructor_q())
     solo_flights = solo_qs.count()
     solo_hours = _hours_flown(solo_qs)
 
     # 6) Instructor-led flights in last 2 calendar months
     instr_qs = flights.filter(
-        instructor__isnull=False, logsheet__log_date__gte=window_start
+        flight_has_instructor_q(), logsheet__log_date__gte=window_start
     )
 
     instr_recent = instr_qs.count()

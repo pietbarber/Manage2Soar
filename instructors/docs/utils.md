@@ -22,15 +22,15 @@ Aggregates flight activity for a given `Member`, summarizing per-glider counts, 
 **Functionality**
 
 1. Filters `Flight` records where `pilot=member` and `glider` is not null.
-2. Defines an inner helper `summarize(qs, prefix, extra_filter=None)` to annotate:
+2. Defines an inner helper `summarize(qs, prefix)` to annotate:
 
    * `<prefix>_count`: Number of flights.
    * `<prefix>_time`: Sum of `duration` (zero fallback).
    * `<prefix>_last`: Latest `logsheet.log_date`.
 3. Computes four categories of flights:
 
-   * **solo** (no instructor)
-   * **with** (with instructor)
+   * **solo** (no instructor: no member instructor and no guest or legacy instructor name)
+   * **with** (with instructor: a member, or a non-member recorded only by name; see `flight_has_instructor_q`)
    * **given** (where `member` is instructor)
    * **total** (all pilot flights)
 4. Merges annotations by glider `n_number` into a combined dictionary.
