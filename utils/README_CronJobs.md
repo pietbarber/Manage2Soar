@@ -213,6 +213,32 @@ python manage.py shell
 >>> CronJobLock.objects.all()
 ```
 
+#### Job Failed With "did not run"
+A command built on `BaseCronJobCommand` exits non-zero when it could not run
+the job, so that the Job is shown as failed instead of succeeded:
+
+- `<job> did not run: its lock is held by <pod> until <time>`: another
+  process holds the lock. There are three causes:
+  - That pod is still running. The job is in progress and nothing needs
+    doing.
+  - The pod was killed (out of memory, node loss) before it could release
+    the lock.
+  - The previous run finished but could not delete its lock row; its
+    output then has an "Error releasing lock" line.
+
+  In the last two cases the lock stays until the time shown. The job can
+  run again after that, or straight away once the stale row is deleted from
+  `CronJobLock`.
+- `<job> did not run: expired locks could not be cleaned up` or
+  `its lock could not be acquired`: a database error.
+
+On Kubernetes the Job is retried (`backoffLimit`) within seconds. Against a
+stale lock the retries normally fail for the same reason. If the holder was
+a real run that finishes in that window, for example a Job created by hand
+while the scheduled one starts, the retry runs the job a second time straight
+after the first. The single-host systemd timers do not retry: the unit is
+marked failed and the next attempt is the next scheduled run.
+
 #### Email Not Sending
 - Check SMTP credentials in secret
 - Verify email settings in Django settings

@@ -11,11 +11,17 @@ never released. Expiry does not stop a running job, so a job that outlasts
 
 Things to know before changing it:
 
-- If another process holds an unexpired lock, ``handle`` returns without
-  running the job and without raising (the message is printed at verbosity
-  1 or higher). An error while deleting expired locks, or while reading or
-  replacing an existing lock row, is printed and handled the same way; any
-  other error from creating the lock row propagates out of ``handle``.
+- A run that does not execute the job ends with ``CommandError``, so the
+  process exits non-zero and the scheduler does not record a success. That
+  covers an unexpired lock held by another process, an error while
+  deleting expired locks, and an error while reading or replacing an
+  existing lock row. Any other error from creating the lock row propagates
+  out of ``handle`` unchanged.
+- A held lock is not necessarily a running job: a process killed before it
+  could release its lock leaves the row behind until it expires. Nothing
+  here tells the two apart.
+- A lock that cannot be released is reported, with the time it expires, but
+  does not change the result of a job that has already finished.
 - ``--dry-run`` skips the lock but still calls ``execute_job``; each
   subclass has to honour the flag itself (``options["dry_run"]`` or
   ``self.dry_run``). Expired lock rows are still deleted on a dry run.
@@ -29,7 +35,7 @@ import socket
 import sys
 from datetime import timedelta
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -128,7 +134,12 @@ class BaseCronJobCommand(BaseCommand):
             self.stdout.write(
                 self.style.ERROR(f"❌ Database unavailable for lock cleanup: {str(e)}")
             )
-            return
+            # Returning here would exit 0 and the scheduler would record a
+            # run that never happened (#1326).
+            raise CommandError(
+                f"{self.job_name} did not run: expired locks could not be "
+                f"cleaned up ({e})"
+            ) from e
 
         # For dry runs, skip acquiring a lock but continue to execute the
         # job (so tests can verify behavior and output).
@@ -137,7 +148,10 @@ class BaseCronJobCommand(BaseCommand):
         else:
             # Attempt to acquire lock unless forced
             if not force and not self.acquire_lock():
-                return
+                # Not a clean exit: the holder may be a process that was
+                # killed before it could release the lock, in which case
+                # nothing is running the job (#1326).
+                raise CommandError(self._held_lock_message())
 
         try:
             start_time = timezone.now()
@@ -168,14 +182,35 @@ class BaseCronJobCommand(BaseCommand):
             if self.lock_acquired and not self.dry_run:
                 self.release_lock()
 
+    def _held_lock_message(self):
+        """Describe the lock that stopped this run, for the exit message."""
+        lock = (
+            CronJobLock.objects.filter(job_name=self.job_name)
+            .values("locked_by", "expires_at")
+            .first()
+        )
+        if lock is None:
+            return f"{self.job_name} did not run: its lock is held by another process"
+        return (
+            f"{self.job_name} did not run: its lock is held by "
+            f"{lock['locked_by']} until {lock['expires_at'].isoformat()}"
+        )
+
     def acquire_lock(self):
         """
         Attempt to acquire distributed lock for this job.
 
         Returns:
-            bool: True if lock was acquired, False otherwise
+            bool: True if the lock was acquired, False if another process
+            holds an unexpired lock.
+
+        Raises:
+            CommandError: If the existing lock row could not be read or
+                replaced.
         """
         expires_at = timezone.now() + self.max_execution_time
+        # Kept for release_lock, which reports it if the row cannot be deleted.
+        self._lock_expires_at = expires_at
 
         try:
             with transaction.atomic():
@@ -232,10 +267,19 @@ class BaseCronJobCommand(BaseCommand):
                 self.stdout.write(
                     self.style.ERROR(f"❌ Error acquiring lock: {str(e)}")
                 )
-                return False
+                # Not "the lock is held": nothing is known about the lock.
+                raise CommandError(
+                    f"{self.job_name} did not run: its lock could not be "
+                    f"acquired ({e})"
+                ) from e
 
     def release_lock(self):
-        """Release the distributed lock for this job"""
+        """Release the distributed lock for this job.
+
+        An error is reported, not raised: by this point the job has finished
+        or has already raised, and that outcome is what the caller should
+        see. The lock row then stays until it expires.
+        """
         try:
             deleted_count = CronJobLock.objects.filter(
                 job_name=self.job_name, locked_by=self.pod_id
@@ -252,7 +296,15 @@ class BaseCronJobCommand(BaseCommand):
                 )
 
         except Exception as e:
-            self.stdout.write(self.style.ERROR(f"❌ Error releasing lock: {str(e)}"))
+            expires_at = getattr(self, "_lock_expires_at", None)
+            expiry = f" at {expires_at.isoformat()}" if expires_at else ""
+            self.stdout.write(
+                self.style.ERROR(
+                    f"❌ Error releasing lock: {str(e)}. If the lock is still "
+                    f"held, {self.job_name} cannot run again until it "
+                    f"expires{expiry}."
+                )
+            )
         finally:
             self.lock_acquired = False
 

@@ -46,7 +46,9 @@ class BaseCronJobCommand(BaseCommand):
         if self.dry_run:
             self.log_info("📝 Skipping lock acquisition for dry run")
         elif not self.acquire_lock():
-            return  # Graceful exit if another pod is running
+            # The job did not run: exit non-zero so the scheduler does not
+            # record a success. The holder may be a killed pod.
+            raise CommandError(...)
 
         try:
             start_time = timezone.now()
@@ -73,7 +75,7 @@ Uses PostgreSQL's atomic operations:
 ### Lock Acquisition Process
 1. Generate unique pod identifier (hostname + process ID)
 2. Attempt atomic lock creation with expiration time
-3. If lock exists and hasn't expired, exit gracefully
+3. If lock exists and hasn't expired, do not execute the job and exit non-zero (`CommandError`, "did not run")
 4. If lock is expired, clean up and retry acquisition
 5. Execute job only after successful lock acquisition
 
@@ -84,7 +86,7 @@ Uses PostgreSQL's atomic operations:
 
 ### Failure Handling
 - **Pod crash**: Lock expires automatically (max_execution_time)
-- **Database unavailable**: Fail fast, don't execute job
+- **Database unavailable**: Fail fast, don't execute job, exit non-zero (`CommandError`)
 - **Job failure**: Still release lock to prevent deadlock
 
 ## ✅ COMPLETED Implementation
