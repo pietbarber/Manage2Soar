@@ -20,11 +20,15 @@ Things to know before editing:
   its date range and removed dates under separate keys. A GET of
   ``propose_roster`` generates a new draft and replaces the stored one, and
   ``update_roster_slot`` edits the stored draft.
-- Publishing deletes the ``DutyAssignment`` rows in the draft's date range and
-  creates the days again from the draft, in one transaction, and afterwards
-  sends the calendar-invite e-mails through
-  ``send_roster_published_notifications``. The delete cascades to rows that
-  hang off the old assignments, ``InstructionSlot`` among them.
+- Publishing reconciles the draft with the ``DutyAssignment`` rows in the
+  draft's date range, in one transaction. A day in the draft that already
+  exists is updated in place, so the rows that hang off it,
+  ``InstructionSlot`` among them, are kept; a day missing from the draft is
+  deleted. If members have instruction requests or glider reservations on
+  a day that would be deleted, nothing is published until the publisher
+  confirms; ``duty_roster.roster_publish`` then cancels those bookings and
+  notifies the members. Afterwards the calendar-invite e-mails are sent
+  through ``send_roster_published_notifications``.
 - Several of the crew sign-up and rescind views change the ``DutyAssignment``
   under ``select_for_update`` and call ``notify_ops_status`` after the
   transaction. ``volunteer_fill_role`` claims an empty slot with a conditional
@@ -88,6 +92,7 @@ from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.url_helpers import build_absolute_url
 
+from .context_processors import invalidate_instructor_pending_cache
 from .forms import (
     DUTY_ROLE_FIELDS,
     DutyAssignmentForm,
@@ -116,6 +121,11 @@ from .roster_generator import (
     get_weekend_dates_in_range,
     is_within_operational_season,
     resolve_roster_date_range,
+)
+from .roster_publish import (
+    collect_removed_days,
+    remove_day,
+    send_day_cancelled_notifications,
 )
 from .utils.role_resolution import RoleResolutionService
 from .utils.roles import commercial_duty_enabled, member_is_commercial_pilot
@@ -3179,6 +3189,69 @@ def _get_removed_dates_from_session(request, start_date, end_date, clean_invalid
     return exclude_dates
 
 
+# The crew columns a draft always governs when it is published over an
+# existing day. The surge columns are not among them: surge crew is arranged
+# on the day's own page, not in a proposed roster, so a republish keeps it
+# unless the draft carries a surge role itself (filled or left empty).
+_DRAFT_CREW_FIELDS = (
+    "instructor",
+    "duty_officer",
+    "assistant_duty_officer",
+    "tow_pilot",
+    "commercial_pilot",
+)
+
+
+class _RosterCancellationNotConfirmed(Exception):
+    """Leaves the publish transaction to ask before bookings are cancelled."""
+
+
+def _render_cancellation_confirmation(request, days, start, end, context):
+    """Render the stored draft, asking to confirm cancelling ``days``.
+
+    ``days`` are all the ``RemovedDay`` objects with bookings that publishing
+    would cancel, including any the publisher confirmed earlier: the form
+    posts back every booking listed, so confirming it once is enough.
+    Nothing has been changed, and the draft in the session is left as it is
+    so that the publisher can confirm or change it.
+    """
+    display = []
+    for entry in request.session.get("proposed_roster", []):
+        try:
+            entry_date = dt_date.fromisoformat(entry["date"])
+        except (KeyError, TypeError, ValueError):
+            # Publishing skips an entry it cannot read; so does this page.
+            continue
+        display.append(
+            {
+                "date": entry_date,
+                "slots": entry.get("slots", {}),
+                "diagnostics": entry.get("diagnostics", {}),
+            }
+        )
+    messages.warning(
+        request,
+        "The roster has not been published yet: publishing it would cancel "
+        "bookings members have made. Please confirm below.",
+    )
+    return render(
+        request,
+        "duty_roster/propose_roster.html",
+        {
+            **context,
+            "draft": display,
+            "start_date": start,
+            "end_date": end,
+            "month_span": count_calendar_months_inclusive(start, end),
+            "removed_dates": _get_removed_dates_from_session(request, start, end),
+            "cancel_confirmation": days,
+            "cancel_confirmation_bookings": ",".join(
+                key for day in days for key in day.booking_keys
+            ),
+        },
+    )
+
+
 @active_member_required
 @user_passes_test(has_roster_generation_access)
 def propose_roster(request):
@@ -3275,6 +3348,21 @@ def propose_roster(request):
 
     if request.method == "POST":
         action = request.POST.get("action")
+        # Publishing removes every day in the range that the draft leaves
+        # out, so a missing draft must not be published: it would look like
+        # a draft that drops all of those days. Removing dates is refused
+        # too, because it stores a draft, which would then be an empty one.
+        if (
+            action in ("publish", "remove_dates")
+            and "proposed_roster" not in request.session
+        ):
+            messages.error(
+                request,
+                "There is no draft roster to change or publish. It may "
+                "already have been published, or your session may have "
+                "expired. Nothing was changed.",
+            )
+            return redirect("duty_roster:propose_roster")
         draft = request.session.get("proposed_roster", [])
         active_start, active_end = _effective_draft_range(
             request, draft, range_start, range_end
@@ -3428,14 +3516,68 @@ def propose_roster(request):
                     )
                 }
 
+            draft_dates = set()
+            for entry in draft_entries:
+                try:
+                    draft_dates.add(dt_date.fromisoformat(entry["date"]))
+                except (KeyError, TypeError, ValueError):
+                    # Skipped here and, with a log line, when the entries are
+                    # applied below. An existing day on that date counts as
+                    # left out of the draft.
+                    continue
+            # The bookings the publisher has already agreed to cancel, sent
+            # back by the confirmation form.
+            confirmed_bookings = {
+                key.strip()
+                for key in request.POST.get("confirm_cancel_bookings", "").split(",")
+                if key.strip()
+            }
+
+            cancelled_days = []
+            days_needing_confirmation = []
+            # Instructors whose pending-request badge may be out of date.
+            instructors_to_refresh = set()
             try:
                 with transaction.atomic():
-                    # Clear all assignments for the effective publish range so removed
-                    # draft dates do not leave stale assignments behind.
-                    DutyAssignment.objects.filter(
-                        date__gte=active_start,
-                        date__lte=active_end,
-                    ).delete()
+                    # Reconcile the draft with the days already in the roster
+                    # instead of deleting and recreating them: deleting a
+                    # DutyAssignment deletes the instruction requests that
+                    # hang off it (#1308). The rows are locked so that no
+                    # instruction request can be added to a day between the
+                    # check below and its removal.
+                    existing_by_date = {
+                        assignment.date: assignment
+                        for assignment in DutyAssignment.objects.select_for_update()
+                        .filter(
+                            models.Q(date__gte=active_start, date__lte=active_end)
+                            | models.Q(date__in=draft_dates)
+                        )
+                        .order_by("date")
+                    }
+                    # A day in the range that the draft leaves out is removed,
+                    # so removed draft dates do not leave stale assignments.
+                    removed_days = collect_removed_days(
+                        assignment
+                        for day, assignment in existing_by_date.items()
+                        if day not in draft_dates
+                    )
+                    if any(
+                        key not in confirmed_bookings
+                        for day in removed_days
+                        for key in day.booking_keys
+                    ):
+                        # Nothing has been written yet. Leave the transaction
+                        # and ask before cancelling anybody's booking. Every
+                        # day with bookings is listed, not only those still
+                        # unconfirmed, so that one confirmation covers all.
+                        days_needing_confirmation = [
+                            day for day in removed_days if day.has_bookings
+                        ]
+                        raise _RosterCancellationNotConfirmed
+                    for day in removed_days:
+                        remove_day(day)
+                        if day.has_bookings:
+                            cancelled_days.append(day)
 
                     unsupported_assigned_roles = set()
                     for e in draft_entries:
@@ -3451,11 +3593,22 @@ def propose_roster(request):
                             "location": default_field,
                         }
                         normalized_role_rows = []
+                        # Legacy columns the draft carries, filled or not:
+                        # on an existing day these are cleared before the
+                        # draft's crew is applied.
+                        draft_fields: set[str] = set(_DRAFT_CREW_FIELDS)
                         for role, mem in e["slots"].items():
+                            role_def = role_definitions_by_key.get(role)
+                            draft_field = DutyAssignment.LEGACY_ROLE_TO_FIELD.get(
+                                role_def.legacy_role_key
+                                if role_def and role_def.legacy_role_key
+                                else role
+                            )
+                            if draft_field:
+                                draft_fields.add(draft_field)
                             if not mem:
                                 continue
 
-                            role_def = role_definitions_by_key.get(role)
                             legacy_role_key = (
                                 role_def.legacy_role_key
                                 if role_def and role_def.legacy_role_key
@@ -3510,7 +3663,59 @@ def propose_roster(request):
                                     )
                                 )
 
-                        assignment = DutyAssignment.objects.create(**assignment_data)
+                        assignment = existing_by_date.get(edt)
+                        if assignment is None:
+                            assignment = DutyAssignment.objects.create(
+                                **assignment_data
+                            )
+                        else:
+                            # The day stays: replace the crew the draft
+                            # governs and keep everything else about the
+                            # day, including its location, notes and the
+                            # rows that reference it. A role the draft does
+                            # not fill is cleared.
+                            previous_instructors = {
+                                assignment.instructor_id,
+                                assignment.surge_instructor_id,
+                            }
+                            for field_name in draft_fields:
+                                setattr(assignment, field_name, None)
+                            for field_name, value in assignment_data.items():
+                                if field_name not in {"date", "location"}:
+                                    setattr(assignment, field_name, value)
+                            # Surge crew the draft did not mention is kept,
+                            # but not alongside the same member as primary.
+                            for primary, surge in (
+                                ("instructor", "surge_instructor"),
+                                ("tow_pilot", "surge_tow_pilot"),
+                            ):
+                                primary_id = getattr(assignment, f"{primary}_id")
+                                if primary_id and primary_id == getattr(
+                                    assignment, f"{surge}_id"
+                                ):
+                                    setattr(assignment, surge, None)
+                            # A published day is a scheduled, confirmed day,
+                            # as it was when publishing recreated the row.
+                            # Left as an unconfirmed ad-hoc day it would be
+                            # deleted, with its instruction requests, by
+                            # expire_ad_hoc_days.
+                            assignment.is_scheduled = True
+                            assignment.is_confirmed = True
+                            # The day's requests may have moved to another
+                            # instructor; their cached badges are refreshed
+                            # once the roster is committed.
+                            instructors_to_refresh |= previous_instructors | {
+                                assignment.instructor_id,
+                                assignment.surge_instructor_id,
+                            }
+                            # A full save, so that the post_save receiver
+                            # syncs the legacy role rows.
+                            assignment.save()
+                            # That sync leaves dynamic role rows alone;
+                            # replace them with the draft's.
+                            assignment.role_rows.exclude(
+                                role_key__in=DutyAssignment.LEGACY_ROLE_TO_FIELD
+                            ).delete()
                         created_assignments.append(assignment)
                         if normalized_role_rows:
                             for row in normalized_role_rows:
@@ -3525,6 +3730,27 @@ def propose_roster(request):
                         "columns. They were stored in normalized assignment rows only: "
                         f"{unsupported_list}.",
                     )
+            except _RosterCancellationNotConfirmed:
+                # Render the stored draft with the confirmation panel. Do
+                # NOT redirect to a GET: that regenerates the draft.
+                return _render_cancellation_confirmation(
+                    request,
+                    days_needing_confirmation,
+                    active_start,
+                    active_end,
+                    {
+                        "year": year,
+                        "month": month,
+                        "incomplete": incomplete,
+                        "enabled_roles": enabled_roles,
+                        "role_labels": role_labels,
+                        "no_scheduling": False,
+                        "operational_info": operational_info,
+                        "filtered_dates": filtered_dates,
+                        "siteconfig": siteconfig,
+                        "use_ortools_scheduler": use_ortools_scheduler,
+                    },
+                )
             except Exception:
                 logger.exception("Failed publishing proposed roster")
                 messages.error(
@@ -3533,6 +3759,56 @@ def propose_roster(request):
                     "Please try again later or contact an administrator.",
                 )
                 return redirect("duty_roster:propose_roster")
+
+            # The roster is committed. The pending-request badge is cached
+            # per instructor; clearing it before the commit would let a page
+            # load in between cache the old count again.
+            for instructor_id in instructors_to_refresh:
+                if instructor_id:
+                    invalidate_instructor_pending_cache(instructor_id)
+
+            # Tell the members whose bookings went with a removed day; a
+            # failure here must not undo the publish.
+            if cancelled_days:
+                try:
+                    cancel_result = send_day_cancelled_notifications(
+                        cancelled_days, request.user
+                    )
+                except Exception:
+                    logger.exception("Failed sending day-cancelled notifications")
+                    names = ", ".join(
+                        sorted(
+                            {
+                                member.full_display_name
+                                for day in cancelled_days
+                                if not day.is_past
+                                for member in day.members
+                            }
+                        )
+                    )
+                    messages.warning(
+                        request,
+                        "Operating days with bookings were removed, but the "
+                        "members who had booked could not be notified. Please "
+                        f"contact them: {names}.",
+                    )
+                else:
+                    if cancel_result["member_count"]:
+                        messages.info(
+                            request,
+                            f"{len(cancelled_days)} operating day(s) with bookings "
+                            f"removed; {cancel_result['notified_count']} of "
+                            f"{cancel_result['member_count']} member(s) were told "
+                            "that their bookings are cancelled.",
+                        )
+                    for name in cancel_result["no_email"]:
+                        messages.warning(
+                            request,
+                            f"{name} has no e-mail address and was told in the "
+                            "app only.",
+                        )
+                    for error in cancel_result["errors"]:
+                        messages.warning(request, error)
 
             request.session.pop("proposed_roster", None)
             request.session.pop("proposed_roster_range", None)

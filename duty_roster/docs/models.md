@@ -343,6 +343,9 @@ Created by roster generator or manually by Duty Officers. Viewed by members to s
 **Usage:**
 Students request instruction through the duty roster UI. Instructors see pending requests and can accept/reject. Used to coordinate instruction activities with operational duty assignments.
 
+**When the roster is republished:**
+A request belongs to its `DutyAssignment` and is deleted with it. Publishing a proposed roster updates a day that stays in the roster in place, so its requests are kept, whoever the new crew is; `instructor` on an existing request is not changed when the day's instructor changes, and the new instructor is not sent a notice about requests already made. A day dropped from the roster is deleted together with its requests, after the publisher has confirmed, and the students with active requests are notified. The other ways of deleting a day also delete its requests, without a notice to the individual students: cancelling an ad-hoc day and the ad-hoc expiry job e-mail the members mailing list, and deleting a day in the Django admin notifies nobody.
+
 ---
 
 ### DutySwapRequest
