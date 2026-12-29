@@ -514,13 +514,20 @@ def reservation_cancel(request, reservation_id):
     Handle reservation cancellation.
     - GET: Show cancellation confirmation form.
     - POST: Process cancellation.
+
+    Only the member's own confirmed reservation dated today or later can be
+    cancelled, as in ``reservation_edit``; any other is a 404. A reservation
+    whose date has passed stays as it is, and so keeps counting towards the
+    member's reservation limits.
     """
     member = request.user
+    today = timezone.now().date()
     reservation = get_object_or_404(
         GliderReservation.objects.select_related("glider"),
         pk=reservation_id,
         member=member,
         status="confirmed",
+        date__gte=today,
     )
 
     if request.method == "POST":
