@@ -127,6 +127,7 @@ from .roster_publish import (
     remove_day,
     send_day_cancelled_notifications,
 )
+from .utils.preference_policy import scheduled_preference_roles
 from .utils.role_resolution import RoleResolutionService
 from .utils.roles import commercial_duty_enabled, member_is_commercial_pilot
 
@@ -379,7 +380,9 @@ def blackout_manage(request):
             }
         )
 
-    percent_options = [0, 25, 33, 50, 66, 75, 100]
+    # 20 is the even split for a member with all five roles, which
+    # backfill_duty_preferences stores; a value missing here shows as 0.
+    percent_options = [0, 20, 25, 33, 50, 66, 75, 100]
     role_form_key_map = {
         "assistant_duty_officer": "ado",
     }
@@ -390,27 +393,18 @@ def blackout_manage(request):
 
     site_config = SiteConfiguration.objects.first()
     dynamic_mode_enabled = bool(site_config and site_config.enable_dynamic_duty_roles)
-    has_active_dynamic_role_definitions = False
     dynamic_roles_by_legacy = {}
     if dynamic_mode_enabled:
         active_dynamic_roles = DutyRoleDefinition.objects.filter(
             site_configuration=site_config,
             is_active=True,
         ).order_by("sort_order", "display_name", "key")
-        has_active_dynamic_role_definitions = active_dynamic_roles.exists()
         for role_def in active_dynamic_roles.filter(
             legacy_role_key__isnull=False,
         ).exclude(legacy_role_key=""):
             dynamic_roles_by_legacy.setdefault(role_def.legacy_role_key, []).append(
                 role_def.display_name
             )
-
-    def _is_role_scheduled(legacy_role_key, legacy_schedule_flag):
-        if dynamic_mode_enabled and has_active_dynamic_role_definitions:
-            return bool(dynamic_roles_by_legacy.get(legacy_role_key))
-        if site_config is None:
-            return True
-        return bool(legacy_schedule_flag)
 
     def _role_label_with_dynamic_variants(legacy_role_key, default_label):
         base_label = get_role_title(legacy_role_key) or default_label
@@ -421,34 +415,17 @@ def blackout_manage(request):
             return f"{base_label} ({', '.join(deduped)})"
         return base_label
 
+    # The same rule the backfill_duty_preferences command uses, so the roles
+    # shown here are the roles a backfilled row may carry a percentage for.
+    scheduled_role_attrs = scheduled_preference_roles(site_config)
     role_schedule_flags = {
-        "instructor": _is_role_scheduled(
-            "instructor", site_config and site_config.schedule_instructors
-        ),
-        "duty_officer": _is_role_scheduled(
-            "duty_officer", site_config and site_config.schedule_duty_officers
-        ),
-        "ado": _is_role_scheduled(
-            "assistant_duty_officer",
-            site_config and site_config.schedule_assistant_duty_officers,
-        ),
-        "towpilot": _is_role_scheduled(
-            "towpilot", site_config and site_config.schedule_tow_pilots
-        ),
-        "commercial_pilot": _is_role_scheduled(
-            "commercial_pilot",
-            site_config and site_config.schedule_commercial_pilots,
-        ),
-    }
-    scheduled_roles_for_form = {
-        "instructor": role_schedule_flags["instructor"],
-        "duty_officer": role_schedule_flags["duty_officer"],
-        "assistant_duty_officer": role_schedule_flags["ado"],
-        "towpilot": role_schedule_flags["towpilot"],
-        "commercial_pilot": role_schedule_flags["commercial_pilot"],
+        role_form_key_map.get(role_attr, role_attr): role_attr in scheduled_role_attrs
+        for role_attr, _field_name in DUTY_ROLE_FIELDS
     }
     scheduled_roles = [
-        role for role, is_scheduled in scheduled_roles_for_form.items() if is_scheduled
+        role_attr
+        for role_attr, _field_name in DUTY_ROLE_FIELDS
+        if role_attr in scheduled_role_attrs
     ]
 
     role_choices = []
