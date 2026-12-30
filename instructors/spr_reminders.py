@@ -117,7 +117,9 @@ def overdue_spr_signature(spr_data):
     ``instructors.utils.get_overdue_sprs``. A report is a student and a flight
     date; several flights with one student on one day are one report. The
     digest changes when a report is added, removed or changes level, and not
-    otherwise.
+    otherwise. The levels are the ones in ``spr_data``, which
+    ``get_overdue_sprs`` set for its ``max_days``, so a run with another
+    ``--max-days`` can give the same reports another digest.
     """
     reports = sorted(
         {

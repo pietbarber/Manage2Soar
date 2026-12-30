@@ -2,16 +2,21 @@
 
 Uses ``instructors.utils.get_overdue_sprs`` to find instruction flights on
 finalized logsheets, from 7 to ``--max-days`` (default 30) days old on the
-day of the run, that have no matching ``InstructionReport``. Each instructor
-found gets one in-app ``Notification`` and, if they have an e-mail address,
-one e-mail with the flights grouped by escalation level. The subject is
-prefixed for the ``URGENT`` and ``FINAL`` levels.
+day of the run, that have no matching ``InstructionReport``. The day of the
+run is the club's date (``siteconfig.timezone_utils.get_club_today``), not
+the server's. Each instructor found gets one in-app ``Notification`` and, if
+they have an e-mail address, one e-mail with the flights grouped by
+escalation level. The subject is prefixed for the ``URGENT`` and ``FINAL``
+levels.
 
-The level comes from the flight's age (``get_spr_escalation_level``): 7 days
-``NOTICE``, 14 ``REMINDER``, 21 ``WARNING``, 25 ``URGENT``, 30 ``FINAL``.
-``--max-days`` bounds which flights are looked at, not the level, so with the
-default of 30 a flight is ``FINAL`` only on the day it is exactly 30 days
-old, and is not reported after that.
+The level comes from the flight's age and ``--max-days``
+(``get_spr_escalation_level``). A flight is ``FINAL`` when a run a week
+later would no longer find it: from 24 days with the default of 30. Below
+that it is ``NOTICE`` from 7 days, ``REMINDER`` from 14, ``WARNING`` from 21
+and ``URGENT`` from 25. With the default there is therefore no ``URGENT``;
+it needs ``--max-days`` of 32 or more. On the weekly schedule each flight
+is ``FINAL`` on the last run that includes it. A run on any other day
+labels a flight of that age ``FINAL`` as well.
 
 Things to know before changing it:
 
@@ -41,6 +46,9 @@ Things to know before changing it:
   how many instructors it did not get to.
 - With ``--dry-run`` the command logs who would be reminded and who would be
   held back, and neither sends mail nor creates notifications.
+- ``--max-days`` below 7 raises ``CommandError`` before any flight is
+  looked up, since no report younger than 7 days is overdue. From 7 to 13
+  every reminder is ``FINAL``.
 """
 
 from datetime import timedelta
@@ -48,7 +56,6 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.template.loader import render_to_string
-from django.utils import timezone
 
 from instructors.spr_reminders import (
     ALREADY_REMINDED,
@@ -62,8 +69,9 @@ from instructors.spr_reminders import (
     recent_overdue_spr_reminders,
     usable_email,
 )
-from instructors.utils import get_overdue_sprs
+from instructors.utils import get_overdue_sprs, get_spr_final_from_days
 from siteconfig.models import SiteConfiguration
+from siteconfig.timezone_utils import get_club_today
 from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.management.commands.base_cronjob import BaseCronJobCommand
@@ -76,7 +84,9 @@ class Command(BaseCronJobCommand):
     help = (
         "Notify instructors about overdue SPRs (Student Progress Reports): "
         "instruction flights 7 to --max-days days old with no report, labelled "
-        "NOTICE/REMINDER/WARNING/URGENT/FINAL from 7/14/21/25/30 days"
+        "NOTICE/REMINDER/WARNING/URGENT from 7/14/21/25 days and FINAL in the "
+        "last 7 days of the look-back, --max-days minus 6 up to --max-days "
+        "(24 to 30 with the default)"
     )
     job_name = "notify_late_sprs"
     max_execution_time = timedelta(minutes=20)  # May need to process many flights
@@ -89,8 +99,10 @@ class Command(BaseCronJobCommand):
             default=30,
             help=(
                 "Maximum days to look back for flights needing SPRs (default: 30). "
-                "Older flights are not reported; with the default, a flight is at "
-                "the FINAL level (30 days) only on its last day in range"
+                "Older flights are not reported. A flight in the last 7 days of "
+                "the look-back, --max-days minus 6 up to --max-days (24 to 30 "
+                "with the default), is at the FINAL level. Must be 7 or more: "
+                "no report younger than 7 days is overdue"
             ),
         )
         parser.add_argument(
@@ -104,7 +116,15 @@ class Command(BaseCronJobCommand):
 
     def execute_job(self, *args, **options):
         max_days = options.get("max_days", 30)
-        as_of_date = timezone.localdate()
+        if max_days < 7:
+            # Such a look-back holds no overdue report, so the run would
+            # report "No overdue SPRs found" whatever is outstanding.
+            raise CommandError(
+                f"--max-days must be 7 or more (got {max_days}): no report "
+                "younger than 7 days is overdue, so a shorter look-back finds "
+                "nothing"
+            )
+        as_of_date = get_club_today()
         cutoff_date = as_of_date - timedelta(days=max_days)
 
         self.log_info(f"Checking for overdue SPRs from flights since {cutoff_date}")
@@ -129,7 +149,9 @@ class Command(BaseCronJobCommand):
                 self._log_dry_run(instructor, spr_data, resend)
                 continue
             try:
-                outcome = self._send_notification(instructor, spr_data, resend=resend)
+                outcome = self._send_notification(
+                    instructor, spr_data, max_days=max_days, resend=resend
+                )
             except ReminderNotAccepted as error:
                 refused.append(instructor)
                 # The primary key matches this line to the traceback that
@@ -208,8 +230,11 @@ class Command(BaseCronJobCommand):
             f"({escalation_summary}){channel}"
         )
 
-    def _send_notification(self, instructor, spr_data, resend=False):
+    def _send_notification(self, instructor, spr_data, max_days, resend=False):
         """Remind one instructor of their overdue SPRs, in-app and by e-mail.
+
+        ``max_days`` is the look-back ``spr_data`` was collected with; the
+        e-mail states it, and the age from which a report is ``FINAL``.
 
         Returns the outcome from ``deliver_spr_reminder`` and lets its
         ``ReminderNotAccepted`` propagate; ``execute_job`` collects those.
@@ -258,7 +283,7 @@ class Command(BaseCronJobCommand):
                 {
                     "student_name": spr["student"].full_display_name,
                     "flight_date": spr["flight_date"].strftime("%A, %B %d, %Y"),
-                    "days_overdue": spr["days_overdue"],
+                    "days_outstanding": spr["days_outstanding"],
                 }
                 for spr in sprs
             ]
@@ -267,6 +292,9 @@ class Command(BaseCronJobCommand):
             "instructor_name": instructor.full_display_name,
             "escalation_groups": formatted_escalation_groups,
             "highest_urgency": highest_urgency,
+            "max_days": max_days,
+            # Never below 7: no younger report is listed.
+            "final_from_days": max(7, get_spr_final_from_days(max_days)),
             "club_name": config.club_name if config else "Soaring Club",
             "club_logo_url": get_absolute_club_logo_url(config),
             "instruction_reports_url": instruction_reports_url,

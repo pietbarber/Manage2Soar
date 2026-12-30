@@ -62,15 +62,15 @@
                             {% if escalation_groups.FINAL %}
                             <div style="margin: 0 0 30px 0; padding: 20px; background-color: #f8d7da; border-left: 5px solid #dc3545; border-radius: 4px;">
                                 <h3 style="margin: 0 0 15px 0; color: #721c24; font-size: 18px; font-weight: bold;">
-                                    🚨 FINAL NOTICE (30+ days overdue)
+                                    🚨 FINAL NOTICE (outstanding for {{ final_from_days }} or more days)
                                 </h3>
                                 <p style="margin: 0 0 15px 0; color: #721c24; font-size: 14px; font-weight: bold;">
-                                    No SPRs will be allowed after deadline:
+                                    These reports are in their last week of reminders; none is sent once a report is more than {{ max_days }} days old.
                                 </p>
                                 <ul style="margin: 0; padding: 0 0 0 20px; color: #721c24;">
                                     {% for spr in escalation_groups.FINAL %}
                                     <li style="margin: 0 0 10px 0; font-size: 15px; line-height: 1.5;">
-                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
                                     </li>
                                     {% endfor %}
                                 </ul>
@@ -81,12 +81,12 @@
                             {% if escalation_groups.URGENT %}
                             <div style="margin: 0 0 30px 0; padding: 20px; background-color: #fff3cd; border-left: 5px solid #fd7e14; border-radius: 4px;">
                                 <h3 style="margin: 0 0 15px 0; color: #856404; font-size: 18px; font-weight: bold;">
-                                    ⚠️ URGENT (25+ days overdue)
+                                    ⚠️ URGENT (outstanding for 25 or more days)
                                 </h3>
                                 <ul style="margin: 0; padding: 0 0 0 20px; color: #856404;">
                                     {% for spr in escalation_groups.URGENT %}
                                     <li style="margin: 0 0 10px 0; font-size: 15px; line-height: 1.5;">
-                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
                                     </li>
                                     {% endfor %}
                                 </ul>
@@ -97,12 +97,12 @@
                             {% if escalation_groups.WARNING %}
                             <div style="margin: 0 0 30px 0; padding: 20px; background-color: #fff3cd; border-left: 5px solid #ffc107; border-radius: 4px;">
                                 <h3 style="margin: 0 0 15px 0; color: #856404; font-size: 18px; font-weight: bold;">
-                                    ⚠️ WARNING (21+ days overdue)
+                                    ⚠️ WARNING (outstanding for 21 or more days)
                                 </h3>
                                 <ul style="margin: 0; padding: 0 0 0 20px; color: #856404;">
                                     {% for spr in escalation_groups.WARNING %}
                                     <li style="margin: 0 0 10px 0; font-size: 15px; line-height: 1.5;">
-                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
                                     </li>
                                     {% endfor %}
                                 </ul>
@@ -113,12 +113,12 @@
                             {% if escalation_groups.REMINDER %}
                             <div style="margin: 0 0 30px 0; padding: 20px; background-color: #d1ecf1; border-left: 5px solid #17a2b8; border-radius: 4px;">
                                 <h3 style="margin: 0 0 15px 0; color: #0c5460; font-size: 18px; font-weight: bold;">
-                                    📝 REMINDER (14+ days overdue)
+                                    📝 REMINDER (outstanding for 14 or more days)
                                 </h3>
                                 <ul style="margin: 0; padding: 0 0 0 20px; color: #0c5460;">
                                     {% for spr in escalation_groups.REMINDER %}
                                     <li style="margin: 0 0 10px 0; font-size: 15px; line-height: 1.5;">
-                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
                                     </li>
                                     {% endfor %}
                                 </ul>
@@ -129,12 +129,12 @@
                             {% if escalation_groups.NOTICE %}
                             <div style="margin: 0 0 30px 0; padding: 20px; background-color: #e7f3ff; border-left: 5px solid #0066cc; border-radius: 4px;">
                                 <h3 style="margin: 0 0 15px 0; color: #004085; font-size: 18px; font-weight: bold;">
-                                    📌 NOTICE (7+ days overdue)
+                                    📌 NOTICE (outstanding for 7 or more days)
                                 </h3>
                                 <ul style="margin: 0; padding: 0 0 0 20px; color: #004085;">
                                     {% for spr in escalation_groups.NOTICE %}
                                     <li style="margin: 0 0 10px 0; font-size: 15px; line-height: 1.5;">
-                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+                                        <strong>{{ spr.student_name }}</strong> on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
                                     </li>
                                     {% endfor %}
                                 </ul>

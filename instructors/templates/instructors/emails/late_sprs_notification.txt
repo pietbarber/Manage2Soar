@@ -8,38 +8,38 @@ Hello {{ instructor_name }},
 The following Student Progress Reports (SPRs) are overdue:
 
 {% if escalation_groups.FINAL %}
-🚨 FINAL NOTICE (30+ days overdue)
-No SPRs will be allowed after deadline:
+🚨 FINAL NOTICE (outstanding for {{ final_from_days }} or more days)
+These reports are in their last week of reminders; none is sent once a report is more than {{ max_days }} days old.
 {% for spr in escalation_groups.FINAL %}
-  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
 {% endfor %}
 
 {% endif %}
 {% if escalation_groups.URGENT %}
-⚠️ URGENT (25+ days overdue):
+⚠️ URGENT (outstanding for 25 or more days):
 {% for spr in escalation_groups.URGENT %}
-  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
 {% endfor %}
 
 {% endif %}
 {% if escalation_groups.WARNING %}
-⚠️ WARNING (21+ days overdue):
+⚠️ WARNING (outstanding for 21 or more days):
 {% for spr in escalation_groups.WARNING %}
-  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
 {% endfor %}
 
 {% endif %}
 {% if escalation_groups.REMINDER %}
-📝 REMINDER (14+ days overdue):
+📝 REMINDER (outstanding for 14 or more days):
 {% for spr in escalation_groups.REMINDER %}
-  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
 {% endfor %}
 
 {% endif %}
 {% if escalation_groups.NOTICE %}
-📌 NOTICE (7+ days overdue):
+📌 NOTICE (outstanding for 7 or more days):
 {% for spr in escalation_groups.NOTICE %}
-  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_overdue }} days ago)
+  - {{ spr.student_name }} on {{ spr.flight_date }} ({{ spr.days_outstanding }} days ago)
 {% endfor %}
 
 {% endif %}
