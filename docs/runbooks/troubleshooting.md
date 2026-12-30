@@ -586,6 +586,58 @@ curl -v https://ssc.manage2soar.com/ 2>&1 | grep -A 10 "SSL certificate"
 
 ---
 
+### 502 Bad Gateway from GKE Ingress
+
+**Symptom**: Ingress has an IP address and pods report healthy (2/2 READY), but
+all requests through the load balancer return `502 Bad Gateway`.
+
+**Diagnosis**:
+
+```bash
+# Check backend health status reported by the ingress
+kubectl describe ingress -n tenant-ssc
+
+# Test the pod directly — bypassing the load balancer
+curl -I http://<pod-ip>:8000/
+```
+
+If the direct pod request returns `301 Moved Permanently` instead of `200`,
+Django's SSL redirect is breaking the load balancer's health checks: the LB
+expects HTTP 200, receives a redirect, marks every backend UNHEALTHY, and the
+ingress returns 502 for all traffic. This usually appears after changes to
+HSTS/SSL settings or `SECURE_SSL_REDIRECT`.
+
+**Fix**:
+
+The Google Cloud Load Balancer terminates TLS, so Django should serve plain
+HTTP without redirecting:
+
+1. Set `SECURE_SSL_REDIRECT=False` in the deployment environment secret (the
+   `gke-deploy` Ansible role manages this).
+2. Keep the `/health/` endpoint (`utils.middleware.HealthCheckMiddleware` in
+   `utils/middleware.py`, registered in `MIDDLEWARE`) as a redirect-free
+   health check target; GKE health checks must receive HTTP 200, never a
+   redirect.
+3. Ensure the health check configuration points at `/health/` on port 8000
+   (see `infrastructure/k8s/backend-config.yaml.disabled` for the historical
+   BackendConfig reference used with classic ingress deployments).
+
+**Validate**:
+
+```bash
+# Through the ingress: HTTP/1.1 200 OK
+curl -I http://<ingress-ip>/
+
+# Health endpoint on the pod: 200 OK with body "OK"
+curl http://<pod-ip>:8000/health/
+```
+
+If the ingress keeps serving 502 after pods are healthy, delete and recreate
+the ingress to clear stale Network Endpoint Group (NEG) state, and verify the
+service name matches between the deployment and ingress configurations.
+
+---
+
 ## Performance Issues
 
 ### Slow Response Times
@@ -765,5 +817,5 @@ kubectl get cronjobs -n tenant-masa
 
 ---
 
-**Last Updated**: January 17, 2026  
+**Last Updated**: December 30, 2026  
 **Maintained By**: Infrastructure Team
