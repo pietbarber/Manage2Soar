@@ -221,9 +221,11 @@ class TestPublicationLanding:
         )
         assert response.status_code == 200
         content = response.content
-        # Positive control: the populated current-issue card really rendered,
-        # so the absence assertions below cannot pass on an empty page.
+        # Positive controls: the populated current-issue card and its summary
+        # branch really rendered, so the absence assertions below cannot pass
+        # on an empty page or a page missing the summary branch.
         assert b"December flying" in content
+        assert b"Month in review" in content
         for marker in (
             b"visual centerpiece",
             b"Sanitized-on-save",

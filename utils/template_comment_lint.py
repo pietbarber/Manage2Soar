@@ -15,13 +15,26 @@ importable so the regression tests in
 Run directly (``python3 utils/template_comment_lint.py``) it scans every
 git-tracked ``*.html`` template and exits nonzero on any violation.
 
-Known approximation: regions Django treats as literal -- ``{% verbatim %}``
-blocks, ``{% comment %}`` blocks and HTML comments -- are masked out before
-scanning, so a ``{#`` that only *looks* broken inside them is not flagged.
-Inside ``{% comment %}`` blocks and HTML comments the content never reaches
-the rendered page as developer commentary, so masking is exact; inside
-``{% verbatim %}`` the passthrough is intentional template text rather than
-a comment, so there is nothing to flag either.
+Known approximation: regions the scanner treats as literal -- ``{% verbatim %}``
+blocks, ``{% comment %}`` blocks, same-line ``{{ }}`` / ``{% %}`` tags and
+variables, and HTML comments (plain text to Django, hidden in browsers) --
+are masked out before scanning, so a ``{#`` that only *looks* broken inside
+them is not flagged. Inside ``{% comment %}``
+blocks the content never reaches the rendered page as developer commentary,
+so masking is exact; inside ``{% verbatim %}`` the passthrough is intentional
+template text rather than a comment; and inside tags and variables a ``{#``
+is data Django renders, not a comment.
+
+Two pathological interactions are not modeled (neither occurs in any tracked
+template): a ``-->`` inside a tag or variable literal within an HTML comment
+-- the rendered ``-->`` closes the HTML comment early in the browser, so a
+real leak there can be masked away, and the reverse mask order trades this
+for the opposite false negative; and a ``#}`` inside a same-line tag or
+variable literal within a ``{# ... #}`` comment -- Django's lexer ends the
+comment at that first ``#}``, so the unclosed shape is flagged as
+unterminated (fails safe by blocking the commit), while a closed shape such
+as ``{# note {% x == "#}" %} end #}`` passes the lint even though Django
+renders the text between the tag and the real closer.
 """
 
 from __future__ import annotations
@@ -38,9 +51,19 @@ from typing import NamedTuple
 _LITERAL_REGION_RES = (
     re.compile(r"\{%\s*verbatim\s*%\}.*?\{%\s*endverbatim\s*%\}", re.DOTALL),
     re.compile(r"\{%\s*comment\s*%\}.*?\{%\s*endcomment\s*%\}", re.DOTALL),
+    # Template tags and variables hold string literals that may contain
+    # ``{#``/``#}`` or ``<!--`` text (e.g. ``{{ "{#" }}``, ``{{ "<!--" }}``)
+    # which Django renders as data, not as a comment; masking same-line tags
+    # and variables avoids flagging them -- and, by masking before the HTML
+    # comment pattern below, stops such a literal from opening a bogus HTML
+    # comment region that would swallow a real leak. Order matters: block
+    # regions above must mask first.
+    re.compile(r"\{\{.*?\}\}"),
+    re.compile(r"\{%.*?%\}"),
     # HTML comments are invisible in the rendered page even when they contain
     # a broken inline comment (Django emits them as plain text), so they are
-    # not leaks and must not be flagged.
+    # not leaks and must not be flagged -- with the ``-->``-in-a-literal
+    # caveat documented in the module docstring.
     re.compile(r"<!--.*?-->", re.DOTALL),
 )
 
@@ -53,7 +76,11 @@ class Violation(NamedTuple):
 
 
 def _mask_literal_regions(text: str) -> str:
-    """Blank out verbatim/comment/HTML-comment regions, keeping newlines.
+    """Blank out the masked regions, keeping newlines.
+
+    Covers verbatim and comment blocks, same-line tags and variables, and
+    HTML comments (see ``_LITERAL_REGION_RES`` for the patterns and the
+    ordering rationale).
 
     Replacing each masked region character-by-character (newlines preserved)
     keeps every remaining offset -- and therefore every reported line number --
@@ -127,22 +154,48 @@ def tracked_html_files(root: Path) -> list[Path]:
             check=True,
             capture_output=True,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except OSError:
         print(
             f"template_comment_lint: git unavailable; falling back to a"
             f" directory walk under {root}",
             file=sys.stderr,
         )
-        skip = {"node_modules", ".git", "__pycache__", "staticfiles", "media"}
-        return sorted(
-            p
-            for p in root.rglob("*.html")
-            if not any(part in skip for part in p.relative_to(root).parts)
+    except subprocess.CalledProcessError as exc:
+        # Git is installed but the query failed (bad repo, permissions,
+        # safe.directory, ...): surface git's own diagnostic instead of
+        # mislabeling the failure "git unavailable".
+        stderr = (exc.stderr or b"").decode("utf-8", "replace").strip()
+        detail = f": {stderr}" if stderr else ""
+        print(
+            f"template_comment_lint: git ls-files failed"
+            f" (exit {exc.returncode}){detail}; falling back to a"
+            f" directory walk under {root}",
+            file=sys.stderr,
         )
-    # ``git ls-files -z`` emits raw NUL-separated paths; decode explicitly so
-    # results do not depend on the host locale.
-    names = out.stdout.decode("utf-8").split("\0")
-    return [root / name for name in names if name]
+    else:
+        # ``git ls-files -z`` emits raw NUL-separated paths; decode explicitly
+        # so results do not depend on the host locale.
+        names = out.stdout.decode("utf-8").split("\0")
+        return [root / name for name in names if name]
+    # Skips vendored/generated trees, roughly mirroring the pre-commit global
+    # exclude list. The git path above applies no such skips: a tracked file
+    # under these trees would be scanned, not skipped.
+    skip = {
+        "node_modules",
+        ".git",
+        "__pycache__",
+        "staticfiles",
+        "media",
+        ".venv",
+        "generated_avatars",
+        "tinymce",
+        "migrations",
+    }
+    return sorted(
+        p
+        for p in root.rglob("*.html")
+        if not any(part in skip for part in p.relative_to(root).parts)
+    )
 
 
 def _display_name(path: Path, root: Path) -> Path:
@@ -171,10 +224,23 @@ def main() -> int:
         return 1
     failed = False
     for path in files:
+        if not path.exists():
+            # ``git ls-files`` reports index entries; a file deleted in the
+            # working tree but not staged has nothing on disk to scan.
+            # Pre-commit stashes unstaged changes, so this only arises on
+            # direct runs; announce the skip rather than failing the commit.
+            print(
+                f"{_display_name(path, root)}: not on disk; skipped",
+                file=sys.stderr,
+            )
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            print(f"{_display_name(path, root)}: cannot read template ({exc})")
+            print(
+                f"{_display_name(path, root)}: cannot read template ({exc})",
+                file=sys.stderr,
+            )
             failed = True
             continue
         for violation in scan_text(text):
