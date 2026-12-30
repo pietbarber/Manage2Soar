@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.urls import reverse
 
+from billing.exceptions import OverdrawNotConfirmed
 from billing.ledger_services import (
     BankBalance,
     account_balance,
@@ -539,7 +540,7 @@ def test_ledger_page_posts_to_chosen_account(client, treasurer, member, live):
     assert account_balance(account("110")) == D("1040.00")
 
 
-def reimburse(member, treasurer, amount="60", paid_from=None):
+def reimburse(member, treasurer, amount="60", paid_from=None, **kwargs):
     return post_member_reimbursement(
         actor=treasurer,
         date=TODAY(),
@@ -548,6 +549,7 @@ def reimburse(member, treasurer, amount="60", paid_from=None):
         amount=amount,
         memo="Reimbursed overpayment",
         reference="Check 1042",
+        **kwargs,
     )
 
 
@@ -566,11 +568,36 @@ def test_reimbursement_pays_out_member_credit(treasurer, member, live):
     assert verify_books() == []
 
 
+def test_unconfirmed_overdraw_is_refused(treasurer, member, live):
+    payment(member, treasurer, "20", book_account=account("110"))
+
+    with pytest.raises(OverdrawNotConfirmed) as refused:
+        reimburse(member, treasurer, "50")
+
+    assert refused.value.balance_before == D("-20.00")
+    assert refused.value.balance_after == D("30.00")
+    assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REIMBURSEMENT).exists()
+
+
+def test_confirmed_overdraw_is_rechecked_when_the_balance_moves(
+    treasurer, member, live
+):
+    payment(member, treasurer, "20", book_account=account("110"))
+    confirmed = member_balance_after_reimbursement(member, "50")
+    charge(member, treasurer, "10")  # Lands after the treasurer confirmed.
+
+    with pytest.raises(OverdrawNotConfirmed) as refused:
+        reimburse(member, treasurer, "50", confirmed_balance_after=confirmed)
+
+    assert refused.value.balance_after == D("40.00")
+    assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REIMBURSEMENT).exists()
+
+
 def test_reimbursement_may_leave_member_owing(treasurer, member, live):
     payment(member, treasurer, "20", book_account=account("110"))
     assert member_balance_after_reimbursement(member, "50") == D("30.00")
 
-    journal = reimburse(member, treasurer, "50")
+    journal = reimburse(member, treasurer, "50", confirmed_balance_after=D("30"))
 
     assert get_balance(journal.member_entry.ledger) == D("30.00")
     assert account_balance(receivables()) == D("30.00")
@@ -582,7 +609,7 @@ def test_balance_after_reimbursement_without_a_ledger(member):
 
 
 def test_reimbursement_must_come_from_cash(treasurer, member, live):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="cash or bank"):
         reimburse(member, treasurer, paid_from=account("400"))
     assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REIMBURSEMENT).exists()
 

@@ -332,13 +332,21 @@ def account_edit(request, account_id=None):
     )
 
 
+# Largest BigAutoField primary key: a bigger number can't be a member, so
+# skip the lookup rather than rely on the database to find nothing.
+MAX_PK = 2**63 - 1
+
+
 def _reimbursement_initial(request):
     """Prefill the member, and their credit as the amount, from ``?member=``.
 
     The member ledger page links here this way.
     """
-    member_id = request.GET.get("member", "")
-    if not member_id.isdigit():
+    try:
+        member_id = int(request.GET.get("member", ""))
+    except ValueError:  # Not a number, including digit-like "²".
+        return {}
+    if not 0 < member_id <= MAX_PK:
         return {}
     member = Member.objects.filter(pk=member_id).first()
     if member is None:
@@ -376,7 +384,11 @@ ENTRY_FORMS = {
         "initial": _reimbursement_initial,
         "post": lambda actor, data: post_member_reimbursement(
             actor=actor,
-            **{k: v for k, v in data.items() if k != "confirm_overdraw"},
+            **{
+                k: v
+                for k, v in data.items()
+                if k not in {"confirm_overdraw", "overdraw_token"}
+            },
         ),
     },
     "income": {
@@ -402,7 +414,7 @@ def _record_entry(request, kind):
         try:
             entry = config["post"](request.user, form.cleaned_data)
         except ValidationError as exc:
-            form.add_error(None, exc.messages)
+            form.add_post_error(exc)
         else:
             messages.success(request, f"Posted journal entry #{entry.pk}.")
             return redirect("billing:journal_detail", entry_id=entry.pk)

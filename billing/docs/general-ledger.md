@@ -77,7 +77,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_journal_entry(actor, date, lines, memo, ...)` | The single write path. |
 | `post_expense`, `post_income`, `post_cash_transfer` | Plain-language wrappers used by the forms. |
 | `post_member_paid_expense(actor, date, member, expense_account, amount, memo, ...)` | A member paid a club bill out of pocket: credits their member ledger and posts Dr expense, Cr Member Receivables (that member) in one transaction. Requires Finances Setup. |
-| `post_member_reimbursement(actor, date, member, paid_from, amount, memo, ...)` | The club paid a member out of their balance: debits their member ledger and posts Dr Member Receivables (that member), Cr the cash account in one transaction. Paying more than their credit is allowed; `member_balance_after_reimbursement` lets the form warn first. Requires Finances Setup. |
+| `post_member_reimbursement(actor, date, member, paid_from, amount, memo, ...)` | The club paid a member out of their balance: debits their member ledger and posts Dr Member Receivables (that member), Cr the cash account in one transaction. Paying more than their credit is allowed only with `confirmed_balance_after` equal to the balance it would leave, checked under the books lock; otherwise it raises `OverdrawNotConfirmed` so the form can warn with fresh figures. Requires Finances Setup. |
 | `post_member_entry(entry, actor, account=None, reference="")` | Posts the books side of one member ledger entry. `billing/services.py` calls it for every new entry; see [Member ledger postings](#member-ledger-postings). |
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
@@ -385,7 +385,11 @@ use up.
 Their member ledger gets a matching $700 debit, bringing their balance back
 to zero. If the reimbursement is larger than the member's credit, the form
 warns that they will owe the club the difference and posts only once the
-treasurer ticks the box to confirm.
+treasurer ticks the box to confirm. The confirmation covers that member,
+amount and resulting balance only: changing the member or amount, a change to
+their balance that still leaves them owing, or waiting more than an hour
+brings a fresh warning. Former members still holding a credit can be
+reimbursed too.
 
 **A negative Member Receivables balance is not an error.** Receivables is an
 asset, so a positive balance means members owe the club. A negative balance

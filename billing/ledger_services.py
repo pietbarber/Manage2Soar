@@ -16,7 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 
-from billing.exceptions import ClubAccountingDisabledError
+from billing.exceptions import ClubAccountingDisabledError, OverdrawNotConfirmed
 from billing.models import (
     Account,
     BillingPeriod,
@@ -398,8 +398,8 @@ def member_balance_after_reimbursement(member, amount):
     """The member's balance once ``amount`` is paid out to them.
 
     Positive means the member owes the club; negative means the club still
-    owes the member. Use it to warn before a reimbursement leaves the member
-    owing the club.
+    owes the member. Forms use it for an early warning; the binding check is
+    the one ``post_member_reimbursement`` repeats under the books lock.
     """
     from billing.models import Ledger
     from billing.services import get_balance
@@ -420,6 +420,7 @@ def post_member_reimbursement(
     memo,
     reference="",
     internal_note="",
+    confirmed_balance_after=None,
 ):
     """Record cash the club paid a member out of their account balance.
 
@@ -428,8 +429,21 @@ def post_member_reimbursement(
     bank or cash account the money left. Both post together; reverse it from
     the member's ledger.
 
-    Paying out more than the member's credit is allowed; the form warns
-    first, using ``member_balance_after_reimbursement``.
+    Paying out more than the member's credit is allowed only when
+    ``confirmed_balance_after`` equals the balance the payout would leave.
+    That balance is read after taking the books lock, which ``post_entry``
+    and the other ``billing.services`` writers take first (see
+    ``_lock_books``), so a charge or another payout can't slip in between
+    the check and the posting.
+
+    Raises:
+        OverdrawNotConfirmed: The member would owe the club and the treasurer
+            did not confirm this exact balance, including when the balance
+            changed after they confirmed.
+        ValidationError: Club accounting is off
+            (``ClubAccountingDisabledError``), Finances Setup isn't done,
+            ``paid_from`` isn't a cash or bank account, the memo is blank,
+            the actor lacks billing access, or the date is in the future.
     """
     from billing.services import post_entry
 
@@ -444,6 +458,16 @@ def post_member_reimbursement(
             "Reimbursements must be paid from a cash or bank account."
         )
     memo = require_audit_text(memo, "memo")
+    lock_books()
+    amount = _money(amount)
+    after = member_balance_after_reimbursement(member, amount)
+    if after > 0 and after != confirmed_balance_after:
+        raise OverdrawNotConfirmed(
+            member=member,
+            amount=amount,
+            balance_before=after - amount,
+            balance_after=after,
+        )
     member_entry = post_entry(
         member=member,
         actor=actor,
@@ -477,6 +501,8 @@ DEFAULT_OFFSET_ROLES = {
     LedgerEntry.Kind.GUEST_PAYMENT_PENDING: Account.Role.GUEST_FLIGHT_REVENUE,
     LedgerEntry.Kind.PAYMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.GUEST_REMITTANCE: Account.Role.UNDEPOSITED_FUNDS,
+    # Reimbursements always name the account paid from; this default only
+    # applies if the books re-post one without it (sync_member_books).
     LedgerEntry.Kind.REIMBURSEMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.CREDIT: Account.Role.MEMBER_CREDITS,
     LedgerEntry.Kind.OPENING_BALANCE: Account.Role.GENERAL_FUND,
