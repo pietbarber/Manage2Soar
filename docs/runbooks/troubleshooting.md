@@ -586,55 +586,82 @@ curl -v https://ssc.manage2soar.com/ 2>&1 | grep -A 10 "SSL certificate"
 
 ---
 
-### 502 Bad Gateway from GKE Ingress
+### Load Balancer Health Check Failures (502/503 Behind the GKE Gateway)
 
-**Symptom**: Ingress has an IP address and pods report healthy (2/2 READY), but
-all requests through the load balancer return `502 Bad Gateway`.
+**Symptom**: Pods report healthy (2/2 READY), but requests through the load
+balancer fail — `503` / "no healthy upstream" on the current Gateway API
+stack, or `502 Bad Gateway` on legacy classic-Ingress deployments — and
+backends show `healthState: UNHEALTHY`.
 
 **Diagnosis**:
 
 ```bash
-# Check backend health status reported by the ingress
-kubectl describe ingress -n tenant-ssc
+# Gateway status and attached routes/policies
+kubectl describe gateway -n tenant-ssc
+kubectl get httproute,healthcheckpolicy -n tenant-ssc
+
+# Backend health as seen by the cloud load balancer
+gcloud compute backend-services list --format="table(name,healthChecks)"
+gcloud compute backend-services get-health <backend-service-name> --global
 
 # Test the pod directly — bypassing the load balancer
 curl -I http://<pod-ip>:8000/
+curl -I http://<pod-ip>:8000/health/
 ```
 
-If the direct pod request returns `301 Moved Permanently` instead of `200`,
-Django's SSL redirect is breaking the load balancer's health checks: the LB
-expects HTTP 200, receives a redirect, marks every backend UNHEALTHY, and the
-ingress returns 502 for all traffic. This usually appears after changes to
-HSTS/SSL settings or `SECURE_SSL_REDIRECT`.
+If a direct request to `/` returns `301 Moved Permanently` while `/health/`
+returns `200`, Django's SSL redirect is breaking the health checks: GKE
+creates health checks on path `/` by default, the check receives a redirect
+instead of HTTP 200, every backend is marked UNHEALTHY, and the load balancer
+returns 502/503 for all traffic. This usually appears after changes to HSTS/SSL
+settings or `SECURE_SSL_REDIRECT`. User traffic is unaffected by the redirect
+(it passes `X-Forwarded-Proto`, which `SECURE_PROXY_SSL_HEADER` in
+`manage2soar/settings.py` honours), so only the probes fail.
 
 **Fix**:
 
-The Google Cloud Load Balancer terminates TLS, so Django should serve plain
-HTTP without redirecting:
+The load balancer's health check must target `/health/`, which
+`utils.middleware.HealthCheckMiddleware` (`utils/middleware.py`, registered in
+`MIDDLEWARE`) serves with HTTP 200 and no redirect:
 
-1. Set `SECURE_SSL_REDIRECT=False` in the deployment environment secret (the
-   `gke-deploy` Ansible role manages this).
-2. Keep the `/health/` endpoint (`utils.middleware.HealthCheckMiddleware` in
-   `utils/middleware.py`, registered in `MIDDLEWARE`) as a redirect-free
-   health check target; GKE health checks must receive HTTP 200, never a
-   redirect.
-3. Ensure the health check configuration points at `/health/` on port 8000
-   (see `infrastructure/k8s/backend-config.yaml.disabled` for the historical
-   BackendConfig reference used with classic ingress deployments).
+1. The `gke-deploy` role applies a `HealthCheckPolicy` that sets
+   `requestPath: /health/` on the container port (`gke_container_port`,
+   default 8000) — see
+   `infrastructure/ansible/roles/gke-deploy/templates/k8s-healthcheckpolicy*.yml.j2`.
+   If the policy is missing, re-run the deploy with `--tags ingress`.
+2. If the policy cannot be applied right away, update the health check manually
+   (interim measure only — a later deploy may not restore it):
+
+   ```bash
+   gcloud compute health-checks update http <health-check-name> \
+     --global --request-path=/health/
+   ```
+
+3. Do **not** disable `SECURE_SSL_REDIRECT` as a workaround unless the health
+   check path cannot be changed: it is not templated by the `gke-deploy` role,
+   and hand-patching the environment secret is silently overwritten on the
+   next deploy. For a persistent override, add the key to `gke_extra_env` in
+   `group_vars/gcp_app/vars.yml` so the role renders it into the secret.
+
+Historical note: the original incident behind this section predates the
+Gateway API migration. The classic-Ingress `BackendConfig` artifact is kept
+for reference only — see the deprecation header in
+`infrastructure/k8s/backend-config.yaml.disabled`.
 
 **Validate**:
 
 ```bash
-# Through the ingress: HTTP/1.1 200 OK
-curl -I http://<ingress-ip>/
+# Backends return to HEALTHY within 30–60 seconds
+gcloud compute backend-services get-health <backend-service-name> --global
 
 # Health endpoint on the pod: 200 OK with body "OK"
 curl http://<pod-ip>:8000/health/
 ```
 
-If the ingress keeps serving 502 after pods are healthy, delete and recreate
-the ingress to clear stale Network Endpoint Group (NEG) state, and verify the
-service name matches between the deployment and ingress configurations.
+If the load balancer keeps returning 502/503 after backends are healthy,
+verify the service name matches between the deployment and Gateway/HTTPRoute
+configurations, and check the Gateway's attached policies with
+`kubectl describe gateway`.
 
 ---
 
