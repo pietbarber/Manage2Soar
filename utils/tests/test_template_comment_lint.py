@@ -60,14 +60,65 @@ def test_verbatim_block_with_lookalike_content_passes():
 
 
 def test_multiline_html_comment_passes():
-    # HTML comments are invisible in the rendered page, so they are not leaks.
+    # An HTML comment without a ``{#`` is unaffected by the check.
     assert scan_text("<!--\nstill a comment\n-->") == []
 
 
-def test_html_comment_wrapping_broken_inline_comment_passes():
-    # Django emits the whole region as plain text; the browser hides it
-    # inside the HTML comment, so nothing leaks to the rendered interface.
-    assert scan_text("<!-- {# a\nb #} -->") == []
+def test_html_comment_wrapping_broken_inline_comment_rejected():
+    # HTML comments are NOT skipped: the malformed inline comment ships in
+    # the HTTP response and page source (review finding on #1409), so it is
+    # a leak like any other.
+    violations = scan_text("<!-- {# a\nb #} -->")
+    assert len(violations) == 1
+    assert violations[0].line == 1
+
+
+def test_textarea_html_comment_with_broken_inline_comment_rejected():
+    # Inside a <textarea> the "HTML comment" is literal content: the comment
+    # delimiters and the whole broken inline comment are visible on the page.
+    text = "<textarea><!-- {# developer note\nleaks #} --></textarea>"
+    violations = scan_text(text)
+    assert len(violations) == 1
+    assert violations[0].line == 1
+
+
+def test_quoted_block_delimiters_in_variable_do_not_mask_leak():
+    # ``{{ "{% comment %}" }}`` renders the tag text as data: it must not be
+    # seen as a block opener that masks the real multiline leak below it
+    # (review finding on #1409). Same for the quoted ``endcomment`` closer.
+    text = (
+        '{{ "{% comment %}" }}\n'
+        "{# developer note\n"
+        "leaks #}\n"
+        '{{ "{% endcomment %}" }}'
+    )
+    violations = scan_text(text)
+    assert len(violations) == 1
+    assert violations[0].line == 2
+
+
+def test_named_verbatim_block_passes():
+    # ``{% verbatim tag %}`` ... ``{% endverbatim tag %}`` is documented
+    # Django syntax; its content is literal and must not be flagged.
+    text = "{% verbatim example %}\n{# multi\nline #}\n{% endverbatim example %}"
+    assert scan_text(text) == []
+
+
+def test_comment_block_with_note_passes():
+    # ``{% comment "note" %}`` with an optional note is documented Django
+    # syntax; its content is discarded and must not be flagged.
+    text = '{% comment "explains the example" %}\n{# looks broken\nbut is literal #}\n{% endcomment %}'
+    assert scan_text(text) == []
+
+
+def test_tag_inside_single_line_comment_does_not_open_block():
+    # The ``{% verbatim %}`` here is inside a well-formed single-line
+    # comment token, so it is comment text, not a live tag: a later real
+    # multiline leak must still be found (Django consumes the whole token).
+    text = "{# note {% verbatim %} #}\n{# real leak\nhere #}"
+    violations = scan_text(text)
+    assert len(violations) == 1
+    assert violations[0].line == 2
 
 
 def test_violation_after_masked_region_reports_original_line():
@@ -97,7 +148,8 @@ def test_multiple_violations_all_reported():
 
 
 def test_violation_around_masked_tag_still_found():
-    # Masking tags/variables must not hide real violations outside them.
+    # Consuming tags/variables as tokens must not hide real violations
+    # outside them.
     text = "{% if x %}\n{# broken\n#}\n{% endif %}"
     violations = scan_text(text)
     assert len(violations) == 1
@@ -105,8 +157,8 @@ def test_violation_around_masked_tag_still_found():
 
 
 def test_tag_literal_html_opener_does_not_mask_leak():
-    # A ``<!--`` inside a tag/variable literal is rendered as data; it must
-    # not open an HTML-comment region that swallows a real multiline leak.
+    # A ``<!--`` inside a tag/variable literal is rendered as data; it is
+    # plain text to the scanner and must not swallow a real multiline leak.
     text = 'x {{ "<!--" }} {# dev note\nspanning #} tail -->'
     violations = scan_text(text)
     assert len(violations) == 1

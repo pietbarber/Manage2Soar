@@ -15,57 +15,38 @@ importable so the regression tests in
 Run directly (``python3 utils/template_comment_lint.py``) it scans every
 git-tracked ``*.html`` template and exits nonzero on any violation.
 
-Known approximation: regions the scanner treats as literal -- ``{% verbatim %}``
-blocks, ``{% comment %}`` blocks, same-line ``{{ }}`` / ``{% %}`` tags and
-variables, and HTML comments (plain text to Django, hidden in browsers) --
-are masked out before scanning, so a ``{#`` that only *looks* broken inside
-them is not flagged. Inside ``{% comment %}``
-blocks the content never reaches the rendered page as developer commentary,
-so masking is exact; inside ``{% verbatim %}`` the passthrough is intentional
-template text rather than a comment; and inside tags and variables a ``{#``
-is data Django renders, not a comment.
+Known approximation: ``scan_text`` makes a single left-to-right pass that
+mirrors where Django's lexer finds token boundaries -- ``{# ... #}``,
+``{{ ... }}`` and ``{% ... %}`` tokens never span a newline, while
+``{% verbatim %}`` and ``{% comment %}`` blocks do. Both block forms accept
+arguments (``{% comment "note" %}``, ``{% verbatim tag %}``). Inside those
+two block forms, and inside any same-line tag or variable token, a ``{#`` is
+discarded content or literal data Django renders, and is not flagged.
 
-Two pathological interactions are not modeled (neither occurs in any tracked
-template): a ``-->`` inside a tag or variable literal within an HTML comment
--- the rendered ``-->`` closes the HTML comment early in the browser, so a
-real leak there can be masked away, and the reverse mask order trades this
-for the opposite false negative; and a ``#}`` inside a same-line tag or
-variable literal within a ``{# ... #}`` comment -- Django's lexer ends the
-comment at that first ``#}``, so the unclosed shape is flagged as
-unterminated (fails safe by blocking the commit), while a closed shape such
-as ``{# note {% x == "#}" %} end #}`` passes the lint even though Django
-renders the text between the tag and the real closer.
+HTML comments are deliberately NOT skipped: a broken inline comment inside
+``<!-- ... -->`` still ships in the HTTP response and page source -- and is
+literally visible inside ``<textarea>`` -- so it is reported like any other
+leak. Ordinary HTML comments without a ``{#`` are unaffected.
+
+Two small divergences from the engine remain (neither occurs in any tracked
+template): an unclosed ``{% verbatim %}`` / ``{% comment %}`` block is
+treated as open to end-of-file (Django raises TemplateSyntaxError at render
+time instead), and a nested same-name block is closed by the first matching
+closer.
 """
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
 
-# Regions whose contents are literal to the template engine and must not be
-# scanned for inline comments. Non-greedy so adjacent blocks mask
-# independently; DOTALL so blocks may span lines.
-_LITERAL_REGION_RES = (
-    re.compile(r"\{%\s*verbatim\s*%\}.*?\{%\s*endverbatim\s*%\}", re.DOTALL),
-    re.compile(r"\{%\s*comment\s*%\}.*?\{%\s*endcomment\s*%\}", re.DOTALL),
-    # Template tags and variables hold string literals that may contain
-    # ``{#``/``#}`` or ``<!--`` text (e.g. ``{{ "{#" }}``, ``{{ "<!--" }}``)
-    # which Django renders as data, not as a comment; masking same-line tags
-    # and variables avoids flagging them -- and, by masking before the HTML
-    # comment pattern below, stops such a literal from opening a bogus HTML
-    # comment region that would swallow a real leak. Order matters: block
-    # regions above must mask first.
-    re.compile(r"\{\{.*?\}\}"),
-    re.compile(r"\{%.*?%\}"),
-    # HTML comments are invisible in the rendered page even when they contain
-    # a broken inline comment (Django emits them as plain text), so they are
-    # not leaks and must not be flagged -- with the ``-->``-in-a-literal
-    # caveat documented in the module docstring.
-    re.compile(r"<!--.*?-->", re.DOTALL),
-)
+# ``{% verbatim %}`` / ``{% comment %}``` open a block whose content is
+# literal passthrough or discarded; map each opener to its closer name.
+# Arguments on either side (``{% comment "note" %}``,
+# ``{% verbatim tag %}`` ... ``{% endverbatim tag %}``) are accepted.
+_BLOCK_TAGS = {"verbatim": "endverbatim", "comment": "endcomment"}
 
 
 class Violation(NamedTuple):
@@ -75,23 +56,14 @@ class Violation(NamedTuple):
     message: str
 
 
-def _mask_literal_regions(text: str) -> str:
-    """Blank out the masked regions, keeping newlines.
+def _tag_name(inner: str) -> str:
+    """First word of a ``{% ... %}`` tag body.
 
-    Covers verbatim and comment blocks, same-line tags and variables, and
-    HTML comments (see ``_LITERAL_REGION_RES`` for the patterns and the
-    ordering rationale).
-
-    Replacing each masked region character-by-character (newlines preserved)
-    keeps every remaining offset -- and therefore every reported line number --
-    aligned with the original text.
+    Tolerates Django's whitespace-control markers (``{%-`` / `-%}``) and any
+    tag arguments; returns "" for an empty body.
     """
-    for pattern in _LITERAL_REGION_RES:
-        text = pattern.sub(
-            lambda m: "".join("\n" if ch == "\n" else " " for ch in m.group(0)),
-            text,
-        )
-    return text
+    body = inner.strip().lstrip("-").strip()
+    return body.split()[0] if body else ""
 
 
 def scan_text(text: str) -> list[Violation]:
@@ -102,40 +74,89 @@ def scan_text(text: str) -> list[Violation]:
     comment body and any stray ``#}`` later in the file are all rendered into
     the output as plain text. A ``{#`` with no ``#}`` anywhere after it is
     reported as unterminated; both forms leak developer text into the page.
+
+    The scan walks the source left to right, consuming tokens the way
+    Django's lexer does, so delimiters inside string literals (``{{
+    "{% comment %}" }}``) are data and never open or close a block. Only a
+    ``{#`` outside a verbatim/comment block can violate: block content is
+    literal or discarded. Violating openers are skipped just past the ``{#``
+    because the leaked text is plain text to Django, and real tokens later in
+    the file are still lexed.
     """
-    masked = _mask_literal_regions(text)
     violations: list[Violation] = []
+    open_blocks: list[str] = []  # open verbatim/comment block names
     pos = 0
-    while (start := masked.find("{#", pos)) != -1:
-        line_end = masked.find("\n", start)
-        if line_end == -1:
-            line_end = len(masked)
-        line_no = masked.count("\n", 0, start) + 1
-        if masked.find("#}", start + 2, line_end) != -1:
-            # Valid single-line inline comment.
-            pos = start + 2
+    n = len(text)
+    while pos < n:
+        start = text.find("{", pos)
+        if start == -1:
+            break
+        if text.startswith("{#", start):
+            line_end = text.find("\n", start)
+            if line_end == -1:
+                line_end = n
+            closer = text.find("#}", start + 2, line_end)
+            if not open_blocks and closer == -1:
+                closer_later = text.find("#}", start + 2)
+                line_no = text.count("\n", 0, start) + 1
+                if closer_later == -1:
+                    violations.append(
+                        Violation(
+                            line=line_no,
+                            message="unterminated inline comment '{#' (no closing '#}');"
+                            " it renders into the page verbatim",
+                        )
+                    )
+                else:
+                    violations.append(
+                        Violation(
+                            line=line_no,
+                            message="multiline inline comment '{# ... #}'; Django does not"
+                            " match inline comments across newlines, so it renders into the"
+                            " page -- use {% comment %} ... {% endcomment %}",
+                        )
+                    )
+            if closer != -1 and not open_blocks:
+                # Well-formed single-line comment: Django consumes the whole
+                # token, so step past its closer -- a ``{%`` or ``{{`` inside
+                # the comment is comment text, not a live tag.
+                pos = closer + 2
+            else:
+                # In-block content and leaking openers are plain text; resume
+                # scanning just past the opener.
+                pos = start + 2
             continue
-        closer_later = masked.find("#}", line_end)
-        if closer_later == -1:
-            violations.append(
-                Violation(
-                    line=line_no,
-                    message="unterminated inline comment '{#' (no closing '#}');"
-                    " it renders into the page verbatim",
-                )
-            )
-        else:
-            violations.append(
-                Violation(
-                    line=line_no,
-                    message="multiline inline comment '{# ... #}'; Django does not"
-                    " match inline comments across newlines, so it renders into the"
-                    " page -- use {% comment %} ... {% endcomment %}",
-                )
-            )
-        # Advance past the opener only: a later well-formed single-line
-        # comment on another line is still evaluated on its own.
-        pos = start + 2
+        if text.startswith("{{", start):
+            # Variable token; a same-line ``}}`` ends it. Its string literals
+            # may contain block delimiters, which must not be seen as tags.
+            # (No newline found means end-of-file, not "no closer".)
+            line_end = text.find("\n", start)
+            if line_end == -1:
+                line_end = n
+            end = text.find("}}", start + 2, line_end)
+            pos = end + 2 if end != -1 else start + 2
+            continue
+        if text.startswith("{%", start):
+            # Tag token; a same-line ``%}`` ends it (non-DOTALL, as in the
+            # lexer). Track verbatim/comment blocks by tag name so their
+            # arguments and whitespace-control markers are tolerated.
+            line_end = text.find("\n", start)
+            if line_end == -1:
+                line_end = n
+            end = text.find("%}", start + 2, line_end)
+            if end == -1:
+                pos = start + 2
+                continue
+            name = _tag_name(text[start + 2 : end])
+            if name in _BLOCK_TAGS:
+                open_blocks.append(name)
+            elif name == "endverbatim" and "verbatim" in open_blocks:
+                open_blocks.remove("verbatim")
+            elif name == "endcomment" and "comment" in open_blocks:
+                open_blocks.remove("comment")
+            pos = end + 2
+            continue
+        pos = start + 1
     return violations
 
 
