@@ -1,5 +1,15 @@
 # Claude Code Rules
 
+## Documentation and temporary files
+
+Follow [the contributor guide](CONTRIBUTING.md#documentation). Update existing docs for lasting changes.
+Apply its durable-records-vs-disposable-artifacts policy: durable resolution summaries
+(root cause, design rationale, validation) belong in a comment on the issue or PR that
+closed the work; disposable plans, handoffs, screenshots, and validation logs stay in the
+issue/PR discussion or, unless explicitly requested otherwise, in ignored `.agent-notes/`
+at the repo root. Never stage scratch files. Check `git status --short` and the staged
+diff before committing.
+
 ## Git Workflow — NEVER commit directly to main
 
 - **Always create a feature branch** before making any changes. Never commit or push directly to `main`.

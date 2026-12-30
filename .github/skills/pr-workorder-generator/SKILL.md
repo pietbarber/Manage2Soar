@@ -29,7 +29,7 @@ The downstream model is **not responsible** for interacting with GitHub or refre
    * Quote the reviewer request.
    * Explain the smallest code change that would satisfy the request.
    * Identify any tests likely needing updates.
-6. Produce a markdown document named `docs/ai-tasks/pr-review-workorder.md`.
+6. Create the ignored repository-root directory `.agent-notes/` if needed. Write the local work order to `.agent-notes/pr-review-workorder.md`.
 
 ## Required format of the generated work order
 

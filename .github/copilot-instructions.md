@@ -1,5 +1,12 @@
 # Copilot Instructions for Manage2Soar
 
+## Documentation and temporary files
+
+Follow [the contributor guide](../CONTRIBUTING.md#documentation). Update existing docs for lasting changes.
+Unless explicitly requested, keep plans, handoffs, issue summaries, screenshots,
+and validation logs in the response or ignored `.agent-notes/` at the repo root.
+Never stage scratch files. Check `git status --short` and the staged diff before committing.
+
 ## Project Overview
 - **Manage2Soar** is a Django 5.2.11 web application for soaring club management: members, gliders, badges, operations, analytics, and instruction.
 - Major apps: `members`, `logsheet`, `duty_roster`, `instructors`, `analytics`, `cms`, `knowledgetest`, `notifications`, `siteconfig`, `utils`.

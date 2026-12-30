@@ -1,11 +1,11 @@
 ---
 name: pr-execute-review-workorder
-description: Execute items from docs/ai-tasks/pr-review-workorder.md without GitHub interactions, commits, or pushes.
+description: Execute items from .agent-notes/pr-review-workorder.md without GitHub interactions, commits, or pushes.
 disable-model-invocation: true
 ---
 # Execute PR Review Work Order
 
-Read `docs/ai-tasks/pr-review-workorder.md` and execute it.
+Read `.agent-notes/pr-review-workorder.md` and execute it. If missing, report that the generator must run in this checkout first. Do not recreate it under `docs/`.
 If the file does not exist, is empty, or contains no work-order items, make no code changes and report the problem under blockers.
 
 Rules:
@@ -20,7 +20,7 @@ Rules:
 8. Do not resolve review threads.
 9. Do not request another Copilot review.
 10. Do not modify code outside what is required to complete a listed work-order item. Do not rename, reformat, or restructure code that a work-order item does not mention.
-11. Do not modify `docs/ai-tasks/pr-review-workorder.md` or any other file that is not required to implement a listed work-order item.
+11. Do not modify `.agent-notes/pr-review-workorder.md` or any other file that is not required to implement a listed work-order item.
 
 For each work-order item:
 If an item is blocked or ambiguous, do not guess. Skip that item, continue with the remaining items, and list it under blockers with the reason.

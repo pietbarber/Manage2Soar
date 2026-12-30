@@ -2,6 +2,25 @@
 
 We welcome contributions! This project is designed for soaring clubs worldwide to fork and customize for their needs.
 
+### Documentation
+
+Update the existing guide, runbook, or app reference when behavior changes.
+Add a page only when a lasting reader need has no suitable home. Link it from
+the relevant guide and check affected links when moving or retiring a page.
+
+Distinguish durable resolution records from disposable work artifacts:
+
+- **Durable resolution summaries** — root cause, design rationale, and
+  validation evidence for a fix or feature — belong in a comment on the issue
+  or pull request that closed the work, where they stay discoverable next to
+  the decision. Do not keep parallel copies of them under `docs/`.
+- **Disposable work artifacts** — task plans, review work orders, screenshots,
+  test logs, and intermediate findings — stay in the issue or pull request
+  discussion, or locally under ignored `.agent-notes/`, and are safe to delete
+  once the work merges.
+
+Git history preserves retired documents. Avoid maintaining a second issue archive.
+
 ### Quick Start for Contributors
 
 1. **Fork and clone** the repository
