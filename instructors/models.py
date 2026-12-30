@@ -507,15 +507,24 @@ class StudentProgressSnapshot(models.Model):
     instruction sessions.
 
     Rows are written by ``instructors.utils.update_student_progress_snapshot``;
-    do not edit them directly. It runs after an ``InstructionReport`` or
-    ``GroundInstruction`` is saved, and from the
-    ``backfill_student_progress_snapshot`` command. The parent is saved
-    before its score rows are written, so the views that record a flight
-    report or ground session (``fill_instruction_report`` and
-    ``log_ground_instruction``) call it again once they are (Issue #1257).
-    Scores saved anywhere else (for example in Django admin) are not picked
-    up until the next recompute, and deletions and fixture loads do not
-    trigger one.
+    do not edit them directly. The receivers in ``instructors.signals`` call
+    it after the commit of any transaction in which an ``InstructionReport``,
+    ``GroundInstruction``, ``LessonScore`` or ``GroundLessonScore`` was saved
+    or deleted through the ORM (Issue #1335), Django admin included. The
+    views that record a flight report or ground session
+    (``fill_instruction_report`` and ``log_ground_instruction``) also call it
+    inside their transaction (Issue #1257), and the
+    ``backfill_student_progress_snapshot`` command calls it for every active
+    member.
+
+    Writes that send no model signals leave the snapshot as it was until the
+    next recompute for that student: ``QuerySet.update()``, ``bulk_create``,
+    ``bulk_update`` and raw SQL. So do the ``loaddata`` command, a
+    recompute that failed (it is logged), and adding a ``TrainingLesson``
+    with ``far_requirement`` or ``pts_reference`` set or changing those
+    fields, which set the totals the fractions are measured against. Deleting a ``TrainingLesson``
+    cascades to its scores and so refreshes the students who had a score on
+    it, but not the other students, whose totals changed too.
     """
 
     student = models.OneToOneField(Member, on_delete=models.CASCADE)

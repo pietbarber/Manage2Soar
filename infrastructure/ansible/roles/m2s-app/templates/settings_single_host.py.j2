@@ -10,6 +10,7 @@ Keep this template in sync with manage2soar/settings_single_host.py. The
 settings contract test renders this template and fails when the two drift.
 """
 
+import json
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.messages import constants as messages
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from manage2soar.settings_env import is_testing
@@ -137,6 +139,7 @@ TEMPLATES = [
                 "social_django.context_processors.login_redirect",
                 "django.template.context_processors.static",
                 "django.template.context_processors.media",
+                "notifications.context_processors.notifications",
                 "cms.context_processors.footer_content",
                 "duty_roster.context_processors.instructor_pending_requests",
             ],
@@ -231,6 +234,18 @@ NEWSLETTER_STORAGE_ROOT = os.getenv(
         else "{{ m2s_newsletter_storage_root }}"
     ),
 )
+# Newsletter cutover redirects (issue #1235, PR 5): operator-set JSON object
+# mapping legacy CMS page slugs to newsletter app routes. Same semantics as
+# in manage2soar/settings.py; empty by default so legacy pages keep serving
+# until an operator opts in after the archive import is validated.
+try:
+    NEWSLETTER_CUTOVER_REDIRECTS = json.loads(
+        os.getenv("NEWSLETTER_CUTOVER_REDIRECTS") or "{}"
+    )
+except json.JSONDecodeError as exc:
+    raise ImproperlyConfigured(
+        f"NEWSLETTER_CUTOVER_REDIRECTS must be a JSON object: {exc}"
+    ) from exc
 STORAGES = {
     "stats_dumps": {
         "BACKEND": "manage2soar.storage_backends.PrivateStatsDumpFileSystemStorage",
@@ -474,6 +489,11 @@ TINYMCE_DEFAULT_CONFIG = {
     "pdf_external_proxy_url": PDF_EXTERNAL_PROXY_URL_FOR_CLIENT,
     "pdf_external_proxy_allowed_hosts": CMS_EXTERNAL_PDF_PROXY_ALLOWED_HOSTS,
     "pdf_external_sign_url": CMS_EXTERNAL_PDF_PROXY_SIGN_URL,
+    # Image uploads for the rich-text editors (including the newsletter
+    # masthead/summary editor, issue #1374) hit the members-only endpoint
+    # that saves into public media storage; kept in sync with settings.py.
+    "images_upload_url": "/members/tinymce-upload/",
+    "images_upload_credentials": True,  # include CSRF token
     "extended_valid_elements": (
         "iframe[src|width|height|frameborder|sandbox|referrerpolicy|loading|title|allow|allowfullscreen],"
         "div[class|style]"

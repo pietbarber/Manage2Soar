@@ -22,6 +22,17 @@ This repo has **git hooks and security checks** (bandit, black, isort, django-up
 - Follow the project's existing code style (black, isort already configured)
 - Ask before modifying sensitive files (settings, config, security-related)
 
+## Django template comments
+
+- Inline comments `{# ... #}` must stay on a single line. Django does not
+  match inline comments across newlines, so a multiline one renders into the
+  page HTML verbatim (issue #1409).
+- Use the block form `{% comment %} ... {% endcomment %}` for comments that
+  span lines. Never substitute HTML comments for developer comments — they
+  remain visible in page source.
+- Enforced by the `check-template-comments` pre-commit hook
+  (`utils/template_comment_lint.py`), which scans tracked templates.
+
 ## Command execution
 
 - Prefer Claude Code's Read, Edit, and Write tools over shell redirection.
@@ -47,3 +58,26 @@ This repo has **git hooks and security checks** (bandit, black, isort, django-up
 - Verify documentation against the implementation; do not invent guarantees.
 - Apply this convention to new code and code materially changed by the task.
   Do not rewrite unrelated documentation unless explicitly requested.
+
+## PR Quality Gates — REQUIRED
+
+Before requesting maintainer review, follow the pre-submission
+review requirements in CONTRIBUTING.md.
+
+Run:
+
+- `/pr-review-toolkit:review-pr`
+- `/review-loop`
+
+Address confirmed findings and validate the final revision.
+
+Do not mark a PR ready for review until the quality gates have
+been completed or the maintainer has explicitly accepted an
+exception.
+
+Include actual review results, test results, iteration counts,
+remaining concerns, and the reviewed commit SHA in the PR
+description.
+
+Do not substitute a self-review for an independent review
+agent. Never claim that a review tool ran when it did not.

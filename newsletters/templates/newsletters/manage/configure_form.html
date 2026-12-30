@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}{% if publication %}Edit{% else %}New{% endif %} newsletter publication{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:configure_list' %}">&laquo; Newsletter configuration</a>
+    </p>
+    <h1 class="mb-4">
+        <i class="bi bi-{% if publication %}gear{% else %}plus-circle{% endif %} me-2" aria-hidden="true"></i>{% if publication %}Edit publication: {{ publication.display_name }}{% else %}New publication{% endif %}
+    </h1>
+
+    <div class="card">
+        <div class="card-body p-4">
+            {% comment %} multipart: the optional masthead logo is a file upload. {% endcomment %}
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                {{ form.media }}
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger" role="alert">
+                        <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>{{ form.non_field_errors }}
+                    </div>
+                {% endif %}
+
+                {% comment %}
+                Fields are rendered explicitly for the row/col grid; the
+                shared _form_field.html partial handles labels, errors,
+                is-invalid styling, and the checkbox wrapper for enabled.
+                {% endcomment %}
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.page col="col-md-6" icon="bi-file-earmark-text" %}
+                    {% include "newsletters/manage/_form_field.html" with field=form.display_name col="col-md-6" icon="bi-type" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.logo col="col-md-6" icon="bi-image" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.intro_content icon="bi-text-align-left" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.enabled %}
+                </div>
+
+                <div class="d-flex gap-2 mt-4">
+                    <button type="submit" class="btn btn-primary">
+                        {% if publication %}Save changes{% else %}Create publication{% endif %}
+                    </button>
+                    <a href="{% url 'newsletters:configure_list' %}" class="btn btn-outline-secondary">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

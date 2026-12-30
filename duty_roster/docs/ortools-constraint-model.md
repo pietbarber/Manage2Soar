@@ -215,11 +215,15 @@ def get_percent(pref, role):
 
 **CP-SAT Formulation:**
 ```python
-DEFAULT_MAX = 8  # For members without DutyPreference
+# For members without DutyPreference: the site setting
+# SiteConfiguration.duty_default_max_assignments_per_month (default 8)
+default_max = get_default_max_assignments_per_month()
 
 for m in M:
     pref = prefs.get(m)
-    max_assignments = pref.max_assignments_per_month if pref else DEFAULT_MAX
+    monthly_rate = pref.max_assignments_per_month if pref else default_max
+    # Rate x months in the range, rounded up
+    max_assignments = calculate_assignment_cap(monthly_rate, month_span)
 
     # Sum all assignments for member m across all roles and days
     model.Add(
@@ -227,9 +231,9 @@ for m in M:
     )
 ```
 
-**Django ORM:** Query `DutyPreference.max_assignments_per_month` (default: 0, but treated as 8 in current logic)
+**Django ORM:** Query `DutyPreference.max_assignments_per_month` (model default: 2.00). For members without a `DutyPreference` row both schedulers use `SiteConfiguration.duty_default_max_assignments_per_month`.
 
-**Edge Case:** Current code uses `getattr(p, "max_assignments_per_month", 0)` which would disqualify if 0. Verify intent vs implementation.
+**Edge Case:** A cap of 0 means "never schedule". Such a member gets no decision variables (like a `dont_schedule` member), so the constraint above is never built for them. The legacy generator also disqualifies a member whose saved rate is 0.
 
 ---
 

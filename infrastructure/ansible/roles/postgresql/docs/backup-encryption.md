@@ -240,9 +240,11 @@ postgresql_backup_retention_days: 7
 ```bash
 cd infrastructure/ansible
 
-# Deploy PostgreSQL role with backup configuration
+# Deploy PostgreSQL role with backup configuration.
+# There is no backup-only tag: `postgresql` is the narrowest tag that reaches
+# the backup tasks, and it applies the whole postgresql role (see the note below).
 ansible-playbook -i inventory/gcp_database.yml playbooks/gcp-database.yml \
-  --tags postgresql,backup
+  --tags postgresql
 
 # Verify deployment
 ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
@@ -251,6 +253,28 @@ ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
 ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \
   -a "ls -lh /usr/local/bin/m2s-pg-backup.sh" --become
 ```
+
+> **Scope of `--tags postgresql`:** neither `playbooks/gcp-database.yml` nor the
+> `postgresql` role defines a `backup` tag. The backup tasks
+> (`roles/postgresql/tasks/backup.yml`) are included by the role when
+> `postgresql_backup_enabled` is true, and the playbook tags the whole role
+> `postgresql` (and `database`). The command above therefore applies the entire
+> role, not only the backup configuration: package installation, PostgreSQL
+> configuration and client authentication, database and user setup, and then
+> the backup tasks. In particular:
+>
+> - The role restarts PostgreSQL (handler `Restart PostgreSQL`) when the
+>   rendered `postgresql.conf.j2` or `pg_hba.conf.j2` template differs from
+>   what is on the server.
+> - The SSL tasks (`roles/postgresql/tasks/ssl.yml`) also run when
+>   `postgresql_ssl_enabled` is true.
+> - With `--tags postgresql`, the playbook's variable-validation `pre_tasks`
+>   (tagged only `configure`, through the play) and its `verify` post-tasks
+>   are skipped.
+>
+> Review the role's tasks and your inventory variables before running it
+> against a production database server. This command has not been verified
+> against a live server.
 
 ### Step 5: Test Backup
 
@@ -414,9 +438,10 @@ ansible-vault edit --vault-password-file ~/.ansible_vault_pass \
 
 # Replace vault_postgresql_backup_passphrase with new value
 
-# 3. Redeploy backup configuration
+# 3. Redeploy backup configuration (applies the whole postgresql role; see
+#    the scope note under "Step 4: Deploy Configuration")
 ansible-playbook -i inventory/gcp_database.yml playbooks/gcp-database.yml \
-  --tags postgresql,backup
+  --tags postgresql
 
 # 4. Test backup with new passphrase
 ansible -i inventory/gcp_database.yml gcp_database_servers -m shell \

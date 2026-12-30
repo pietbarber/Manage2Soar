@@ -660,7 +660,6 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "allow_towplane_rental",
                     "waive_tow_fee_on_retrieve",
                     "waive_rental_fee_on_retrieve",
-                    "redaction_notification_dedupe_minutes",
                 ),
                 "classes": ("collapse",),
             },

@@ -531,8 +531,10 @@ def test_refuses_to_mail_links_that_are_not_https(site_config, extra):
     assert mail.outbox == []
     assert result.error is not None
     assert result.error.startswith("Nothing was sent")
-    assert "http://club.example.org" in result.error
-    assert "https" in result.error
+    # Read from the configuration, not written out again: a bare URL literal
+    # on the left of "in" is reported by code scanning as a URL check.
+    assert site_config.canonical_url in result.error
+    assert "not https" in result.error
 
 
 @pytest.mark.django_db

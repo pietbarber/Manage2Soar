@@ -349,6 +349,8 @@ def _save_report_form_unless_stale(report_form, loaded_version):
 # GET: Presents a form for an existing or new InstructionReport
 #       for a student on a given date.
 # POST: Validates and saves report and associated LessonScores.
+#       With form_type=qualification ("Add Qualification Only") it assigns
+#       the posted qualification instead and saves no report.
 #
 # Parameters:
 # - student_id: Member PK of the student.
@@ -388,11 +390,34 @@ def fill_instruction_report(request, student_id, report_date):
     changed_report = None
     qualification_not_saved = False
 
-    if request.method == "POST":
+    # "Add Qualification Only" posts the qualification card by itself, with
+    # form_type=qualification: it assigns the qualification and files no
+    # report. When the card is invalid the page is built as for a GET, so the
+    # report form shows the stored report and not an empty one.
+    qualification_only = (
+        request.method == "POST" and request.POST.get("form_type") == "qualification"
+    )
+    can_assign_qualification = has_qualification_assignment_access(request.user)
+    submitted_qualification_form = None
+    if qualification_only:
+        if not can_assign_qualification:
+            raise PermissionDenied("Qualification assignment access is required.")
+        submitted_qualification_form = QualificationAssignForm(
+            request.POST, instructor=request.user, student=student
+        )
+        if submitted_qualification_form.is_valid():
+            submitted_qualification_form.save()
+            messages.success(request, "Qualification assigned successfully.")
+            return redirect(
+                "instructors:fill_instruction_report",
+                student_id=student.id,
+                report_date=report_date.isoformat(),
+            )
+        messages.error(request, "Please correct the qualification form errors.")
+
+    if request.method == "POST" and not qualification_only:
         # Track if this is an update to an existing report
-        if request.POST.get(
-            "qual_qualification"
-        ) and not has_qualification_assignment_access(request.user):
+        if request.POST.get("qual_qualification") and not can_assign_qualification:
             raise PermissionDenied("Qualification assignment access is required.")
         is_update = is_existing_report
         new_qualification = None  # Track newly awarded qualification
@@ -434,10 +459,11 @@ def fill_instruction_report(request, student_id, report_date):
                                 report=report, lesson=lesson, score=score
                             )
 
-                    # The report's post_save signal refreshed the progress
-                    # snapshot before these score rows existed (and, on an
-                    # edit, before the old ones were replaced). Refresh it
-                    # again now that they are final.
+                    # Refresh the progress snapshot now that the scores are
+                    # final, inside the transaction, so that a failure here
+                    # keeps none of the save. The receivers in
+                    # instructors.signals recompute it once more after the
+                    # commit (Issue #1335), to the same values.
                     update_student_progress_snapshot(student)
 
         if changed_report is not None:
@@ -541,7 +567,8 @@ def fill_instruction_report(request, student_id, report_date):
                 "There were errors in the form. Please review and correct them.",
             )
     else:
-        # GET: build empty form/formset (report may be None)
+        # GET, or an invalid "Add Qualification Only" post: build the
+        # form/formset from the stored report (report may be None)
         report_form = InstructionReportForm(instance=report)
         existing_scores = (
             dict(report.lesson_scores.values_list("lesson_id", "score"))
@@ -571,9 +598,13 @@ def fill_instruction_report(request, student_id, report_date):
         .select_related("qualification")
         .order_by("-date_awarded")
     )
-    qualification_form = QualificationAssignForm(
-        instructor=request.user, student=student
-    )
+    # Without assignment access there is no form, and the template then leaves
+    # out the qualification card and the "Add Qualification Only" button.
+    qualification_form = None
+    if can_assign_qualification:
+        qualification_form = submitted_qualification_form or QualificationAssignForm(
+            instructor=request.user, student=student
+        )
 
     # Get all qualifications for the dropdown
     all_qualifications = ClubQualificationType.objects.filter(
@@ -1089,9 +1120,10 @@ def log_ground_instruction(request):
                                 session=session, lesson=lesson, score=sc
                             )
 
-                    # The session's post_save signal refreshed the progress
-                    # snapshot before these score rows existed; refresh it
-                    # again now that they do.
+                    # Refresh the progress snapshot now that the scores
+                    # exist, inside the transaction. The receivers in
+                    # instructors.signals recompute it once more after the
+                    # commit (Issue #1335), to the same values.
                     if student:
                         update_student_progress_snapshot(student)
 
@@ -2649,11 +2681,13 @@ def needed_for_checkride(request, member_id):
         .distinct()
     )
 
-    # 7) Decide which block applies
+    # 7) Requirements of the two paragraphs of §61.109(f). The page shows a
+    # table for each, because which one applies depends on the applicant's
+    # heavier-than-air time, which is not recorded here.
     Metrics = namedtuple(
         "Metrics",
         [
-            "block",  # 'A' for <40h, 'B' for ≥40h
+            "block",  # 'A' for <40h of glider time recorded here, 'B' for ≥40h
             "total_hours",
             "total_flights",
             "total_time",
@@ -2661,49 +2695,42 @@ def needed_for_checkride(request, member_id):
             "solo_flights",
             "instr_recent",
             "instr_recent_dates",
-            "required",
+            "required",  # the requirements of ``block``
+            "required_under_40",  # paragraph (1), first table
+            "required_40_plus",  # paragraph (2), second table
         ],
     )
 
-    if total_hours >= 40:
-        # Block B: ≥40h heavier-than-air → need 10 solo flights + 3 recent training flights
-        required = {
-            "total_time": 3,  # need 3 h total glider time
-            "solo_flights": 10,
-            "instr_recent": 3,
-        }
-        metrics = Metrics(
-            block="B",
-            total_hours=total_hours,
-            total_flights=total_flights,
-            total_time=total_hours,  # current total time
-            solo_hours=solo_hours,
-            solo_flights=solo_flights,
-            instr_recent=instr_recent,
-            instr_recent_dates=instr_recent_dates,
-            required=required,
-        )
-
-    else:
-        # Block A: <40h → need 20 flights, incl 3 recent training; and 2h solo +10 launches
-        required = {
-            "total_time": 10,  # need 10 h total glider time
-            "total_flights": 20,
-            "instr_recent": 3,
-            "solo_hours": 2,
-            "solo_flights": 10,
-        }
-        metrics = Metrics(
-            block="A",
-            total_hours=total_hours,
-            total_flights=total_flights,
-            total_time=total_hours,  # current total time
-            solo_hours=solo_hours,
-            solo_flights=solo_flights,
-            instr_recent=instr_recent,
-            instr_recent_dates=instr_recent_dates,
-            required=required,
-        )
+    # (1) Under 40 h heavier-than-air: 10 h in gliders, 20 flights incl. 3
+    # recent training flights, and 2 h solo with 10 launches and landings.
+    required_under_40 = {
+        "total_time": 10,
+        "total_flights": 20,
+        "instr_recent": 3,
+        "solo_hours": 2,
+        "solo_flights": 10,
+    }
+    # (2) 40 h or more heavier-than-air: 3 h in gliders, 10 solo flights and
+    # 3 recent training flights.
+    required_40_plus = {
+        "total_time": 3,
+        "solo_flights": 10,
+        "instr_recent": 3,
+    }
+    block = "B" if total_hours >= 40 else "A"
+    metrics = Metrics(
+        block=block,
+        total_hours=total_hours,
+        total_flights=total_flights,
+        total_time=total_hours,  # current total time
+        solo_hours=solo_hours,
+        solo_flights=solo_flights,
+        instr_recent=instr_recent,
+        instr_recent_dates=instr_recent_dates,
+        required=required_40_plus if block == "B" else required_under_40,
+        required_under_40=required_under_40,
+        required_40_plus=required_40_plus,
+    )
 
     return render(
         request,
@@ -2754,12 +2781,27 @@ class CreateWrittenTestView(FormView):
 
     def get_form_kwargs(self):
         kw = super().get_form_kwargs()
-        preset_key = self.request.GET.get("preset")
-        if preset_key:
-            kw["preset"] = get_presets().get(preset_key.upper())
-        else:
-            kw["preset"] = None
+        kw["preset"] = self._find_preset(self.request.GET.get("preset"))
         return kw
+
+    @staticmethod
+    def _find_preset(name):
+        """Return the weights of the preset called ``name``, or ``None``.
+
+        The page links each preset by its stored name, so that is tried
+        first. A name that differs only in case is accepted as well, which
+        keeps hand-typed and older links working.
+        """
+        if not name:
+            return None
+        presets = get_presets()
+        if name in presets:
+            return presets[name]
+        wanted = name.casefold()
+        for preset_name, weights in presets.items():
+            if preset_name.casefold() == wanted:
+                return weights
+        return None
 
     def get_context_data(self, **ctx):
         ctx = super().get_context_data(**ctx)

@@ -601,7 +601,7 @@ time curl -I https://ssc.manage2soar.com/
 kubectl top pods -n tenant-ssc
 
 # Check database query performance
-kubectl exec -n tenant-ssc deployment/django-app-ssc -- \
+kubectl exec -i -n tenant-ssc deployment/django-app-ssc -- \
   python manage.py shell << 'EOF'
 from django.db import connection
 from django.db import reset_queries

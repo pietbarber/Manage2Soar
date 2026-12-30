@@ -46,7 +46,9 @@ class BaseCronJobCommand(BaseCommand):
         if self.dry_run:
             self.log_info("📝 Skipping lock acquisition for dry run")
         elif not self.acquire_lock():
-            return  # Graceful exit if another pod is running
+            # The job did not run: exit non-zero so the scheduler does not
+            # record a success. The holder may be a killed pod.
+            raise CommandError(...)
 
         try:
             start_time = timezone.now()
@@ -73,7 +75,7 @@ Uses PostgreSQL's atomic operations:
 ### Lock Acquisition Process
 1. Generate unique pod identifier (hostname + process ID)
 2. Attempt atomic lock creation with expiration time
-3. If lock exists and hasn't expired, exit gracefully
+3. If lock exists and hasn't expired, do not execute the job and exit non-zero (`CommandError`, "did not run")
 4. If lock is expired, clean up and retry acquisition
 5. Execute job only after successful lock acquisition
 
@@ -84,7 +86,7 @@ Uses PostgreSQL's atomic operations:
 
 ### Failure Handling
 - **Pod crash**: Lock expires automatically (max_execution_time)
-- **Database unavailable**: Fail fast, don't execute job
+- **Database unavailable**: Fail fast, don't execute job, exit non-zero (`CommandError`)
 - **Job failure**: Still release lock to prevent deadlock
 
 ## ✅ COMPLETED Implementation
@@ -118,7 +120,7 @@ Uses PostgreSQL's atomic operations:
 
 ### 🕒 Active Production Schedule
 - **Daily 6:00 AM UTC**: Pre-op duty emails (for next day) ✅ **DEPLOYED**
-- **Daily 7:00 AM UTC**: Pending SPR reminder digest for the most recent finalized flying day with pending SPRs (may fall back to an older finalized day within `--max-days`) ✅ **CONFIGURED**
+- **Daily 7:00 AM UTC**: Pending SPR reminder digest for the most recent finalized flying day that still has an instructor to remind (may fall back to an older finalized day within `--max-days`) ✅ **CONFIGURED**
 - **Daily 8:00 AM UTC**: Aging logsheet notifications ✅ **DEPLOYED**
 - **Weekly Sunday 9:00 AM UTC**: Maintenance digest ✅ **DEPLOYED**
 - **Weekly Monday 10:00 AM UTC**: Late SPR notifications ✅ **DEPLOYED**
@@ -129,7 +131,7 @@ Uses PostgreSQL's atomic operations:
 
 ### 📊 Recent Production Metrics
 - **Aging Logsheets**: Found 1 logsheet (11 days old), notified Todd Morris & Bob Alexander
-- **Pending SPR Reminders**: Consolidates same-day missing reports into one email per instructor after the flying day closes
+- **Pending SPR Reminders**: Consolidates same-day missing reports into one notification per instructor, plus an email when the instructor has an address, after the flying day closes
 - **Late SPRs**: Checked 34 instructional flights, no overdue SPRs found
 - **Duty Delinquents**: Found 19 delinquent members, notifications sent to 4 Member Managers only
 - **Notification Cleanup**: New monthly job to purge notifications older than 60 days (both dismissed and undismissed)
@@ -150,6 +152,7 @@ Use this checklist when adding or modifying scheduled jobs so UTC date-boundary 
 
 Completed (club-local helper based):
 - [x] `instructors/management/commands/notify_pending_sprs.py`
+- [x] `instructors/management/commands/notify_late_sprs.py`
 - [x] `instructors/management/commands/send_instructor_summary_emails.py`
 - [x] `duty_roster/management/commands/expire_ad_hoc_days.py`
 - [x] `duty_roster/management/commands/expire_past_swap_requests.py`
@@ -160,7 +163,6 @@ Completed (club-local helper based):
 - [x] `billing/management/commands/send_obligation_reminders.py`
 
 Remaining (still using UTC/server date anchors):
-- [ ] `instructors/management/commands/notify_late_sprs.py`
 - [ ] `instructors/management/commands/notify_aging_logsheets.py`
 
 Not a production scheduler target (sample/dev tooling):

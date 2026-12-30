@@ -77,6 +77,8 @@ from cms.pdf_proxy import (
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.utils import is_active_member
+from newsletters.authorization import can_manage_newsletters
+from newsletters.cutover import resolve_cutover_redirect
 from siteconfig.turnstile_crypto import TurnstileCredentialError, get_turnstile_secret
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.ip_utils import get_client_ip as _get_client_ip  # Issue #1110: shared helper
@@ -183,6 +185,16 @@ def cms_page(request, **kwargs):
     # Supports up to MAX_CMS_DEPTH levels of nesting (Issue #596)
     debug_logger = logging.getLogger("cms.debug")
     path_str = kwargs.get("path", "")
+    # Newsletter cutover (issue #1235, PR 5): slugs listed in
+    # NEWSLETTER_CUTOVER_REDIRECTS 302 to the newsletter app once the import
+    # is validated. Unmapped slugs, malformed entries, missing/disabled
+    # publications, and requesters the legacy page's own access rules keep
+    # out all fall through to the legacy page below -- the rollback and
+    # privacy paths -- so this hook can never take a legacy page offline by
+    # accident or widen a legacy restriction.
+    cutover_redirect = resolve_cutover_redirect(path_str, request)
+    if cutover_redirect is not None:
+        return cutover_redirect
     slugs = [s for s in path_str.split("/") if s]
     debug_logger.debug(f"cms_page: slugs={slugs}")
     if not slugs:
@@ -279,6 +291,18 @@ def cms_page(request, **kwargs):
     )
     has_documents = bool(pdf_documents)
 
+    # Precomputed wiring for the shared cms/includes/pdf_viewer.html template.
+    # Container IDs are built here because Django templates cannot
+    # concatenate strings inside an {% include %} tag.
+    document_viewers = [
+        {
+            "doc": doc,
+            "pdf_url": reverse("cms:document_pdf", args=[doc.pk]),
+            "container_id": f"pdfContainer{index}",
+        }
+        for index, doc in enumerate(pdf_documents, start=1)
+    ]
+
     # Get role information for the current page (avoiding template database queries)
     # role_permissions are already prefetched from the page traversal loop
     page_required_roles = get_role_display_names(page) if not page.is_public else []
@@ -292,7 +316,9 @@ def cms_page(request, **kwargs):
         "subpages": subpages,
         "breadcrumbs": breadcrumbs,
         "has_documents": has_documents,
-        "pdf_documents": pdf_documents,
+        # Only the precomputed document_viewers wiring is passed: templates
+        # consume that list, never the raw pdf_documents queryset.
+        "document_viewers": document_viewers,
         "page_has_role_restrictions": page.has_role_restrictions(),
         "page_required_roles": page_required_roles,
         "can_edit_page": can_edit,
@@ -1314,16 +1340,23 @@ def edit_cms_page(request, page_id):
         form = CmsPageForm(instance=page)
         formset = DocumentFormSet(instance=page)
 
-    return render(
-        request,
-        "cms/edit_page.html",
-        {
-            "form": form,
-            "formset": formset,
-            "page": page,
-            "page_title": f"Edit Page: {page.title}",
-        },
-    )
+    context = {
+        "form": form,
+        "formset": formset,
+        "page": page,
+        "page_title": f"Edit Page: {page.title}",
+    }
+    # Newsletter management entry (issue #1235): shown only when this page
+    # anchors a publication AND the user passes the narrow newsletter
+    # check. Generic CMS edit rights (and legacy officer roles) grant
+    # nothing here, so directors who can edit the page must not see the link.
+    publication = getattr(page, "newsletter_publication", None)
+    if publication is not None and can_manage_newsletters(request.user, publication):
+        context["newsletter_management_url"] = reverse(
+            "newsletters:manage_issue_list", args=[publication.pk]
+        )
+
+    return render(request, "cms/edit_page.html", context)
 
 
 @active_member_required

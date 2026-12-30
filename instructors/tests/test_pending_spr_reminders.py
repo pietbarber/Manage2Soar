@@ -350,17 +350,17 @@ def test_notify_pending_sprs_skips_fully_notified_date_and_falls_back_to_older(
     DEFAULT_FROM_EMAIL="noreply@test.com",
     SITE_URL="https://test.manage2soar.com",
 )
-def test_notify_pending_sprs_skips_emailless_date_and_falls_back_to_older(
+def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
     site_config, airfield, student_one
 ):
-    """If the most recent finalized date only has pending SPRs for instructors
-    without an email address, the command should skip that date and fall back
-    to an older date whose instructors *do* have an email address.
+    """An instructor without an email address still gets the in-app reminder,
+    and once they have it their date no longer holds back an older one.
 
     Scenario:
       - newer_date (2 days ago): pending SPR for an email-less instructor
       - older_date (4 days ago): pending SPR for an instructor with an email
-      → command should email for older_date, skipping newer_date entirely
+      → the first run handles newer_date: an in-app notification, no email
+      → the second run falls back to older_date and emails that instructor
     """
     from django.utils import timezone
 
@@ -408,13 +408,26 @@ def test_notify_pending_sprs_skips_emailless_date_and_falls_back_to_older(
 
     call_command("notify_pending_sprs")
 
-    # Should email for older_date only (newer_date's instructor has no email)
-    assert len(mail.outbox) == 1, (
-        "Expected one email for older_date; newer_date should have been skipped "
-        "because its instructor has no email address"
-    )
+    # newer_date is handled first: its instructor has no email address, so
+    # they get the notification alone.
+    assert len(mail.outbox) == 0
+    assert Notification.objects.filter(
+        user=emailless_instructor, message__contains=newer_date.isoformat()
+    ).exists()
+
+    call_command("notify_pending_sprs")
+
+    # With newer_date fully notified, the next run reaches older_date.
+    assert len(mail.outbox) == 1
     assert older_date.strftime("%B %d, %Y") in mail.outbox[0].subject
     assert mail.outbox[0].to == [emailable_instructor.email]
+    assert (
+        Notification.objects.filter(
+            user=emailless_instructor,
+            message__contains="pending Student Progress Report",
+        ).count()
+        == 1
+    )
 
 
 @pytest.mark.django_db

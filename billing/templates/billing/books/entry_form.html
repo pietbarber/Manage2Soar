@@ -13,7 +13,8 @@
     <div class="card-body">
       {% csrf_token %}
       {% include "billing/books/_form_errors.html" %}
-      {% for field in form %}{% include "billing/books/_field.html" %}{% endfor %}
+      {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+      {% for field in form.visible_fields %}{% include "billing/books/_field.html" %}{% endfor %}
       <button class="btn btn-primary" type="submit">Post</button>
     </div>
   </form>

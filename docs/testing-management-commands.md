@@ -117,6 +117,7 @@ def test_force_option(self):
 
 ```python
 from utils.models import CronJobLock
+from django.core.management.base import CommandError
 from django.db import IntegrityError
 
 class LockingTest(TransactionTestCase):
@@ -128,11 +129,9 @@ class LockingTest(TransactionTestCase):
             expires_at=timezone.now() + timedelta(hours=1)
         )
 
-        out = StringIO()
-        call_command('my_cronjob_command', stdout=out)
-
-        # Should exit without executing
-        self.assertIn('already running', out.getvalue())
+        # The job is not executed and the command exits non-zero
+        with self.assertRaisesMessage(CommandError, 'did not run'):
+            call_command('my_cronjob_command', stdout=StringIO())
 
     def test_expired_lock_is_replaced(self):
         # Create an expired lock
@@ -242,7 +241,7 @@ class IntegrationTest(TransactionTestCase):
 - Test empty result set
 
 ### 2. Late SPR Command Tests  
-- Test 7/14/21/25/30 day intervals
+- Test the 7/14/21/25-day levels and FINAL in the last 7 days of the look-back
 - Test escalating notification content
 - Test instructor identification
 - Test multiple overdue reports per instructor
@@ -256,17 +255,23 @@ class IntegrationTest(TransactionTestCase):
 ### 4. Lock Management Tests
 - Test concurrent execution prevention
 - Test lock expiration handling
-- Test graceful failure on lock conflicts
+- Test that a lock conflict raises `CommandError` and does not execute the job
 - Test lock cleanup
 
 ## Running Tests
 
 ```bash
-# Run all command tests
-python manage.py test --pattern="test_*command*"
+# Run the notification command tests and other command test modules
+pytest utils/tests/test_notification_commands.py \
+       duty_roster/tests/test_duty_delinquents_command.py \
+       logsheet/tests/test_update_flight_costs_command.py
 
-# Run specific command tests
-python manage.py test app.tests.test_my_command
+# Run one test class, or one test, from a module
+pytest utils/tests/test_notification_commands.py::TestAgingLogsheetsCommand
+pytest utils/tests/test_notification_commands.py::TestLateSPRsCommand::test_escalation_levels
+
+# List the tests a selection would run, without running them
+pytest --collect-only -q utils/tests/test_notification_commands.py
 
 # Run with coverage
 pytest --cov=utils.management.commands --cov=app.management.commands

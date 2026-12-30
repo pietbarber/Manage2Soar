@@ -29,6 +29,13 @@ hand.
 | Force-copy images over existing objects | `bash loaddata/badges-demo/import_badges_demo.sh --overwrite-images` |
 | Copy images from a non-default source prefix | `bash loaddata/badges-demo/import_badges_demo.sh --source-prefix masa` |
 
+> **Where these commands run:** the paths above are relative to a checkout of
+> this repository. The application image built from this repo's `Dockerfile`
+> does not contain `loaddata/` (`.dockerignore` excludes it), so
+> `/app/loaddata/badges-demo/` is not present in a tenant pod running
+> that image. To import into a tenant, stage the directory into the pod as
+> shown in Step 2.
+
 ## What "badges" is
 
 The club's badge catalog is modeled by a single model in the `members` app.
@@ -139,11 +146,12 @@ feature-branch + PR flow (NEVER commit to main).
 
 ## Step 2 — Import into an empty target tenant
 
-The deployed image may not ship this repo's `loaddata/` tree, so copy the
-seed into the target pod first, then run it from the copied location:
+The application image does not contain this repo's `loaddata/` tree
+(`.dockerignore` excludes it), so copy the seed into the target pod first,
+then run it from the copied location:
 
 ```bash
-NS=tenant-<newclub>
+NS="tenant-<newclub>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
       | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 \
       | sed -E 's#^pods?/##')
@@ -195,13 +203,29 @@ rollback reads the fixture from `/tmp/bseed` — if you already removed it
 (see Step 2), copy the seed back into the pod first.
 
 ```bash
-NS=tenant-<newclub>
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=<app-pod>
 
 # 1) Make sure the seed fixture is present in the pod (no-op if already there).
 kubectl cp "loaddata/badges-demo" "$NS/$POD:/tmp/bseed" -c django
 
-# 2) Delete the badge rows (and any member->badge links) the import created.
+# 2) Read-only: confirm the namespace and pod, and see what would be deleted.
+echo "namespace=$NS pod=$POD"
+kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
+from members.models import Badge, MemberBadge
+import json
+pks = [o["pk"] for o in json.load(open("/tmp/bseed/members.Badge.json"))]
+print(MemberBadge.objects.filter(badge_id__in=pks).count(), Badge.objects.filter(pk__in=pks).count())
+'
+```
+
+Stop here and review the counts. Run the next block only if they are what you
+expect for the tenant printed above. It uses the `NS` and `POD` values set in
+the block above, so run it in the same shell.
+
+```bash
+# 3) Destructive: delete the badge rows (and any member->badge links) the import created.
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from members.models import Badge, MemberBadge
 import json
@@ -210,7 +234,7 @@ print("deleting", MemberBadge.objects.filter(badge_id__in=pks).delete())
 print("deleting", Badge.objects.filter(pk__in=pks).delete())
 '
 
-# 3) Now safe to clean up the copied seed.
+# 4) Now safe to clean up the copied seed.
 kubectl exec -n "$NS" -c django "$POD" -- rm -rf /tmp/bseed
 ```
 

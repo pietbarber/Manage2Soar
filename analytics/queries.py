@@ -22,6 +22,7 @@ attributes of the module.
 """
 
 # --- IMPORTS ---
+import calendar
 from collections import defaultdict
 from datetime import date, timedelta
 from itertools import chain
@@ -357,14 +358,18 @@ def cumulative_flights_by_year(
     )
     instr_counts = {row["ops_year"]: row["n"] for row in instr_qs}
 
-    # Build cumulative arrays (1..365)
-    labels = list(range(1, 366))
-    data = {y: [0] * 365 for y in range(start_year, end_year + 1)}
+    # Build cumulative arrays (1..366). 31 December of a leap year is day
+    # 366; other years have no such day, so their last slot is None and the
+    # chart leaves a gap there.
+    labels = list(range(1, 367))
+    data: dict[int, list[int | None]] = {
+        y: [0] * 366 for y in range(start_year, end_year + 1)
+    }
     tmp = {}
 
     for row in per_day:
         y, d, n = row["y"], row["d"], row["n"]
-        if 1 <= d <= 365:
+        if 1 <= d <= 366:
             tmp.setdefault(y, {})
             tmp[y][d] = tmp[y].get(d, 0) + n
 
@@ -372,9 +377,11 @@ def cumulative_flights_by_year(
         running = 0
         arr = data[y]
         daymap = tmp.get(y, {})
-        for d in range(1, 366):
+        for d in range(1, 367):
             running += daymap.get(d, 0)
             arr[d - 1] = running
+        if not calendar.isleap(y):
+            arr[365] = None
 
     years = [y for y in range(start_year, end_year + 1) if totals.get(y, 0) > 0]
     return {
@@ -1255,7 +1262,7 @@ def time_of_day_operations(
     earliest_takeoff_by_day = []
     latest_landing_by_day = []
 
-    for julian_day in range(1, 366):  # 1-365
+    for julian_day in range(1, 367):  # 1-366; day 366 only in leap years
         day_data = daily_data[julian_day]
         if day_data["takeoffs"]:
             earliest_takeoff = min(day_data["takeoffs"])

@@ -24,10 +24,12 @@ controls what is shown, not what is stored.
   remain hidden.
 - Stale overdue-SPR suppression (hiding an overdue-SPR reminder when
   `instructors.utils.get_instructor_has_overdue_sprs` reports that the
-  instructor has none) applies on top of the window in both
+  instructor has none, counting from the club's local date) applies on top of the window in both
   display paths (Issue #1295). Both call
   `notifications.services.get_display_notifications`, which starts from
   `for_display` and leaves those reminders out. It changes no records either.
+  If the overdue check raises, the error is logged and the reminders are
+  shown.
 
 ## Display vs. retention
 

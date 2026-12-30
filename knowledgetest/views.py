@@ -826,10 +826,12 @@ class WrittenTestSubmitView(View):
                 # paragraph; creating a second row would violate the unique
                 # constraint and roll the whole submission back.
                 #
-                # The student's snapshot row is locked first, because saving
-                # the report refreshes the snapshot and the instructor's own
-                # save of this report (instructors.views) locks the two rows
-                # in that order; the other order here could deadlock.
+                # The student's snapshot row is locked first, so that this
+                # and the instructor's own save of this report
+                # (instructors.views) take turns. That view locks the two
+                # rows in this order, and every writer that takes both has
+                # to. The snapshot itself is recomputed after this
+                # transaction commits (instructors.signals).
                 lock_student_progress_snapshot(request.user)
                 (
                     report,

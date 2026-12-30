@@ -30,7 +30,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import IntegrityError, models
+from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Length
 from django.utils import timezone
 from tinymce.models import HTMLField
@@ -1086,9 +1086,11 @@ class CommercialRide(models.Model):
     def clean(self):
         """Validate that the ticket can be used for this flight.
 
-        ``save`` updates an available ticket before it validates, so the
-        checks on available tickets only take effect when validation runs
+        ``save`` links or redeems an available ticket before it calls this,
+        so the checks on available tickets take effect when validation runs
         without ``save``, for example from a form or the Django admin.
+        ``save`` makes the different-flight check itself, against the stored
+        ticket, before it changes the ticket.
 
         Raises:
             ValidationError: If the ticket is refunded, is already linked to
@@ -1134,26 +1136,66 @@ class CommercialRide(models.Model):
     def save(self, *args, **kwargs):
         """Update the ticket for this flight, then validate and save.
 
-        If the ticket is still available it is first pointed at this flight,
-        replacing any link to another flight: linked if the flight has not
-        launched, redeemed if it has. The ride is then validated and saved.
-        The ticket is saved before the ride is validated, so a ride that
-        fails validation can leave the ticket changed unless the caller wraps
-        the save in a transaction.
+        The ticket's stored status, flight and timestamps are read again
+        under a row lock, replacing those values on the ``ticket`` instance,
+        so the decision does not rest on a copy loaded earlier. An available
+        ticket that is linked to a different flight is then refused.
+        Otherwise an available ticket is pointed at this flight: linked if
+        the flight has not launched, redeemed if it has. The ride is then
+        validated and saved.
+
+        All of this runs in one transaction. If anything in it fails, the
+        stored ticket is left as it was and the ``ticket`` instance is put
+        back to the stored values, so the same ride can be corrected and
+        saved again.
+
+        Raises:
+            ValidationError: If the ticket is linked to a different flight,
+                or the ride or the ticket fails validation.
         """
-        if self.ticket.status == CommercialTicket.Status.AVAILABLE:
-            if self.flight.launch_time is None:
-                if self.ticket.flight_id != self.flight_id:
-                    self.ticket.flight = self.flight
-                    self.ticket.save()
-            else:
-                self.ticket.transition_to(
-                    CommercialTicket.Status.REDEEMED,
-                    flight=self.flight,
-                    allow_admin_override=True,
-                )
-        self.full_clean()
-        super().save(*args, **kwargs)
+        ticket = self.ticket
+        state_fields = ("status", "flight_id", "redeemed_at", "refunded_at")
+        stored = None
+        try:
+            with transaction.atomic():
+                if ticket.pk is not None:
+                    ticket.refresh_from_db(
+                        fields=["status", "flight", "redeemed_at", "refunded_at"],
+                        from_queryset=CommercialTicket.objects.select_for_update(),
+                    )
+                    stored = {name: getattr(ticket, name) for name in state_fields}
+
+                # clean() makes this check too, but only after the block
+                # below has pointed the ticket at this flight, when it can
+                # no longer fail.
+                if (
+                    ticket.status == CommercialTicket.Status.AVAILABLE
+                    and ticket.flight_id not in {None, self.flight_id}
+                ):
+                    raise ValidationError(
+                        {"ticket": "Ticket is already linked to a different flight."}
+                    )
+
+                if ticket.status == CommercialTicket.Status.AVAILABLE:
+                    if self.flight.launch_time is None:
+                        if ticket.flight_id != self.flight_id:
+                            ticket.flight = self.flight
+                            ticket.save()
+                    else:
+                        ticket.transition_to(
+                            CommercialTicket.Status.REDEEMED,
+                            flight=self.flight,
+                            allow_admin_override=True,
+                        )
+                self.full_clean()
+                super().save(*args, **kwargs)
+        except Exception:
+            # The transaction has rolled the ticket row back; make the
+            # instance agree with it again.
+            if stored is not None:
+                for name, value in stored.items():
+                    setattr(ticket, name, value)
+            raise
 
     def __str__(self):
         return f"Commercial ride {self.ticket.ticket_number} ({self.flight_id})"
@@ -1594,8 +1636,8 @@ class Logsheet(models.Model):
       grounding issue when it is overdue.
     - A 100-hour check is made for each glider flown that day that requires
       the inspection, using its ``initial_hours`` plus the flight time logged
-      up to this date. Its warning threshold is a literal 10 hours in the
-      code, not the constant.
+      up to this date. It uses the same ``MAINTENANCE_WARNING_HOURS``
+      warning threshold and grounds the glider when the inspection is overdue.
     - Each ``AircraftMeister`` of an aircraft with an unresolved issue on
       this logsheet gets an in-app notification, unless an identical
       undismissed one already exists.
@@ -1774,7 +1816,7 @@ class Logsheet(models.Model):
                 ) / Decimal(3600)
                 due = g.next_100hr_due
                 hours_to_due = due - cum_hours
-                if hours_to_due <= 10 and hours_to_due > 0:
+                if hours_to_due <= MAINTENANCE_WARNING_HOURS and hours_to_due > 0:
                     MaintenanceIssue.objects.get_or_create(
                         glider=g,
                         logsheet=self,
@@ -1894,7 +1936,10 @@ class TowplaneChargeScheme(models.Model):
 
     is_active = models.BooleanField(
         default=True,
-        help_text="If unchecked, falls back to global TowRate system",
+        help_text=(
+            "If unchecked, no tow price is calculated for this towplane's tows; "
+            "there is no fallback rate. Free and waived tows are still $0."
+        ),
         db_index=True,
     )
 
@@ -2550,9 +2595,10 @@ class MaintenanceIssue(models.Model):
     also raised automatically by ``Logsheet.save`` at finalization.
 
     ``save()`` overwrites ``report_date`` with the logsheet's date whenever a
-    logsheet is linked, and otherwise defaults it to the current date in UTC
-    (``timezone.now().date()``). The model does not require an aircraft; the
-    report form does.
+    logsheet is linked. Otherwise an empty ``report_date`` defaults to the
+    current date in the club's configured timezone (``get_club_today()``,
+    which is the UTC date when no timezone is configured) and a supplied one
+    is kept. The model does not require an aircraft; the report form does.
 
     Saving also notifies people through signals in ``logsheet/signals.py``:
     the aircraft's meisters when an issue is created (e-mail and in-app) or
@@ -2562,13 +2608,15 @@ class MaintenanceIssue(models.Model):
     """
 
     def save(self, *args, **kwargs):
-        from django.utils import timezone
+        # Imported here, as the other siteconfig imports in this module are.
+        from siteconfig.timezone_utils import get_club_today
 
-        # Set report_date to logsheet.log_date if available, else today
+        # Set report_date to logsheet.log_date if available, else the club's
+        # local date (not the UTC date, which differs around midnight).
         if self.logsheet and self.logsheet.log_date:
             self.report_date = self.logsheet.log_date
         elif not self.report_date:
-            self.report_date = timezone.now().date()
+            self.report_date = get_club_today()
         super().save(*args, **kwargs)
 
     glider = models.ForeignKey(

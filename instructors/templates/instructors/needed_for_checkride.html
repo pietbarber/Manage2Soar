@@ -45,10 +45,10 @@
     <tbody>
         <tr>
           <td class="text-end">Total Glider Flights</td>
-          <td>{{ flight_metrics.required.total_flights }}</td>
+          <td>{{ flight_metrics.required_under_40.total_flights }}</td>
           <td>{{ flight_metrics.total_flights }}</td>
           <td>
-            {% if flight_metrics.total_flights >= flight_metrics.required.total_flights %}
+            {% if flight_metrics.total_flights >= flight_metrics.required_under_40.total_flights %}
               ✅
             {% else %}
               ❌
@@ -57,10 +57,10 @@
         </tr>
         <tr>
           <td class="text-end">Training Flights Since {{ window_start }}</td>
-          <td>{{ flight_metrics.required.instr_recent }}</td>
+          <td>{{ flight_metrics.required_under_40.instr_recent }}</td>
           <td>{{ flight_metrics.instr_recent }}</td>
           <td>
-            {% if flight_metrics.instr_recent >= flight_metrics.required.instr_recent %}
+            {% if flight_metrics.instr_recent >= flight_metrics.required_under_40.instr_recent %}
               ✅
             {% else %}
               ❌
@@ -69,10 +69,10 @@
         </tr>
         <tr>
             <td class="text-end">Total Glider Flight Time (h)</td>
-            <td>{{ flight_metrics.required.total_time }}</td>
+            <td>{{ flight_metrics.required_under_40.total_time }}</td>
             <td>{{ flight_metrics.total_hours|floatformat:1 }}</td>
             <td>
-              {% if flight_metrics.total_hours >= flight_metrics.required.total_time %}
+              {% if flight_metrics.total_hours >= flight_metrics.required_under_40.total_time %}
                 ✅
               {% else %}
                 ❌
@@ -81,10 +81,10 @@
           </tr>
         <tr>
           <td class="text-end">Solo Flight Time (h)</td>
-          <td>{{ flight_metrics.required.solo_hours }}</td>
+          <td>{{ flight_metrics.required_under_40.solo_hours }}</td>
           <td>{{ flight_metrics.solo_hours|floatformat:1 }}</td>
           <td>
-            {% if flight_metrics.solo_hours >= flight_metrics.required.solo_hours %}
+            {% if flight_metrics.solo_hours >= flight_metrics.required_under_40.solo_hours %}
               ✅
             {% else %}
               ❌
@@ -93,10 +93,10 @@
         </tr>
         <tr>
           <td class="text-end">Solo Launches/Landings</td>
-          <td>{{ flight_metrics.required.solo_flights }}</td>
+          <td>{{ flight_metrics.required_under_40.solo_flights }}</td>
           <td>{{ flight_metrics.solo_flights }}</td>
           <td>
-            {% if flight_metrics.solo_flights >= flight_metrics.required.solo_flights %}
+            {% if flight_metrics.solo_flights >= flight_metrics.required_under_40.solo_flights %}
               ✅
             {% else %}
               ❌
@@ -126,10 +126,10 @@
     <tbody>
         <tr>
             <td class="text-end">Total Glider Flight Time (h)</td>
-            <td>{{ flight_metrics.required.total_time }}</td>
+            <td>{{ flight_metrics.required_40_plus.total_time }}</td>
             <td>{{ flight_metrics.total_hours|floatformat:1 }}</td>
             <td>
-              {% if flight_metrics.total_hours >= flight_metrics.required.total_time %}
+              {% if flight_metrics.total_hours >= flight_metrics.required_40_plus.total_time %}
                 ✅
               {% else %}
                 ❌
@@ -139,10 +139,10 @@
 
         <tr>
           <td class="text-end">Solo Flights</td>
-          <td>{{ flight_metrics.required.solo_flights }}</td>
+          <td>{{ flight_metrics.required_40_plus.solo_flights }}</td>
           <td>{{ flight_metrics.solo_flights }}</td>
           <td>
-            {% if flight_metrics.solo_flights >= flight_metrics.required.solo_flights %}
+            {% if flight_metrics.solo_flights >= flight_metrics.required_40_plus.solo_flights %}
               ✅
             {% else %}
               ❌
@@ -151,10 +151,10 @@
         </tr>
         <tr>
             <td class="text-end">Training Flights Since {{ window_start }}</td>
-            <td>{{ flight_metrics.required.instr_recent }}</td>
+            <td>{{ flight_metrics.required_40_plus.instr_recent }}</td>
             <td>{{ flight_metrics.instr_recent }}</td>
             <td>
-              {% if flight_metrics.instr_recent >= flight_metrics.required.instr_recent %}
+              {% if flight_metrics.instr_recent >= flight_metrics.required_40_plus.instr_recent %}
                 ✅
               {% else %}
                 ❌

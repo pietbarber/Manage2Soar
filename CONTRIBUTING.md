@@ -50,6 +50,54 @@ Git history preserves retired documents. Avoid maintaining a second issue archiv
 - Code formatting is automatically applied and enforced
 - Test coverage should be maintained or improved
 
+### Required Pre-Submission Review
+
+Before marking a pull request ready for maintainer review,
+contributors must complete the following quality gates:
+
+1. Run the relevant automated tests and pre-commit checks.
+2. Perform an independent review of the complete change.
+3. Address all confirmed actionable review findings.
+4. Repeat the review process until no actionable findings
+   remain, or explicitly document unresolved concerns.
+5. Validate the final revision after remediation.
+
+Contributors using Claude Code should execute:
+
+    /pr-review-toolkit:review-pr
+    /review-loop
+
+The review toolkit should run all applicable review agents,
+including test coverage and error-handling reviews where
+appropriate.
+
+For stacked pull requests, review each PR against its
+intended predecessor, and validate the complete integrated
+stack before requesting final maintainer approval.
+
+Contributors using other development tools may use an
+equivalent independent review and iterative remediation
+workflow, provided that the actual review process and its
+results are documented.
+
+Pull request descriptions must identify:
+
+- Review tools and agents used.
+- Number of review iterations.
+- Findings addressed.
+- Tests executed and their results.
+- Any remaining findings or validation limitations.
+- The final reviewed commit SHA.
+
+Do not claim that a review command or test has been executed
+unless it actually ran successfully.
+
+If a required review tool is unavailable, document the
+limitation and request a maintainer exception.
+
+These reviews supplement rather than replace maintainer
+review, security scanning, and automated testing.
+
 ### For Forkers
 
 This project is designed to be fork-friendly for other soaring clubs:

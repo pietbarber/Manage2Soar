@@ -21,6 +21,13 @@ does not depend on copying files around by hand.
 | **Import into an empty tenant (safe, recommended)** | `bash loaddata/knowledge-test-demo/import_knowledge_test_demo.sh` |
 | Force-load (upsert, **no delete**) | `bash loaddata/knowledge-test-demo/import_knowledge_test_demo.sh --force` |
 
+> **Where these commands run:** the paths above are relative to a checkout of
+> this repository. The application image built from this repo's `Dockerfile`
+> does not contain `loaddata/` (`.dockerignore` excludes it), so
+> `/app/loaddata/knowledge-test-demo/` is not present in a tenant pod running
+> that image. To import into a tenant, stage the directory into the pod as
+> shown in Step 2.
+
 ## What "the knowledge test bank" is
 
 The written-test engine is modeled by five models in the `knowledgetest` app.
@@ -147,11 +154,12 @@ The import script is **safe-by-default**. It:
 ### Recommended: run inside the target tenant's app pod
 
 ```bash
-NS=tenant-masa   # <-- target tenant
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
-# The deployed image does not always ship the repo's loaddata/ tree, so copy it in:
+# The application image does not contain loaddata/ (.dockerignore excludes it), so copy it in:
 kubectl cp "loaddata/knowledge-test-demo" "$NS/$POD:/tmp/kseed" -c django
 
 kubectl exec -n "$NS" -c django "$POD" -- \
@@ -210,10 +218,38 @@ Delete children before parents to respect FK constraints (the M2M through-table
 references both templates and questions).
 
 ```bash
-NS=tenant-masa
+# Set NS to the target tenant's namespace before running anything below.
+NS="tenant-<target>"
 POD=$(kubectl get pods -n "$NS" -o name | grep -E 'django-app' \
   | grep -vE 'clearsessions|cleanup|expire|notify|process|report|send|cron' | head -1 | sed -E 's#^pods?/##')
 
+# 1) Read-only: confirm the namespace and pod, and see what would be deleted
+echo "namespace=$NS pod=$POD"
+kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
+from knowledgetest.models import (
+    WrittenTestTemplateQuestion, WrittenTestTemplate, Question, QuestionCategory,
+    WrittenTestAssignment, WrittenTestAttempt, WrittenTestAnswer,
+)
+print("WrittenTestTemplateQuestion:", WrittenTestTemplateQuestion.objects.count())
+print("WrittenTestTemplate:", WrittenTestTemplate.objects.count())
+print("Question:", Question.objects.count())
+print("QuestionCategory:", QuestionCategory.objects.count())
+print("WrittenTestAssignment (deleted with templates):", WrittenTestAssignment.objects.count())
+print("WrittenTestAttempt (blocks template delete):", WrittenTestAttempt.objects.count())
+print("WrittenTestAnswer (blocks question delete):", WrittenTestAnswer.objects.count())
+'
+# A non-zero WrittenTestAssignment count means those assignments are deleted
+# with the templates. A non-zero WrittenTestAttempt or WrittenTestAnswer count
+# means step 2 will fail with ProtectedError, after it has already deleted the
+# template-question links; do not run step 2 while either count is non-zero.
+```
+
+Stop here and review the counts. Run the next block only if they are what you
+expect for the tenant printed above. It uses the `NS` and `POD` values set in
+the block above, so run it in the same shell.
+
+```bash
+# 2) Destructive: delete the test bank rows
 kubectl exec -n "$NS" -c django "$POD" -- python manage.py shell -c '
 from knowledgetest.models import (
     WrittenTestTemplateQuestion, WrittenTestTemplate,

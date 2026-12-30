@@ -12,7 +12,6 @@ The siteconfig app provides centralized configuration management for club-specif
 - **Club branding**: Name, logo, abbreviation, and domain configuration
 - **Role title customization**: Configurable titles for various club positions
 - **Scheduling controls**: Enable/disable scheduling for different role types
-- **Notification settings**: Legacy redaction-notification dedupe field (retained for compatibility; currently unused)
 
 ### Configurable Membership Statuses (Issue #169)
 The siteconfig app now supports **configurable membership statuses** that can be managed through the Django admin interface:
@@ -87,13 +86,6 @@ The app also includes the `MembershipStatus` model which allows clubs to define 
 - `duty_officer_title`, `assistant_duty_officer_title`, `instructor_title`, etc.
   - Existing terminology fields for various roles; used by the roster and scheduling UIs.
 
-## Redaction notification dedupe
-
-- `redaction_notification_dedupe_minutes` (PositiveIntegerField)
-  - Legacy setting: formerly the number of minutes to suppress duplicate redaction notifications for the same member URL.
-  - Default: `60` (minutes).
-  - Behavior: retained for compatibility. The full-contact redaction toggle has been retired (see `members/docs/redaction.md`) and no application code reads this value (it remains editable in the admin).
-
 ## Scheduling toggles
 
 - `schedule_instructors`, `schedule_tow_pilots`, `schedule_duty_officers`, `schedule_assistant_duty_officers`
@@ -116,9 +108,6 @@ sc = SiteConfiguration.objects.first()
 print(sc.club_name)
 print(sc.membership_manager_title)
 print(sc.billing_app_enabled)
-
-# Access the dedupe window
-print(sc.redaction_notification_dedupe_minutes)
 ```
 
 2. Update a field (safe for one-off/admin fixes)
@@ -127,7 +116,6 @@ print(sc.redaction_notification_dedupe_minutes)
 from siteconfig.models import SiteConfiguration
 sc = SiteConfiguration.objects.first()
 sc.membership_manager_title = 'Membership Meister'
-sc.redaction_notification_dedupe_minutes = 120
 sc.billing_app_enabled = True
 sc.save()
 ```

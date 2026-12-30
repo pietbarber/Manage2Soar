@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -210,8 +211,8 @@ class TestLateSPRsCommand(TransactionTestCase):
         assert spr_data[0]["escalation_level"] == "NOTICE"  # 7 days = NOTICE level
 
     def test_escalation_levels(self):
-        """Test different escalation levels based on days overdue."""
-        # Test 15-day overdue flight (should be level 2)
+        """Test different escalation levels based on days outstanding."""
+        # A flight 15 days old with no report (should be REMINDER)
         old_date = timezone.now().date() - timedelta(days=15)
         old_airfield = Airfield.objects.create(identifier="KXYZ", name="Old Field")
         old_logsheet = Logsheet.objects.create(
@@ -778,9 +779,11 @@ class TestCronJobIntegration(TransactionTestCase):
             expires_at=timezone.now() + timedelta(hours=1),
         )
 
-        # Try to run command - should be blocked by existing lock
+        # Try to run command - should be blocked by existing lock, and
+        # must not exit as if it had run (#1326).
         with patch("sys.stdout", new_callable=StringIO) as mock_stdout:
-            call_command("notify_aging_logsheets", verbosity=1)
+            with pytest.raises(CommandError, match="did not run"):
+                call_command("notify_aging_logsheets", verbosity=1)
 
         output = mock_stdout.getvalue()
         assert "already running" in output.lower()

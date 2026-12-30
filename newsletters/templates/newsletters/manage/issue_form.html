@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}{% if editing %}Edit{% else %}Add{% endif %} issue — {{ publication.display_name }}{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:manage_issue_list' publication.pk %}">&laquo; {{ publication.display_name }} — issues</a>
+    </p>
+    <h1 class="mb-4">
+        <i class="bi bi-{% if editing %}pencil-square{% else %}plus-circle{% endif %} me-2" aria-hidden="true"></i>{% if editing %}Edit issue{% else %}Add issue{% endif %}
+    </h1>
+
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+        {% endfor %}
+    {% endif %}
+
+    <div class="card">
+        <div class="card-body p-4">
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                {% comment %} Carry an explicit "add another edition" confirmation through the POST. {% endcomment %}
+                {% if force and not editing %}
+                    <input type="hidden" name="force" value="1">
+                {% endif %}
+                {{ form.media }}
+                {% if form.non_field_errors %}
+                    <div class="alert alert-danger" role="alert">
+                        <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>{{ form.non_field_errors }}
+                    </div>
+                {% endif %}
+
+                {% comment %}
+                Fields are rendered explicitly for the row/col grid; the
+                shared _form_field.html partial handles labels, errors and
+                is-invalid styling. edition_order is removed from the form
+                on the add path (the view assigns it under lock), hence the
+                guard around it.
+                {% endcomment %}
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.year col="col-sm-6 col-lg-3" icon="bi-calendar3" %}
+                    {% include "newsletters/manage/_form_field.html" with field=form.month col="col-sm-6 col-lg-3" icon="bi-calendar3" %}
+                    {% if form.edition_order %}
+                        {% include "newsletters/manage/_form_field.html" with field=form.edition_order col="col-sm-6 col-lg-3" icon="bi-list-ol" %}
+                    {% endif %}
+                    {% include "newsletters/manage/_form_field.html" with field=form.publication_day col="col-sm-6 col-lg-3" icon="bi-calendar-event" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.edition_label col="col-md-6" icon="bi-tag" %}
+                    {% include "newsletters/manage/_form_field.html" with field=form.headline col="col-md-6" icon="bi-type-h1" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.summary icon="bi-text-align-left" %}
+                </div>
+
+                <div class="row g-3">
+                    {% include "newsletters/manage/_form_field.html" with field=form.pdf icon="bi-file-earmark-pdf" %}
+                </div>
+
+                {% if editing and issue.pdf %}
+                    {% comment %}
+                    Link the current PDF via the authorized download endpoint,
+                    never via a storage URL (the private storage refuses to
+                    generate one).
+                    {% endcomment %}
+                    <p class="text-muted small mt-3 mb-0">
+                        <a href="{% url 'newsletters:issue_pdf' issue.pk %}"
+                           target="_blank" rel="noopener">Open the current PDF</a>
+                        — uploading a PDF here replaces it. The replaced copy is
+                        kept privately for a recovery window, then removed; nothing
+                        is deleted when you save without a new upload.
+                    </p>
+                {% endif %}
+
+                <div class="d-flex gap-2 mt-4">
+                    <button type="submit" class="btn btn-primary">
+                        {% if editing %}Save changes{% else %}Add as draft{% endif %}
+                    </button>
+                    <a href="{% url 'newsletters:manage_issue_list' publication.pk %}"
+                       class="btn btn-outline-secondary">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

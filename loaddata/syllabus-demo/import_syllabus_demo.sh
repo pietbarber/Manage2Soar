@@ -13,8 +13,13 @@
 #   * It verifies the row counts after load and reports them.
 #
 # Intended use (production / per-tenant):
-#   kubectl exec -n <tenant-ns> <app-pod> -- \
-#       bash /app/loaddata/syllabus-demo/import_syllabus_demo.sh
+#   The application image does not contain this repo's loaddata/ tree
+#   (.dockerignore excludes it), so copy the seed into the pod first, then
+#   run it from the copied location:
+#     kubectl cp "loaddata/syllabus-demo" "<tenant-ns>/<app-pod>:/tmp/syllabus-demo" -c django
+#     kubectl exec -n <tenant-ns> -c django <app-pod> -- \
+#         bash /tmp/syllabus-demo/import_syllabus_demo.sh
+#   (See docs/runbooks/syllabus-import.md for the full walkthrough.)
 #
 # Local / dev use (with your Django env already active):
 #   bash loaddata/syllabus-demo/import_syllabus_demo.sh

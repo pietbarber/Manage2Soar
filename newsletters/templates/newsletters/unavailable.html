@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ publication.display_name }} — unavailable{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/newsletter.css' %}">
+{% endblock %}
+
+{% block content %}
+{% comment %}
+Rendered when a publication is disabled (issue #1235). Disabling is an
+availability control, not an error page and never an authorization bypass:
+this reveals no issue data and no storage details. The masthead-lite keeps
+the publication's identity on the page (issue #1374) without the intro.
+{% endcomment %}
+<div class="container my-4">
+    {% include "newsletters/_partials/masthead.html" %}
+    <div class="alert alert-secondary mt-3">
+        This newsletter is temporarily unavailable. Please check back later, or
+        visit the
+        <a href="{{ publication.page.get_absolute_url }}">newsletter page</a>.
+    </div>
+</div>
+{% endblock %}

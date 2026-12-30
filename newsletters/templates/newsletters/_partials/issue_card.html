@@ -1,0 +1,28 @@
+{% comment %}
+Editorial card for one newsletter issue (issue #1374).
+
+Used by the reader-facing archive listings in place of a table: the
+month/edition link leads, the headline follows as a second link, and the
+sanitized summary fills the card. Same-month editions are distinguished
+by edition_label.
+
+Context:
+  issue  required; NewsletterIssue (published only — the caller's
+         queryset filters drafts)
+{% endcomment %}
+<article class="newsletter-issue-card">
+    <h3 class="newsletter-issue-card-date h5 mb-1">
+        <a href="{% url 'newsletters:issue_detail' issue.pk %}">
+            {{ issue.month_name }} {{ issue.year }}{% if issue.edition_label %} &mdash; {{ issue.edition_label }}{% endif %}
+        </a>
+    </h3>
+    {% if issue.headline %}
+        <p class="newsletter-issue-card-headline mb-1">
+            <a href="{% url 'newsletters:issue_detail' issue.pk %}">{{ issue.headline }}</a>
+        </p>
+    {% endif %}
+    {% if issue.summary %}
+        {% comment %} summary is sanitized on save (NewsletterIssue.save). {% endcomment %}
+        <div class="newsletter-issue-card-summary">{{ issue.summary|safe }}</div>
+    {% endif %}
+</article>

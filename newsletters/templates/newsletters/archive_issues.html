@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ publication.display_name }} — Archive {{ archive_title }}{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/newsletter.css' %}">
+{% endblock %}
+
+{% block content %}
+<div class="container my-4">
+    <p class="mb-1">
+        <a href="{% url 'newsletters:archive_index' publication.pk %}">&laquo; Archive</a>
+        &middot;
+        <a href="{% url 'newsletters:publication_landing' publication.pk %}">{{ publication.display_name }}</a>
+    </p>
+    <h1 class="mb-3">{{ archive_title }}</h1>
+
+    {% comment %}
+    Editorial card listing (issue #1374): each issue is a stacked card --
+    month link, headline link, then the summary teaser -- so readers can
+    judge whether to open an issue without a database-style table. Cards
+    are always newest-first (the queryset's Meta.ordering), so this
+    reader-facing listing uses no tablesort control at all. Archive pages
+    remain link-only: they never embed PDF viewers.
+    {% endcomment %}
+    {% if issues %}
+        {% for issue in issues %}
+            {% include "newsletters/_partials/issue_card.html" %}
+        {% endfor %}
+    {% else %}
+        <p class="text-muted">No issues were published in {{ archive_title }}.</p>
+    {% endif %}
+</div>
+{% endblock %}

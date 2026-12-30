@@ -201,9 +201,8 @@ erDiagram
     }
 
     QuestionCategory {
-        int id PK
-        string code UK
-        text description
+        string code PK
+        string description
     }
 
     Question {

@@ -36,6 +36,36 @@ from .utils.image_processing import (
     generate_profile_thumbnails,
 )
 
+
+def process_profile_photo_upload(photo, member_pk):
+    """Return the three sizes for an uploaded photo, for use in form validation.
+
+    Raises ``ValidationError`` for the two errors
+    ``generate_profile_thumbnails`` raises about the image itself, so that a
+    ``clean_profile_photo`` calling this reports them on the field. Any other
+    error is unexpected and is left to propagate.
+    """
+    try:
+        return generate_profile_thumbnails(photo)
+    except InvalidImageError:
+        # The exception text comes from the imaging library; log it and show
+        # the person uploading a message without those details.
+        logging.getLogger(__name__).warning(
+            "Profile photo could not be processed "
+            "(member=%s, size=%s, content_type=%s)",
+            member_pk,
+            photo.size,
+            photo.content_type,
+            exc_info=True,
+        )
+        raise ValidationError(
+            "This image could not be processed. Please choose a different photo."
+        )
+    except ImageRejectedError as e:
+        # This message is written for the person uploading to read.
+        raise ValidationError(str(e))
+
+
 #########################
 # MemberProfilePhotoForm Class
 
@@ -65,28 +95,8 @@ class MemberProfilePhotoForm(forms.ModelForm):
         """
         self._thumbnails = None
         photo = self.cleaned_data.get("profile_photo")
-        if not isinstance(photo, UploadedFile):
-            return photo
-        try:
-            self._thumbnails = generate_profile_thumbnails(photo)
-        except InvalidImageError:
-            # The exception text comes from the imaging library; log it and
-            # show the member a message without those details.
-            logging.getLogger(__name__).warning(
-                "Profile photo could not be processed "
-                "(member=%s, size=%s, content_type=%s)",
-                self.instance.pk,
-                photo.size,
-                photo.content_type,
-                exc_info=True,
-            )
-            raise ValidationError(
-                "This image could not be processed. Please choose a different photo."
-            )
-        except ImageRejectedError as e:
-            # This message is written for the member to read.
-            raise ValidationError(str(e))
-        # Any other error is unexpected and is left to propagate.
+        if isinstance(photo, UploadedFile):
+            self._thumbnails = process_profile_photo_upload(photo, self.instance.pk)
         return photo
 
     def save(self, commit=True):

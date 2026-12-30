@@ -77,6 +77,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_journal_entry(actor, date, lines, memo, ...)` | The single write path. |
 | `post_expense`, `post_income`, `post_cash_transfer` | Plain-language wrappers used by the forms. |
 | `post_member_paid_expense(actor, date, member, expense_account, amount, memo, ...)` | A member paid a club bill out of pocket: credits their member ledger and posts Dr expense, Cr Member Receivables (that member) in one transaction. Requires Finances Setup. |
+| `post_member_reimbursement(actor, date, member, paid_from, amount, memo, ...)` | The club paid a member out of their balance: debits their member ledger and posts Dr Member Receivables (that member), Cr the cash account in one transaction. Paying more than their credit is allowed only with `confirmed_balance_after` equal to the balance it would leave, checked under the books lock; otherwise it raises `OverdrawNotConfirmed` so the form can warn with fresh figures. Requires Finances Setup. |
 | `post_member_entry(entry, actor, account=None, reference="")` | Posts the books side of one member ledger entry. `billing/services.py` calls it for every new entry; see [Member ledger postings](#member-ledger-postings). |
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
@@ -177,6 +178,7 @@ equals the sum of the member ledgers. If either side fails, neither posts.
 | General credit | Dr the chosen expense or income account (default Member Credits and Discounts); Cr Member Receivables |
 | Initial Debit/Credit, opening balance override | Member Receivables against the General Fund |
 | Expense paid by member | Dr the expense; Cr Member Receivables |
+| Reimbursement paid | Dr Member Receivables; Cr the cash or bank account it was paid from |
 | Reversal | The mirror image of the original's journal entry |
 
 Rules:
@@ -207,6 +209,7 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 | `account_register` / `account_register_csv` | `books/accounts/<id>/`, `.../export/` | One account with a running balance; defaults to the current year. |
 | `record_expense` | `books/expense/` | Expense paid by club: Dr expense, Cr cash. |
 | `record_member_expense` | `books/member-expense/` | Expense paid by member: Dr expense, Cr Member Receivables (member), plus a member-ledger credit. |
+| `record_member_reimbursement` | `books/member-reimbursement/` | Reimburse a member: Dr Member Receivables (member), Cr cash, plus a member-ledger debit. Warns before the member would end up owing the club. |
 | `record_income` | `books/income/` | Dr cash, Cr income. |
 | `cash_transfer` | `books/transfer/` | Dr destination, Cr source (both cash accounts). |
 | `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Member Receivables is not offered. |
@@ -370,6 +373,23 @@ The club still had the expense, but no club money left the bank. Instead the
 club now owes the member $700, or the member owes $700 less. Their member
 ledger gets a matching $700 credit, which their dues or flying charges then
 use up.
+
+**The club pays that member back: $700 check from Checking**
+(*Reimburse a member*)
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Member Receivables (asset, that member) | 700.00 | |
+| Checking (asset) | | 700.00 |
+
+Their member ledger gets a matching $700 debit, bringing their balance back
+to zero. If the reimbursement is larger than the member's credit, the form
+warns that they will owe the club the difference and posts only once the
+treasurer ticks the box to confirm. The confirmation covers that member,
+amount and resulting balance only: changing the member or amount, a change to
+their balance that still leaves them owing, or waiting more than an hour
+brings a fresh warning. Former members still holding a credit can be
+reimbursed too.
 
 **A negative Member Receivables balance is not an error.** Receivables is an
 asset, so a positive balance means members owe the club. A negative balance
