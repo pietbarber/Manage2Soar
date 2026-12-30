@@ -12,9 +12,11 @@
     {# Masthead: display name, optional logo, rich-text intro (landing only). #}
     {% include "newsletters/_partials/masthead.html" with show_intro=1 %}
 
-    {# Current issue is the visual centerpiece: date + headline, the rich-text
-       description above the viewer, then the embedded viewer itself (the
-       viewer must stay -- issue #1374). #}
+    {% comment %}
+    Current issue is the visual centerpiece: date + headline, the rich-text
+    description above the viewer, then the embedded viewer itself (the
+    viewer must stay -- issue #1374).
+    {% endcomment %}
     <section class="newsletter-current mb-5" aria-labelledby="current-issue-heading">
         <h2 class="newsletter-section-heading h4" id="current-issue-heading">Current issue</h2>
         {% if current_issue %}
@@ -28,8 +30,10 @@
                         <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">{{ current_issue.headline }}</a>
                     </h3>
                 {% endif %}
-                {# Sanitized-on-save rich text (issue #1374 review): the
-                   current issue's summary leads the card, above the viewer. #}
+                {% comment %}
+                Sanitized-on-save rich text (issue #1374 review): the
+                current issue's summary leads the card, above the viewer.
+                {% endcomment %}
                 {% if current_issue.summary %}
                     <div class="newsletter-current-summary mb-3">
                         {{ current_issue.summary|safe }}
@@ -38,9 +42,11 @@
                 <p class="mb-3">
                     <a href="{% url 'newsletters:issue_detail' current_issue.pk %}">Read this issue</a>
                 </p>
-                {# Viewer shown expanded on the current-issue card (issue #1235).
-                   Gated on issue.pdf so an attachment-less row cannot render a
-                   viewer whose endpoint 404s. #}
+                {% comment %}
+                Viewer shown expanded on the current-issue card (issue #1235).
+                Gated on issue.pdf so an attachment-less row cannot render a
+                viewer whose endpoint 404s.
+                {% endcomment %}
                 {% if current_issue.pdf %}
                     {% include 'cms/includes/pdf_viewer.html' with pdf_url=current_pdf_url download_url=current_pdf_url container_id="newsletterCurrentViewer" title=publication.display_name %}
                 {% else %}
@@ -52,8 +58,10 @@
         {% endif %}
     </section>
 
-    {# Decade-grouped archive navigation (issue #1374), lower on the page:
-       the current issue leads, browsing is secondary. #}
+    {% comment %}
+    Decade-grouped archive navigation (issue #1374), lower on the page:
+    the current issue leads, browsing is secondary.
+    {% endcomment %}
     <section class="newsletter-archive-nav" aria-labelledby="archive-nav-heading">
         <h2 class="newsletter-section-heading h4" id="archive-nav-heading">Archive</h2>
         {% include "newsletters/_partials/decade_nav.html" %}

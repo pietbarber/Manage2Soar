@@ -204,6 +204,36 @@ class TestPublicationLanding:
         content = response.content.decode()
         assert "newsletterCurrentViewer" in content
 
+    def test_landing_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: multiline {# ... #} comments rendered into the page
+        # because Django's inline comment syntax does not span newlines.
+        # The template now uses {% comment %} blocks; pin that none of the
+        # developer-comment markers reach the response, on the richest
+        # landing-page branch (current issue with summary and PDF).
+        make_issue(
+            headline="December flying",
+            summary="<p>Month in review</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        content = response.content
+        # Positive controls: the populated current-issue card and its summary
+        # branch really rendered, so the absence assertions below cannot pass
+        # on an empty page or a page missing the summary branch.
+        assert b"December flying" in content
+        assert b"Month in review" in content
+        for marker in (
+            b"visual centerpiece",
+            b"Sanitized-on-save",
+            b"Viewer shown expanded",
+            b"Decade-grouped",
+        ):
+            assert marker not in content
+
     def test_landing_current_summary_precedes_viewer(
         self, client, publication, make_issue
     ):
@@ -372,6 +402,20 @@ class TestIssueDetail:
         issue = make_issue()
         response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
         assert "newsletterIssueViewer" in response.content.decode()
+
+    def test_issue_detail_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: the two converted multiline inline comments on this
+        # page must not render into the response.
+        issue = make_issue(headline="December flying")
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert response.status_code == 200
+        content = response.content
+        # Positive control: the issue page really rendered its headline.
+        assert b"December flying" in content
+        for marker in (b"Masthead-lite", b"access-controlled PDF"):
+            assert marker not in content
 
     def test_masthead_renders_h2_on_issue_detail(self, client, publication, make_issue):
         # The issue page already carries its own h1, so the masthead
@@ -770,6 +814,22 @@ class TestArchives:
             reverse("newsletters:archive_decade", args=[publication.pk, 2020]),
         ):
             assert issue_url in client.get(url).content.decode()
+
+    def test_archive_index_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: the converted multiline inline comment on the archive
+        # index must not render into the response.
+        make_issue()
+        response = client.get(
+            reverse("newsletters:archive_index", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        content = response.content
+        # Positive control: the archive index template really rendered.
+        assert b"Browse the archive by decade" in content
+        for marker in (b"Link-only listing", b"Decade tiles replace"):
+            assert marker not in content
 
     def test_archive_year_orders_latest_edition_first(
         self, client, publication, make_issue
