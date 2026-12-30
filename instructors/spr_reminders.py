@@ -1,7 +1,7 @@
 """Shared delivery rules for the two SPR reminder commands.
 
 ``notify_late_sprs`` (overdue reports) and ``notify_pending_sprs`` (reports
-pending from one flying day) both keep an instructor's one in-app notice
+pending from recent flying days) both keep an instructor's one in-app notice
 current and, when a reminder is due and the instructor has an e-mail
 address, send one e-mail. This module holds what they have in common: the
 notice, the record of what has been communicated, the decision whether an
@@ -62,11 +62,12 @@ turns up (above) and when a reminder newly falls due:
 
 - pending: the first time ``notify_pending_sprs`` handles a flight date for
   the instructor, that is while none of their reports from that date has
-  ``raised_at`` set;
+  ``raised_at`` set; one such date among those a run handles is enough;
 - overdue: when ``notify_late_sprs`` finds an overdue report whose
   ``raised_at`` is empty or older than ``OVERDUE_RESEND_WINDOW``, which is
-  every weekly run, and also a further attempt at a failed overdue e-mail
-  that comes later than that;
+  every weekly run unless ``notify_pending_sprs`` raised the same reports
+  within that window before it, and also a further attempt at a failed
+  overdue e-mail that comes later than that;
 - ``--resend``.
 
 On the same occasions a notice that is still current has its ``created_at``
@@ -80,10 +81,12 @@ because nothing of the instructor's is outstanding in the look-back.
 When an e-mail is due
 ---------------------
 
-- Pending (``notify_pending_sprs``, one flight date): when the instructor
-  has not been e-mailed about any report from that date. A report added to
-  a date already reminded about joins the notice and causes no e-mail; it
-  is e-mailed by ``notify_late_sprs`` once overdue.
+- Pending (``notify_pending_sprs``): a flight date is due while the
+  instructor has not been e-mailed about any report from it, as pending
+  or as overdue, and the instructor is due one e-mail, covering every such
+  date the run handles, when at least one is. A report added to a date already reminded about
+  joins the notice and causes no e-mail; it is e-mailed by
+  ``notify_late_sprs`` once overdue.
 - Overdue (``notify_late_sprs``): unless every overdue report was e-mailed
   at its current level within ``OVERDUE_RESEND_WINDOW``. A weekly run is
   therefore always due, a retry or rerun inside the window is not, and a
@@ -117,8 +120,8 @@ A failed send raises ``ReminderNotAccepted`` so that the job exits non-zero
 and is retried, with one exception: a recipient the mail server refused
 (``is_recipient_refusal``) is returned as ``EMAIL_REFUSED`` and settled at
 the end of the run, below. A run (``ReminderRun``) attempts at most one
-e-mail to an instructor whose send failed, however many dates it goes
-through, so one run counts one failure.
+e-mail to an instructor whose send failed, so one run counts one
+failure.
 
 Nothing is put on the permanent hold while a run is going: a refusal is
 recorded like any other failure and remembered in the ``ReminderRun``.
@@ -237,7 +240,7 @@ OVERDUE_RESEND_WINDOW = timedelta(hours=12)
 # Failed attempts to one address, each within ``OVERDUE_RESEND_WINDOW`` of
 # the one before, after which ``notify_pending_sprs`` makes no attempt for
 # the rest of the window. Failures of either command are counted; a run
-# counts once however many dates it goes through. Three is one scheduled
+# counts once however many dates its e-mail lists. Three is one scheduled
 # run and the two retries the root ``k8s-cronjobs.yaml`` allows it
 # (``backoffLimit: 2``), all of which attempt: the hold stops any further
 # run inside the window, such as a rerun by hand or the retries of a
@@ -874,14 +877,26 @@ def _reminder_status(kind, instructor, reports):
     cutoff = timezone.now() - OVERDUE_RESEND_WINDOW
     has_address = bool(usable_email(instructor))
     if kind == PENDING:
-        (flight_date,) = {day for _student, day in reports}
-        if legacy_pending_spr_notices(flight_date).filter(user=instructor).exists():
-            return False, False
-        new_occasion = not any(row.raised_at for row in recorded.values())
-        if has_address:
-            due = not any(row.pending_emailed_at for row in recorded.values())
-        else:
-            due = new_occasion
+        # Judged one flight date at a time: the instructor is due when any
+        # of the dates is, and it is a new occasion when one of those dates
+        # has not been raised before.
+        due = new_occasion = False
+        for flight_date in {day for _student, day in reports}:
+            if legacy_pending_spr_notices(flight_date).filter(user=instructor).exists():
+                continue
+            rows = [row for (_s, day), row in recorded.items() if day == flight_date]
+            new_date = not any(row.raised_at for row in rows)
+            if has_address:
+                # An overdue e-mail listing the date counts as well: the
+                # instructor has been e-mailed about it.
+                date_due = not any(
+                    row.pending_emailed_at or row.overdue_emailed_at for row in rows
+                )
+            else:
+                date_due = new_date
+            due = due or date_due
+            new_occasion = new_occasion or (date_due and new_date)
+        return due, new_occasion
     else:
         new_occasion = not all(
             key in recorded
@@ -906,9 +921,10 @@ def spr_reminder_due(kind, instructor, reports):
     """Return True when ``instructor`` is due a reminder for ``reports``.
 
     ``reports`` maps ``(student id, flight date)`` to the report's current
-    escalation level for ``OVERDUE``, and to anything for ``PENDING``, where
-    all the dates are the one flight date being processed. The rules are in
-    the module docstring. Reads only; ``--resend`` is the caller's business.
+    escalation level for ``OVERDUE``, and to anything for ``PENDING``, which
+    is judged one flight date at a time and is due when any of the dates
+    is. The rules are in the module docstring. Reads only; ``--resend`` is
+    the caller's business.
     """
     return _reminder_status(kind, instructor, reports)[0]
 
@@ -1123,10 +1139,15 @@ def _record_delivery(kind, instructor, reports):
         state = SPRReminderState.objects.select_for_update().get(instructor=instructor)
         rows = SPRReminderObligation.objects.filter(instructor=instructor)
         if kind == PENDING:
-            rows.filter(
-                flight_date__in={day for _student, day in reports},
-                student_id__in={student for student, _day in reports},
-            ).update(pending_emailed_at=now)
+            # One query per flight date, so that a student listed for one
+            # date is not marked for another on which they are not listed.
+            for flight_date in {day for _student, day in reports}:
+                rows.filter(
+                    flight_date=flight_date,
+                    student_id__in={
+                        student for student, day in reports if day == flight_date
+                    },
+                ).update(pending_emailed_at=now)
         else:
             for (student_id, flight_date), level in reports.items():
                 rows.filter(student_id=student_id, flight_date=flight_date).update(
@@ -1274,7 +1295,7 @@ def deliver_spr_reminder(
       returned.
 
     Log lines carry the instructor's primary key, ``log_detail`` (the
-    pending command passes the flight date), the error's class name and its
+    pending command passes the flight date or dates), the error's class name and its
     SMTP code when it has one. The ``ReminderNotAccepted`` message is the
     error's class name, or a fixed phrase when the backend reported nothing
     sent; it never contains the error's text, because callers print it

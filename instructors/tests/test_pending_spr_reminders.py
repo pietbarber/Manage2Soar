@@ -244,7 +244,7 @@ def test_notify_pending_sprs_ignores_non_finalized_logsheets(
 def test_notify_pending_sprs_picks_up_late_finalized_logsheet(
     site_config, airfield, instructor, student_one
 ):
-    """Without --flight-date, the command should find the most recent finalized
+    """Without --flight-date, the command should take a recent finalized
     flying day regardless of when the logsheet was finalized, so logsheets
     finalized 2+ days after the flights are still picked up."""
     # Logsheet dated 3 days ago but finalized late (today) — simulates a
@@ -263,8 +263,8 @@ def test_notify_pending_sprs_picks_up_late_finalized_logsheet(
     mail.outbox.clear()
     Notification.objects.all().delete()
 
-    # Run without --flight-date; should auto-discover flight_date as the
-    # most recent finalized instructional flying day.
+    # Run without --flight-date; should find flight_date among the
+    # finalized flying days in the look-back.
     call_command("notify_pending_sprs")
 
     assert len(mail.outbox) == 1
@@ -280,12 +280,11 @@ def test_notify_pending_sprs_picks_up_late_finalized_logsheet(
     DEFAULT_FROM_EMAIL="noreply@test.com",
     SITE_URL="https://test.manage2soar.com",
 )
-def test_notify_pending_sprs_skips_fully_notified_date_and_falls_back_to_older(
+def test_notify_pending_sprs_leaves_out_a_notified_date_and_emails_the_older_one(
     site_config, airfield, instructor, student_one, student_two
 ):
-    """If the most recent finalized date with pending SPRs already has
-    notifications for all its instructors, the command should skip that date
-    and process the next older date that still has un-notified pending SPRs.
+    """A date whose instructors all have their notification is left out, and
+    an older date that still has un-notified pending SPRs is emailed about.
 
     Scenario:
       - newer_date (2 days ago): pending SPR, but notification ALREADY sent
@@ -333,10 +332,10 @@ def test_notify_pending_sprs_skips_fully_notified_date_and_falls_back_to_older(
 
     call_command("notify_pending_sprs")
 
-    # Should have emailed for older_date (the first un-notified date)
+    # Should have emailed for older_date (the only date not yet notified)
     assert (
         len(mail.outbox) == 1
-    ), "Expected one email for older_date; newer_date should have been skipped"
+    ), "Expected one email for older_date; newer_date should be left out"
     assert older_date.strftime("%B %d, %Y") in mail.outbox[0].subject
     assert mail.outbox[0].to == [instructor.email]
     # Notification for older_date should now exist
@@ -353,17 +352,18 @@ def test_notify_pending_sprs_skips_fully_notified_date_and_falls_back_to_older(
     DEFAULT_FROM_EMAIL="noreply@test.com",
     SITE_URL="https://test.manage2soar.com",
 )
-def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
+def test_notify_pending_sprs_reminds_emailless_and_emailable_dates_in_one_run(
     site_config, airfield, student_one
 ):
-    """An instructor without an email address still gets the in-app reminder,
-    and once they have it their date no longer holds back an older one.
+    """An instructor without an email address gets the in-app reminder, and
+    an older date's instructor is emailed in the same run.
 
     Scenario:
       - newer_date (2 days ago): pending SPR for an email-less instructor
       - older_date (4 days ago): pending SPR for an instructor with an email
-      → the first run handles newer_date: an in-app notification, no email
-      → the second run falls back to older_date and emails that instructor
+      → one run handles both: an in-app notification for the first and an
+        email for the second
+      → a second run has nothing left to do
     """
     from django.utils import timezone
 
@@ -411,9 +411,6 @@ def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
 
     call_command("notify_pending_sprs")
 
-    # newer_date is handled first: its instructor has no email address, so
-    # they get the notification alone.
-    assert len(mail.outbox) == 0
     assert Notification.objects.filter(
         user=emailless_instructor,
         message__contains=f"{newer_date.day} {newer_date:%b %Y}",
@@ -421,7 +418,7 @@ def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
 
     call_command("notify_pending_sprs")
 
-    # With newer_date fully notified, the next run reaches older_date.
+    # Both dates were handled by the first run; the second repeats nothing.
     assert len(mail.outbox) == 1
     assert older_date.strftime("%B %d, %Y") in mail.outbox[0].subject
     assert mail.outbox[0].to == [emailable_instructor.email]

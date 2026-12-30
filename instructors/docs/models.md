@@ -407,7 +407,7 @@ One report an instructor owed (instructor, student, flight date) and what was co
 * `student` (ForeignKey → Member)
 * `flight_date` (DateField)
 * `first_noticed_at` (DateTimeField, nullable): When the report first appeared in the in-app notice.
-* `raised_at` (DateTimeField, nullable): When a reminder listing the report last fell due, with or without an email: normally the moment the notice was written afresh or had its date moved for it. It is also stamped when no notice was written because nothing of the instructor's is outstanding in the look-back, so it does not prove a notice existed. A retry of a failed pending email does not change it; a retry of a failed overdue email does when it comes more than 12 hours later, since the overdue reminder falls due again then.
+* `raised_at` (DateTimeField, nullable): When a reminder listing the report last fell due, with or without an email: normally the moment the notice was written afresh or had its date moved for it. It is also stamped when no notice was written because nothing of the instructor's is outstanding in the look-back, so it does not prove a notice existed. A retry of a failed pending email does not change it, unless the same email also lists a date that newly falls due, when every report listed is stamped; a retry of a failed overdue email does when it comes more than 12 hours later, since the overdue reminder falls due again then.
 * `pending_emailed_at` (DateTimeField, nullable): When `notify_pending_sprs` last had an email listing it accepted.
 * `overdue_level_emailed` (CharField, one of the five escalation levels or empty): Escalation level at which `notify_late_sprs` last had an email accepted.
 * `overdue_emailed_at` (DateTimeField, nullable): When that was.

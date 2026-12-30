@@ -39,6 +39,7 @@ from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
+from django.urls import reverse
 from django.utils import timezone
 
 from instructors.models import InstructionReport
@@ -68,7 +69,6 @@ PENDING_LOOKUP = (
     "instructors.management.commands.notify_pending_sprs.get_pending_sprs_for_date"
 )
 REMINDER_LOGGER = "instructors.spr_reminders"
-MOVING_ON = "going on to the next date"
 # An overdue reminder as versions before the consolidated notice wrote it.
 EARLIER_OVERDUE_REMINDER = f"📌 You have 1 {OVERDUE_SPR_NOTIFICATION_FRAGMENT}(s)"
 
@@ -935,10 +935,10 @@ def refuse(address):
 
 
 @pytest.mark.django_db
-def test_pending_default_run_moves_past_a_day_whose_sends_all_fail(
+def test_pending_failed_send_for_one_day_does_not_hold_another_days_back(
     site_config, airfield, instructor, other_instructor, student
 ):
-    """A day nobody could be reminded for does not hold an older day back."""
+    """The other day's instructor is e-mailed in the same run, and once."""
     newer = fly(airfield, instructor, student, days_ago=2)
     older = fly(airfield, other_instructor, student, days_ago=4)
 
@@ -964,74 +964,439 @@ def test_pending_default_run_moves_past_a_day_whose_sends_all_fail(
 
 
 @pytest.mark.django_db
-def test_pending_default_run_moves_past_a_day_with_only_failures_left(
+def test_pending_instructor_with_several_days_gets_one_email_listing_them_all(
+    site_config, airfield, instructor, student, second_student
+):
+    newer = fly(airfield, instructor, student, days_ago=2)
+    older = fly(airfield, instructor, student, days_ago=4)
+    fly(airfield, instructor, second_student, days_ago=4)
+
+    printed = output_of("notify_pending_sprs")
+
+    (message,) = mail.outbox
+    assert message.subject == (
+        "Student Progress Report Reminder - 3 Pending Report(s) from 2 Flying Days"
+    )
+    html = str(message.alternatives[0][0])
+    for body in (str(message.body), html):
+        # A section to each day, the older first.
+        first, second = (
+            body.index(day.strftime("%A, %B %d, %Y")) for day in (older, newer)
+        )
+        assert first < second
+        assert "still to complete from" in body and "2 flying days" in body
+        for who, day in (
+            (student, newer),
+            (student, older),
+            (second_student, older),
+        ):
+            url = reverse("instructors:fill_instruction_report", args=[who.pk, day])
+            assert body.count(url) == 1
+            assert (first < body.index(url) < second) == (day == older)
+    assert (
+        f"Notified Inst Member about 3 pending SPR(s) from {older}, {newer}" in printed
+    )
+    assert (
+        f"Found 3 pending SPR(s) for 1 instructor(s), from {older}, {newer}" in printed
+    )
+    assert "a section to each flying day" in html
+    assert "for the day" not in html
+    assert notices(instructor).count() == 1
+    rows = obligations(instructor)
+    assert rows.count() == 3
+    assert not rows.filter(pending_emailed_at=None).exists()
+
+    # Nothing is left for the next run.
+    call_command("notify_pending_sprs")
+    assert len(mail.outbox) == 1
+
+
+@pytest.mark.django_db
+def test_pending_email_for_one_day_reads_as_it_did_before(
+    site_config, airfield, instructor, student
+):
+    day = fly(airfield, instructor, student, days_ago=2)
+
+    call_command("notify_pending_sprs")
+
+    (message,) = mail.outbox
+    assert message.subject == (
+        "Student Progress Report Reminder - 1 Pending Report(s) from "
+        + day.strftime("%B %d, %Y")
+    )
+    spelled = day.strftime("%A, %B %d, %Y")
+    assert f"still to complete from {spelled}." in message.body
+    assert "into a single message for the day." in message.body
+    assert "flying day" not in message.body
+    assert "into a single message for the day." in str(message.alternatives[0][0])
+    # The date heads the message and is not repeated above the one section.
+    assert message.body.count(spelled) == 2
+    assert str(message.alternatives[0][0]).count(spelled) == 2
+
+
+@pytest.mark.django_db
+def test_pending_email_leaves_out_a_day_already_reminded_about(
+    site_config, airfield, instructor, student, second_student
+):
+    older = fly(airfield, instructor, student, days_ago=4)
+    call_command("notify_pending_sprs")
+    newer = fly(airfield, instructor, second_student, days_ago=2)
+
+    call_command("notify_pending_sprs")
+
+    assert len(mail.outbox) == 2
+    message = mail.outbox[1]
+    assert newer.strftime("%B %d, %Y") in message.subject
+    assert older.strftime("%A, %B %d, %Y") not in message.body
+    assert reverse(
+        "instructors:fill_instruction_report", args=[student.pk, older]
+    ) not in (message.body)
+
+
+@pytest.mark.django_db
+def test_pending_retry_lists_the_failed_day_with_a_new_one_and_names_both_on_failure(
+    site_config, airfield, instructor, student, second_student, caplog
+):
+    older = fly(airfield, instructor, student, days_ago=4)
+    with patch(PENDING_SEND, side_effect=SMTPException("server is down")):
+        with pytest.raises(CommandError):
+            call_command("notify_pending_sprs")
+        newer = fly(airfield, instructor, second_student, days_ago=2)
+        with caplog.at_level("ERROR", logger=REMINDER_LOGGER):
+            with pytest.raises(CommandError) as failure:
+                call_command("notify_pending_sprs")
+
+    assert f"Inst Member ({older}, {newer})" in str(failure.value)
+    assert f"(flight dates {older}, {newer})" in caplog.records[-1].getMessage()
+
+    call_command("notify_pending_sprs")
+
+    (message,) = mail.outbox
+    assert "2 Pending Report(s) from 2 Flying Days" in message.subject
+    assert not obligations(instructor).filter(pending_emailed_at=None).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("days_ago", [7, 25, 30])
+def test_pending_default_run_takes_an_old_day_nobody_was_emailed_about(
+    site_config, airfield, instructor, student, second_student, days_ago
+):
+    """A logsheet finalized late, or days missed while the job was down: the
+    day is caught up with the recent ones, in the one e-mail."""
+    old = fly(airfield, instructor, student, days_ago=days_ago)
+    recent = fly(airfield, instructor, second_student, days_ago=2)
+
+    printed = output_of("notify_pending_sprs")
+
+    (message,) = mail.outbox
+    assert "2 Pending Report(s) from 2 Flying Days" in message.subject
+    assert f"about 2 pending SPR(s) from {old}, {recent}" in printed
+    assert not obligations(instructor).filter(pending_emailed_at=None).exists()
+
+
+@pytest.mark.django_db
+def test_pending_run_leaves_out_a_day_already_emailed_about_as_overdue(
+    site_config, airfield, instructor, student, second_student
+):
+    """The overdue e-mail counts as that day's e-mail."""
+    old = fly(airfield, instructor, student, days_ago=8)
+    call_command("notify_late_sprs")
+    assert len(mail.outbox) == 1
+
+    assert "has an instructor still to remind" in output_of("notify_pending_sprs")
+    assert len(mail.outbox) == 1
+
+    recent = fly(airfield, instructor, second_student, days_ago=2)
+    lines = log_lines(output_of("notify_pending_sprs", "--dry-run"))
+    call_command("notify_pending_sprs")
+
+    assert len(mail.outbox) == 2
+    message = mail.outbox[1]
+    assert recent.strftime("%B %d, %Y") in message.subject
+    assert old.strftime("%A, %B %d, %Y") not in message.body
+    # The dry run names the day left out as well as the one it would send.
+    assert any(
+        f"Would not notify Inst Member again: already reminded about {old}" in line
+        for line in lines
+    )
+    assert any(
+        f"Would notify Inst Member about 1 pending SPR(s) from {recent}" in line
+        for line in lines
+    )
+    assert any(
+        f"Found 1 pending SPR(s) for 1 instructor(s), from {recent}" in line
+        for line in lines
+    )
+
+    # Asked for by date, it is reported as already reminded about.
+    printed = output_of("notify_pending_sprs", f"--flight-date={old.isoformat()}")
+    assert "Skipping duplicate pending SPR reminder for Inst Member" in printed
+    assert len(mail.outbox) == 2
+
+
+@pytest.mark.django_db
+def test_pending_default_run_takes_no_day_outside_max_days(
     site_config, airfield, instructor, other_instructor, student
 ):
-    """Somebody reminded for the day on an earlier run does not end this one."""
+    fly(airfield, instructor, student, days_ago=3)
+    fly(airfield, other_instructor, student, days_ago=4)
+
+    printed = output_of("notify_pending_sprs", "--max-days=3")
+
+    assert [m.to for m in mail.outbox] == [["inst@example.com"]]
+    assert "Found 1 pending SPR(s) for 1 instructor(s)" in printed
+    assert "No finalized flying day in the last 0 days" in output_of(
+        "notify_pending_sprs", "--max-days=0"
+    )
+
+
+@pytest.mark.django_db
+def test_pending_new_day_raises_the_notice_again_beside_a_day_whose_send_failed(
+    site_config, airfield, instructor, student, second_student
+):
+    """One new day among those listed is a new occasion for all of them."""
+    fly(airfield, instructor, student, days_ago=4)
+    with patch(PENDING_SEND, side_effect=SMTPException("server is down")):
+        with pytest.raises(CommandError):
+            call_command("notify_pending_sprs")
+        notices(instructor).update(dismissed=True)
+
+        # No new day: the failed e-mail is tried again, and the notice the
+        # member dismissed stays dismissed.
+        with pytest.raises(CommandError):
+            call_command("notify_pending_sprs")
+        assert not notices(instructor).filter(dismissed=False).exists()
+
+        fly(airfield, instructor, second_student, days_ago=2)
+        with pytest.raises(CommandError):
+            call_command("notify_pending_sprs")
+
+    assert notices(instructor).filter(dismissed=False).count() == 1
+    assert not obligations(instructor).filter(raised_at=None).exists()
+
+
+@pytest.mark.django_db
+def test_pending_reminder_is_due_for_another_day_beside_one_with_a_text_based_reminder(
+    site_config, airfield, instructor, student, second_student
+):
+    from instructors.spr_reminders import PENDING, spr_reminder_due
+
+    reminded = fly(airfield, instructor, student, days_ago=4)
+    other = fly(airfield, instructor, second_student, days_ago=2)
+    Notification.objects.create(
+        user=instructor,
+        message=(
+            f"You have 1 {PENDING_SPR_NOTIFICATION_FRAGMENT}(s) "
+            f"from {reminded.isoformat()}."
+        ),
+        url="/instructors/",
+    )
+
+    assert not spr_reminder_due(PENDING, instructor, {(student.pk, reminded): None})
+    assert spr_reminder_due(
+        PENDING,
+        instructor,
+        {(student.pk, reminded): None, (second_student.pk, other): None},
+    )
+
+    # The command lists the other day alone.
+    call_command("notify_pending_sprs")
+    (message,) = mail.outbox
+    assert other.strftime("%B %d, %Y") in message.subject
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("emailed", ["older", "newer"])
+@pytest.mark.parametrize("address", ["inst@example.com", ""])
+def test_pending_reminder_is_judged_one_flight_date_at_a_time(
+    site_config, airfield, instructor, student, second_student, emailed, address
+):
+    """Due for the day not yet reminded about, whichever of the two it is."""
+    from instructors.spr_reminders import PENDING, spr_reminder_due
+
+    write_past_save(instructor, email=address)
+    days = {
+        "older": (student.pk, fly(airfield, instructor, student, days_ago=4)),
+        "newer": (
+            second_student.pk,
+            fly(airfield, instructor, second_student, days_ago=2),
+        ),
+    }
+    done = days.pop(emailed)
+    (other,) = days.values()
+    call_command("notify_pending_sprs", f"--flight-date={done[1].isoformat()}")
+
+    assert not spr_reminder_due(PENDING, instructor, {done: None})
+    assert spr_reminder_due(PENDING, instructor, {other: None})
+    assert spr_reminder_due(PENDING, instructor, {done: None, other: None})
+
+    call_command("notify_pending_sprs")
+    assert not spr_reminder_due(PENDING, instructor, {done: None, other: None})
+
+
+@pytest.mark.django_db
+def test_pending_default_run_takes_no_flight_of_today(
+    site_config, airfield, instructor, student
+):
+    """The day is not over: its reports are not yet pending."""
+    fly(airfield, instructor, student, days_ago=0)
+
+    assert "has an instructor still to remind" in output_of("notify_pending_sprs")
+    assert mail.outbox == []
+
+
+@pytest.mark.django_db
+def test_pending_report_added_to_a_day_emailed_about_as_overdue_brings_no_email(
+    site_config, airfield, instructor, student, second_student
+):
+    """It joins the notice, as one added to a day e-mailed about as pending."""
+    old = fly(airfield, instructor, student, days_ago=8)
+    call_command("notify_late_sprs")
+    assert len(mail.outbox) == 1
+
+    fly(airfield, instructor, second_student, days_ago=8)
+    assert "has an instructor still to remind" in output_of("notify_pending_sprs")
+
+    assert len(mail.outbox) == 1
+    assert notice_date(old) in notices(instructor).get().message
+    assert obligations(instructor).count() == 2
+
+
+@pytest.mark.django_db
+def test_pending_dry_run_counts_and_names_only_what_it_leaves_out_or_would_send(
+    site_config, airfield, instructor, other_instructor, student, second_student
+):
+    """An instructor with nothing due is not counted, a day still due not left out."""
+    old = fly(airfield, instructor, student, days_ago=4)
+    fly(airfield, other_instructor, student, days_ago=4)
+    call_command("notify_pending_sprs")
+    recent = fly(airfield, instructor, second_student, days_ago=2)
+
+    lines = log_lines(output_of("notify_pending_sprs", "--dry-run"))
+
+    (again,) = [line for line in lines if "Would not notify Inst Member" in line]
+    assert str(old) in again and str(recent) not in again
+    assert any("for 1 instructor(s)" in line for line in lines if "Found" in line)
+
+
+@pytest.mark.django_db
+def test_pending_plain_text_email_does_not_escape_names_as_html(
+    site_config, airfield, instructor
+):
+    apostrophe = make_member("obrien", "obrien@example.com")
+    apostrophe.last_name = "O'Brien & Sons"
+    apostrophe.save()
+    fly(airfield, instructor, apostrophe, days_ago=2)
+
+    call_command("notify_pending_sprs")
+
+    (message,) = mail.outbox
+    assert "O'Brien & Sons" in str(message.body)
+    assert "&#x27;" not in str(message.body) and "&amp;" not in str(message.body)
+    html = str(message.alternatives[0][0])
+    assert "O&#x27;Brien &amp; Sons" in html
+
+
+@pytest.mark.django_db
+def test_pending_instructor_without_an_address_has_every_day_raised_in_one_notice(
+    site_config, airfield, student, second_student
+):
+    no_email = make_member("noemail", "")
+    fly(airfield, no_email, student, days_ago=2)
+    fly(airfield, no_email, second_student, days_ago=4)
+
+    printed = output_of("notify_pending_sprs")
+
+    assert mail.outbox == []
+    assert "Notified Noemail Member about 2 pending SPR(s) from " in printed
+    assert "in-app only (no e-mail address)" in printed
+    assert notices(no_email).count() == 1
+    assert not obligations(no_email).filter(raised_at=None).exists()
+    # Raised once: the next run has nobody left to remind.
+    assert "has an instructor still to remind" in output_of("notify_pending_sprs")
+    assert notices(no_email).count() == 1
+
+
+@pytest.mark.django_db
+def test_pending_email_marks_only_the_reports_it_listed(
+    site_config, airfield, instructor, student, second_student
+):
+    """A student listed for one day is not marked for another day's report."""
+    from instructors.spr_reminders import PENDING, deliver_spr_reminder
+
+    newer = fly(airfield, instructor, student, days_ago=2)
+    older = fly(airfield, instructor, second_student, days_ago=4)
+    fly(airfield, instructor, student, days_ago=4)
+
+    deliver_spr_reminder(
+        kind=PENDING,
+        instructor=instructor,
+        reports={(student.pk, newer): None, (second_student.pk, older): None},
+        send_email=lambda address: 1,
+    )
+
+    marked = {
+        (row.student_id, row.flight_date): row.pending_emailed_at is not None
+        for row in obligations(instructor)
+    }
+    assert marked == {
+        (student.pk, newer): True,
+        (second_student.pk, older): True,
+        (student.pk, older): False,
+    }
+
+
+@pytest.mark.django_db
+def test_pending_default_run_reminds_for_every_day_in_one_run(
+    site_config, airfield, instructor, other_instructor, student
+):
+    """A failed send for one day's instructor keeps nobody else waiting."""
     third = make_member("third", "third@example.com")
     newer = fly(airfield, instructor, student, days_ago=2)
     fly(airfield, third, student, days_ago=2)
     fly(airfield, other_instructor, student, days_ago=4)
 
-    with patch(PENDING_SEND, side_effect=refuse("inst@example.com")):
-        # First run: the newer day reaches one of its two instructors.
-        with pytest.raises(CommandError):
-            call_command("notify_pending_sprs")
-        assert [m.to for m in mail.outbox] == [["third@example.com"]]
-
-        # Second run: only the failing send is left there, so it moves on.
+    with patch(PENDING_SEND, side_effect=refuse("inst@example.com")) as send:
         with pytest.raises(CommandError) as excinfo:
             call_command("notify_pending_sprs")
+        assert send.call_count == 3
 
-    assert newer.isoformat() in str(excinfo.value)
-    assert [m.to for m in mail.outbox] == [
-        ["third@example.com"],
-        ["other@example.com"],
-    ]
-    assert notices(instructor).count() == 1
-    assert notices(third).count() == 1
-    assert notices(other_instructor).count() == 1
-
-
-@pytest.mark.django_db
-def test_pending_resend_never_moves_on_to_an_older_day(
-    site_config, airfield, instructor, other_instructor, student
-):
-    """``--resend`` repeats one day's reminders, not every day's in turn."""
-    fly(airfield, instructor, student, days_ago=2)
-    older = fly(airfield, other_instructor, student, days_ago=4)
-    call_command("notify_pending_sprs", f"--flight-date={older.isoformat()}")
-    assert [m.to for m in mail.outbox] == [["other@example.com"]]
-
-    with patch(PENDING_SEND, side_effect=refuse("inst@example.com")):
-        with pytest.raises(CommandError):
-            call_command("notify_pending_sprs", "--resend")
-
-    assert len(mail.outbox) == 1
-    assert notices(other_instructor).count() == 1
-    assert notices(instructor).count() == 1
-
-
-@pytest.mark.django_db
-def test_pending_default_run_stops_at_a_day_that_reminded_somebody(
-    site_config, airfield, instructor, other_instructor, student
-):
-    """One failed send on a day that reached somebody else ends the run there."""
-    third = make_member("third", "third@example.com")
-    fly(airfield, instructor, student, days_ago=2)
-    fly(airfield, third, student, days_ago=2)
-    fly(airfield, other_instructor, student, days_ago=4)
-
-    with patch(PENDING_SEND, side_effect=refuse("inst@example.com")):
+        # The next run retries the failed send alone.
         with pytest.raises(CommandError):
             call_command("notify_pending_sprs")
+        assert send.call_count == 4
 
-    assert [m.to for m in mail.outbox] == [["third@example.com"]]
-    assert_not_reminded_of_pending(other_instructor)
+    assert f"Inst Member ({newer})" in str(excinfo.value)
+    assert sorted(m.to for m in mail.outbox) == [
+        ["other@example.com"],
+        ["third@example.com"],
+    ]
+    for member in (instructor, third, other_instructor):
+        assert notices(member).count() == 1
 
 
 @pytest.mark.django_db
-def test_pending_explicit_date_does_not_move_to_another_day(
+def test_pending_resend_without_a_date_repeats_every_days_reminders(
+    site_config, airfield, instructor, other_instructor, student
+):
+    """Reminded or not, on whichever day: everybody with a report pending."""
+    newer = fly(airfield, instructor, student, days_ago=2)
+    fly(airfield, other_instructor, student, days_ago=4)
+    call_command("notify_pending_sprs", f"--flight-date={newer.isoformat()}")
+    assert [m.to for m in mail.outbox] == [["inst@example.com"]]
+
+    call_command("notify_pending_sprs", "--resend")
+    call_command("notify_pending_sprs", "--resend")
+
+    assert sorted(m.to[0] for m in mail.outbox) == (
+        ["inst@example.com"] * 3 + ["other@example.com"] * 2
+    )
+    assert notices(instructor).filter(dismissed=False).count() == 1
+    assert notices(other_instructor).filter(dismissed=False).count() == 1
+
+
+@pytest.mark.django_db
+def test_pending_explicit_date_run_handles_that_date_alone(
     site_config, airfield, instructor, other_instructor, student
 ):
     newer = fly(airfield, instructor, student, days_ago=2)
@@ -1047,58 +1412,36 @@ def test_pending_explicit_date_does_not_move_to_another_day(
 
 
 @pytest.mark.django_db
-def test_pending_resend_without_a_date_repeats_the_newest_day_only(
-    site_config, airfield, instructor, other_instructor, student
-):
-    """A newest day already fully reminded is still the day ``--resend`` takes."""
-    newer = fly(airfield, instructor, student, days_ago=2)
-    fly(airfield, other_instructor, student, days_ago=4)
-    call_command("notify_pending_sprs", f"--flight-date={newer.isoformat()}")
-    assert [m.to for m in mail.outbox] == [["inst@example.com"]]
-
-    call_command("notify_pending_sprs", "--resend")
-
-    assert [m.to for m in mail.outbox] == [["inst@example.com"]] * 2
-    assert notices(instructor).count() == 1
-    assert_not_reminded_of_pending(other_instructor)
-
-
-@pytest.mark.django_db
-def test_pending_every_day_failing_is_reported_in_full_and_recovers_newest_first(
+def test_pending_every_day_failing_is_reported_in_full_and_recovers_in_one_run(
     site_config, airfield, instructor, other_instructor, student
 ):
     newer = fly(airfield, instructor, student, days_ago=2)
     older = fly(airfield, other_instructor, student, days_ago=4)
-    out = StringIO()
 
     with patch(PENDING_SEND, side_effect=SMTPException("server is down")):
         with pytest.raises(CommandError) as excinfo:
-            call_command("notify_pending_sprs", stdout=out)
+            call_command("notify_pending_sprs")
 
     assert f"Inst Member ({newer})" in str(excinfo.value)
     assert f"Other Member ({older})" in str(excinfo.value)
     assert reminders().count() == 2
-    # Said after the newer day, which the older one follows, and not after
-    # the older day, which nothing follows.
-    assert out.getvalue().count(MOVING_ON) == 1
-    assert out.getvalue().count("Nobody could be reminded for") == 2
 
-    # With mail working again a run handles one day, the newest.
+    # With mail working again one run reaches both days.
     call_command("notify_pending_sprs")
 
-    assert [m.to for m in mail.outbox] == [["inst@example.com"]]
+    assert sorted(m.to for m in mail.outbox) == [
+        ["inst@example.com"],
+        ["other@example.com"],
+    ]
     assert notices(instructor).count() == 1
-    # The older day's instructor has the notice from the failed attempt and
-    # is still owed the e-mail.
     assert notices(other_instructor).count() == 1
-    assert obligations(other_instructor).get().pending_emailed_at is None
+    assert obligations(other_instructor).get().pending_emailed_at is not None
 
 
 @pytest.mark.django_db
-def test_pending_in_app_only_reminder_keeps_the_run_on_its_day(
+def test_pending_run_counts_an_in_app_only_reminder_and_goes_on_to_the_others(
     site_config, airfield, instructor, other_instructor, student
 ):
-    """An in-app notice counts as reminding somebody, beside a failed send."""
     no_email = make_member("noemail", "")
     fly(airfield, instructor, student, days_ago=2)
     fly(airfield, no_email, student, days_ago=2)
@@ -1109,31 +1452,10 @@ def test_pending_in_app_only_reminder_keeps_the_run_on_its_day(
         with pytest.raises(CommandError):
             call_command("notify_pending_sprs", stdout=out)
 
-    assert mail.outbox == []
+    assert [m.to for m in mail.outbox] == [["other@example.com"]]
     assert notices(no_email).count() == 1
     assert notices(instructor).count() == 1
-    assert_not_reminded_of_pending(other_instructor)
-    assert MOVING_ON not in out.getvalue()
-
-
-@pytest.mark.django_db
-def test_pending_explicit_date_run_does_not_say_it_goes_on(
-    site_config, airfield, instructor, other_instructor, student
-):
-    newer = fly(airfield, instructor, student, days_ago=2)
-    fly(airfield, other_instructor, student, days_ago=4)
-    out = StringIO()
-
-    with patch(PENDING_SEND, side_effect=refuse("inst@example.com")):
-        with pytest.raises(CommandError):
-            call_command(
-                "notify_pending_sprs",
-                f"--flight-date={newer.isoformat()}",
-                stdout=out,
-            )
-
-    assert f"Nobody could be reminded for {newer}" in out.getvalue()
-    assert MOVING_ON not in out.getvalue()
+    assert "Sent pending SPR reminders to 2 instructor(s)" in out.getvalue()
 
 
 @pytest.mark.django_db
@@ -1251,15 +1573,15 @@ def test_pending_error_outside_the_send_is_reported_and_the_run_goes_on(
 
 
 @pytest.mark.django_db
-def test_pending_error_on_a_later_date_is_reported_with_the_earlier_dates_failures(
+def test_pending_error_for_a_later_instructor_is_reported_with_the_earlier_failures(
     site_config, airfield, instructor, other_instructor, student
 ):
-    """A send refused on the first date is still named when the second errs."""
+    """A send refused for one instructor is still named when the next errs."""
     newer = fly(airfield, instructor, student, days_ago=2)
     older = fly(airfield, other_instructor, student, days_ago=4)
 
-    # The first date's only send is refused, so the run goes on to the older
-    # date, where building the e-mail fails.
+    # The first instructor's send is refused; the run goes on to the second,
+    # for whom building the e-mail fails.
     render = render_failing_for_second_instructor()
     out = StringIO()
     with (
@@ -1281,11 +1603,12 @@ def test_pending_error_on_a_later_date_is_reported_with_the_earlier_dates_failur
 
 
 @pytest.mark.django_db
-def test_pending_error_while_looking_for_the_next_date_reports_the_failures(
+def test_pending_error_while_looking_up_a_date_ends_the_run_before_any_email(
     site_config, airfield, instructor, other_instructor, student
 ):
-    newer = fly(airfield, instructor, student, days_ago=2)
-    fly(airfield, other_instructor, student, days_ago=4)
+    """Every date is looked up before the first send, so no e-mail goes out."""
+    fly(airfield, instructor, student, days_ago=2)
+    older = fly(airfield, other_instructor, student, days_ago=4)
 
     from instructors.utils import get_pending_sprs_for_date
 
@@ -1299,20 +1622,22 @@ def test_pending_error_while_looking_for_the_next_date_reports_the_failures(
 
     out = StringIO()
     with (
-        patch(PENDING_SEND, side_effect=SMTPException("server is down")),
+        patch(PENDING_SEND) as send,
         patch(PENDING_LOOKUP, side_effect=lookup_failing_on_second_date),
     ):
         with pytest.raises(RuntimeError, match="database went away"):
             call_command("notify_pending_sprs", stdout=out)
+        assert send.call_count == 0
 
-    assert mail.outbox == []
-    assert notices(instructor).count() == 1
     report = [line for line in log_lines(out.getvalue()) if "Stopped" in line]
     assert len(report) == 1
     assert (
-        f"Stopped by RuntimeError while looking for the next date after {newer}. "
-        f"Not accepted before that: Inst Member ({newer})" in report[0]
+        f"Stopped by RuntimeError while looking up the pending SPRs of {older}. "
+        "No e-mail has been sent in this run" in report[0]
     )
+    # The notices were brought up to date before the dates were looked up.
+    assert_not_reminded_of_pending(instructor)
+    assert_not_reminded_of_pending(other_instructor)
 
 
 # --------------------------------------------------------------------------
@@ -3953,7 +4278,6 @@ def test_reminder_state_admin_is_read_only_and_keeps_the_address_out_of_the_list
     instructor, client
 ):
     from django.contrib import admin
-    from django.urls import reverse
 
     from instructors.models import SPRReminderState
 
@@ -3990,8 +4314,6 @@ def test_member_with_a_reminder_state_row_can_be_deleted_in_the_admin(
     instructor, client
 ):
     """The read-only page must not stop the row going with its instructor."""
-    from django.urls import reverse
-
     from instructors.models import SPRReminderState
 
     SPRReminderState.objects.create(instructor=instructor)
@@ -4058,7 +4380,7 @@ def test_notice_and_email_show_the_most_urgent_of_several_levels(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("obstacle", ["malformed address", "temporary hold"])
-def test_pending_run_moves_past_a_day_whose_only_instructor_cannot_be_emailed(
+def test_pending_run_reminds_the_others_when_one_instructor_cannot_be_emailed(
     site_config, airfield, instructor, other_instructor, student, obstacle
 ):
     if obstacle == "malformed address":
@@ -5344,21 +5666,21 @@ def test_only_failures_without_an_smtp_response_stop_the_run(
 
 
 @pytest.mark.django_db
-def test_pending_run_that_stopped_sending_does_not_go_on_to_older_days(
+def test_pending_run_that_stopped_sending_attempts_no_older_day_either(
     site_config, airfield, student
 ):
     five_instructors(airfield, student, days_ago=2)
     older = make_member("older", "older@example.com")
     fly(airfield, older, student, days_ago=4)
 
-    out = StringIO()
     with patch(PENDING_SEND, side_effect=TimeoutError("timed out")) as send:
-        with pytest.raises(CommandError):
-            call_command("notify_pending_sprs", stdout=out)
+        with pytest.raises(CommandError) as failure:
+            call_command("notify_pending_sprs")
         assert send.call_count == 3
 
-    assert MOVING_ON not in out.getvalue()
-    assert_not_reminded_of_pending(older)
+    assert "not attempted" in str(failure.value)
+    assert notices(older).count() == 1
+    assert obligations(older).get().pending_emailed_at is None
 
 
 # --------------------------------------------------------------------------
@@ -5718,7 +6040,7 @@ def test_pending_dry_run_names_the_temporary_hold(
 
 
 # --------------------------------------------------------------------------
-# A pending run goes on past a day whose instructor got no e-mail
+# A pending run reminds the others when one instructor gets no e-mail
 # --------------------------------------------------------------------------
 
 
@@ -5728,14 +6050,12 @@ def test_pending_dry_run_names_the_temporary_hold(
     [
         "email_undeliverable",
         "email_refused",
-        # Not EMAIL_NOT_ATTEMPTED: a run returns it only once it has stopped
-        # sending, and such a run does not go on to another day.
+        "email_not_attempted",
         "email_held_permanent",
         "email_held_temporary",
-        "email_failed_earlier_in_run",
     ],
 )
-def test_pending_run_goes_on_past_a_day_for_every_outcome_without_an_email(
+def test_pending_run_goes_on_to_the_others_for_every_outcome_without_an_email(
     site_config, airfield, instructor, other_instructor, student, outcome
 ):
     from instructors import spr_reminders
@@ -5744,9 +6064,9 @@ def test_pending_run_goes_on_past_a_day_for_every_outcome_without_an_email(
     assert outcome in {
         spr_reminders.EMAIL_UNDELIVERABLE,
         spr_reminders.EMAIL_REFUSED,
+        spr_reminders.EMAIL_NOT_ATTEMPTED,
         spr_reminders.EMAIL_HELD_PERMANENT,
         spr_reminders.EMAIL_HELD_TEMPORARY,
-        spr_reminders.EMAIL_FAILED_EARLIER,
     }
     fly(airfield, instructor, student, days_ago=2)
     older = fly(airfield, other_instructor, student, days_ago=4)
@@ -5762,13 +6082,30 @@ def test_pending_run_goes_on_past_a_day_for_every_outcome_without_an_email(
     ):
         printed = output_of("notify_pending_sprs")
 
-    assert MOVING_ON in printed
+    assert "Sent pending SPR reminders to 1 instructor(s)" in printed
     assert [m.to for m in mail.outbox] == [["other@example.com"]]
     assert older.strftime("%B %d, %Y") in mail.outbox[0].subject
 
 
 @pytest.mark.django_db
-def test_pending_run_goes_on_past_a_day_whose_instructor_is_on_the_permanent_hold(
+def test_pending_command_rejects_an_outcome_it_cannot_receive(
+    site_config, airfield, instructor, student
+):
+    """``EMAIL_FAILED_EARLIER``: this command reaches each instructor once."""
+    from instructors.spr_reminders import EMAIL_FAILED_EARLIER, ReminderResult
+
+    fly(airfield, instructor, student, days_ago=2)
+
+    with patch(
+        "instructors.management.commands.notify_pending_sprs.deliver_spr_reminder",
+        return_value=ReminderResult(EMAIL_FAILED_EARLIER, True),
+    ):
+        with pytest.raises(CommandError, match="1 instructor"):
+            call_command("notify_pending_sprs")
+
+
+@pytest.mark.django_db
+def test_pending_run_reminds_the_others_when_one_is_on_the_permanent_hold(
     site_config, airfield, instructor, other_instructor, student
 ):
     fly(airfield, instructor, student, days_ago=2)
@@ -5781,7 +6118,7 @@ def test_pending_run_goes_on_past_a_day_whose_instructor_is_on_the_permanent_hol
 
 
 @pytest.mark.django_db
-def test_pending_run_goes_on_past_a_day_skipped_for_an_earlier_failure(
+def test_pending_run_sends_once_to_an_instructor_with_two_days_whose_send_fails(
     site_config, airfield, instructor, other_instructor, student
 ):
     from utils.email import send_mail as real_send_mail

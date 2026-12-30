@@ -701,7 +701,8 @@ class SPRReminderObligation(models.Model):
     written because nothing of the instructor's is outstanding in the
     look-back (a ``--flight-date`` outside it), so it does not prove that a
     notice existed. A later attempt at a pending e-mail that failed does not
-    change it; an attempt at an overdue one does when it comes more than
+    change it, unless the same e-mail lists a date that newly falls due,
+    when every report it lists is stamped; an attempt at an overdue one does when it comes more than
     ``OVERDUE_RESEND_WINDOW`` after, since the overdue reminder falls due
     again then.
     ``pending_emailed_at`` is when ``notify_pending_sprs`` last had an e-mail
