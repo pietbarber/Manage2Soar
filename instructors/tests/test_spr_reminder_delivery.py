@@ -22,6 +22,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
+import yaml
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -1870,30 +1871,22 @@ WEEKLY_CALENDAR = re.compile(
 
 
 def late_spr_cron_schedule(relative_path):
-    """Return the ``schedule`` of the notify_late_sprs CronJob in a manifest.
-
-    The file is read as text, since the template is not YAML until rendered:
-    it is split into its documents and the one whose container runs
-    ``notify_late_sprs`` is searched.
-    """
+    """Return the schedule from the generated standalone CronJob manifest."""
     documents = re.split(r"(?m)^---\s*$", (REPO_ROOT / relative_path).read_text())
     (document,) = [d for d in documents if re.search(r"(?m)^\s*- notify_late_sprs$", d)]
     (schedule,) = re.findall(r'(?m)^  schedule: "([^"]*)"', document)
     return schedule
 
 
-def late_spr_systemd_calendar(relative_path):
-    """Return the ``calendar`` of the notify_late_sprs entry of a job list."""
-    text = (REPO_ROOT / relative_path).read_text()
-    (entry,) = re.findall(
-        r"(?m)^  - name: notify-late-sprs\n((?:    .*\n)+)",
-        text,
-    )
-    assert re.search(r"(?m)^    command: notify_late_sprs$", entry)
-    # One entry in all runs the command, whatever the others are named.
-    assert len(re.findall(r"(?m)^\s*command:\s*notify_late_sprs\b", text)) == 1
-    (calendar,) = re.findall(r'(?m)^    calendar: "([^"]*)"', entry)
-    return calendar
+def late_spr_catalog_value(field):
+    """Return a schedule field from the catalog used by both Ansible roles."""
+    catalog = REPO_ROOT / "infrastructure/ansible/scheduled-jobs.yml"
+    (job,) = [
+        job
+        for job in yaml.safe_load(catalog.read_text())
+        if job["command"] == "notify_late_sprs"
+    ]
+    return job[field]
 
 
 @pytest.mark.parametrize(
@@ -1919,28 +1912,20 @@ def test_weekly_schedule_patterns_tell_weekly_from_other_schedules(
 
 
 @pytest.mark.parametrize(
-    "read, relative_path, pattern",
+    "read, source, pattern",
     [
         (late_spr_cron_schedule, "k8s-cronjobs.yaml", WEEKLY_CRON),
-        (
-            late_spr_cron_schedule,
-            "infrastructure/ansible/roles/gke-deploy/templates/k8s-cronjobs.yml.j2",
-            WEEKLY_CRON,
-        ),
-        (
-            late_spr_systemd_calendar,
-            "infrastructure/ansible/roles/m2s-app/defaults/main.yml",
-            WEEKLY_CALENDAR,
-        ),
+        (late_spr_catalog_value, "schedule", WEEKLY_CRON),
+        (late_spr_catalog_value, "calendar", WEEKLY_CALENDAR),
     ],
 )
 def test_reminder_interval_matches_the_schedule_of_every_deployment(
-    read, relative_path, pattern
+    read, source, pattern
 ):
     """FINAL lands on the last run only while the job runs once a week."""
-    schedule = read(relative_path)
+    schedule = read(source)
 
-    assert pattern.fullmatch(schedule), (relative_path, schedule)
+    assert pattern.fullmatch(schedule), (source, schedule)
     assert SPR_REMINDER_INTERVAL_DAYS == 7
 
 
