@@ -43,6 +43,21 @@ Git history preserves retired documents. Avoid maintaining a second issue archiv
 - **Security scans**: Run automatically on every commit (Bandit, Safety, secret detection)
 - **Code formatting**: Automatic formatting with Black, isort, django-upgrade
 
+#### App import directions
+
+Import Linter checks direct imports between the apps listed in
+[pyproject.toml](pyproject.toml). The contract allows the existing directions
+and blocks new ones. It covers package roots and submodules and skips imports
+guarded by `TYPE_CHECKING`. Keep new dependencies within existing directions
+or route shared behavior through `utils` where practical.
+
+To run the same check as CI from the repository root:
+
+```bash
+.venv/bin/python -m pip install import-linter==2.18
+.venv/bin/lint-imports --no-cache
+```
+
 ### Contribution Process
 
 1. **Create an issue** for major changes to discuss approach
