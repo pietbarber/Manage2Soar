@@ -11,6 +11,7 @@ from members.models import Member, MemberRoleAssignment
 from members.services.role_assignments import (
     _set_manual_role_internal as set_manual_role,
 )
+from members.tests.role_fixtures import seed_operational_grant_roles
 
 
 @pytest.fixture
@@ -145,6 +146,7 @@ def test_stats_monger_migration_preserves_ambiguous_direct_and_role_grants(
 @pytest.mark.django_db(transaction=True)
 def test_stats_export_forward_and_rollback_preserve_direct_exceptions():
     """Both a post-0045 exception and flag+exception survive 0053/0054 and undo."""
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     before = ("members", "0052_sync_registered_role_capabilities")
