@@ -402,19 +402,49 @@ def test_renamed_role_allows_manager_edits(manager, target):
     validate_changes(manager, target, {"director": True})
 
 
-def test_manager_cannot_assign_operational_group_with_extra_authority(manager, target):
-    group = Group.objects.get(role_metadata__key="duty_officers")
+@pytest.mark.parametrize(
+    ("role_key", "flag"),
+    [("duty_officers", "duty_officer"), ("towpilots", "towpilot")],
+)
+def test_manager_cannot_assign_operational_group_with_extra_authority(
+    client, manager, target, role_key, flag
+):
+    group = Group.objects.get(role_metadata__key=role_key)
     group.permissions.add(
         Permission.objects.get(
             content_type__app_label="members", codename="change_member"
         )
     )
+    client.force_login(manager)
+    url = reverse("admin:members_member_change", args=[target.pk])
+    page = client.get(url)
+    assert page.status_code == 200
+    data = {
+        "username": target.username,
+        "membership_status": target.membership_status,
+        "glider_rating": target.glider_rating,
+        "date_joined_0": target.date_joined.strftime("%Y-%m-%d"),
+        "date_joined_1": target.date_joined.strftime("%H:%M:%S"),
+        "contact_visibility_email": "inherit",
+        "contact_visibility_phone": "inherit",
+        "contact_visibility_address": "inherit",
+        flag: "on",
+        "_save": "Save",
+    }
+    for inline in page.context["inline_admin_formsets"]:
+        prefix = inline.formset.prefix
+        data[f"{prefix}-TOTAL_FORMS"] = 0
+        data[f"{prefix}-INITIAL_FORMS"] = 0
 
-    with pytest.raises(AssertionError, match="requires superuser review"):
-        edit(manager, target, duty_officer="on")
+    response = client.post(url, data)
 
+    assert response.status_code == 200
+    form = response.context["adminform"].form
+    assert form.non_field_errors() == [
+        "This operational role requires superuser review."
+    ]
     target.refresh_from_db()
-    assert not target.duty_officer
+    assert not getattr(target, flag)
     assert not target.groups.filter(pk=group.pk).exists()
     assert not target.role_assignments.filter(group=group).exists()
 
