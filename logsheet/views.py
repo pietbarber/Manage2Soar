@@ -1388,8 +1388,12 @@ def flight_split_request_detail(request, token):
         # Lock the billing period before the split request: close_period()
         # takes the same two locks in that order, so the two can't deadlock.
         period_closed = lock_period_for_date(log_date)
+        # Lock the request only, not the flight it is joined to. The
+        # correction below locks today's billing period, and a guest
+        # remittance holds that period and then needs the flight row its
+        # entry points at: locking the flight here first could deadlock.
         split_request = (
-            FlightSplitRequest.objects.select_for_update()
+            FlightSplitRequest.objects.select_for_update(of=("self",))
             .select_related("flight")
             .get(pk=split_request.pk)
         )
