@@ -279,7 +279,7 @@
                 <a class="dropdown-item" href="{% url 'instructors:instructors-dashboard' %}">🏠 Instructor Home</a>
               </li>
               {% endif %}
-              {% if role_access.syllabus_edit %}
+              {% if role_access.training_view or role_access.syllabus_edit %}
               <li class="nav-item">
                 <a class="dropdown-item" href="{% url 'instructors:syllabus_overview' %}">📚 Syllabus Overview</a>
               </li>
