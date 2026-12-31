@@ -1,20 +1,22 @@
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
+from django.urls import reverse
 
+from billing.obligations import treasurer_recipients
 from billing.permissions import has_billing_access, require_manual_transaction_access
 from logsheet.permissions import has_logsheet_finance_access
 from members.models import Member
 
 
 @pytest.fixture
-def treasurer(db):
+def treasurer(db, seeded_treasurer_group):
     member = Member.objects.create_user(
         username="capability-treasurer",
         treasurer=True,
         membership_status="Full Member",
     )
-    member.groups.add(Group.objects.get(name="Treasurer"))
+    member.groups.add(seeded_treasurer_group)
     return member
 
 
@@ -26,6 +28,31 @@ def test_treasurer_receives_registered_finance_capabilities(treasurer):
     assert has_billing_access(treasurer)
     assert has_logsheet_finance_access(treasurer)
     assert has_logsheet_finance_access(treasurer, export=True)
+
+
+@pytest.mark.django_db
+def test_treasurer_group_finance_grant_can_be_revoked_without_removing_export(
+    treasurer,
+):
+    group = Group.objects.get(name="Treasurer")
+    manage = Permission.objects.get(
+        content_type__app_label="logsheet", codename="can_manage_logsheet_finances"
+    )
+
+    assert has_logsheet_finance_access(treasurer)
+    group.permissions.remove(manage)
+    # Reload to avoid Django's per-instance permission cache.
+    treasurer = Member.objects.get(pk=treasurer.pk)
+    assert treasurer.treasurer
+    assert not treasurer.has_perm("logsheet.can_manage_logsheet_finances")
+    assert not has_logsheet_finance_access(treasurer)
+    assert treasurer.has_perm("logsheet.can_export_logsheet_finances")
+    assert has_logsheet_finance_access(treasurer, export=True)
+
+    group.permissions.add(manage)
+    treasurer = Member.objects.get(pk=treasurer.pk)
+    assert has_logsheet_finance_access(treasurer)
+    assert treasurer.has_perm("logsheet.can_export_logsheet_finances")
 
 
 @pytest.mark.django_db
@@ -77,3 +104,28 @@ def test_superuser_keeps_finance_access(db):
     assert has_billing_access(superuser)
     assert has_logsheet_finance_access(superuser)
     assert has_logsheet_finance_access(superuser, export=True)
+
+
+@pytest.mark.django_db
+def test_billing_reminders_and_ledger_use_the_explicit_grant(client):
+    permission = Permission.objects.get(
+        content_type__app_label="billing", codename="can_manage_billing"
+    )
+    flagged = Member.objects.create_superuser(
+        username="flagged-billing-superuser", password="test-password"
+    )
+    Member.objects.filter(pk=flagged.pk).update(treasurer=True)
+    recipient = Member.objects.create_user(
+        username="granted-billing-member", membership_status="Full Member"
+    )
+    recipient.user_permissions.add(permission)
+    assert recipient in treasurer_recipients()
+    assert flagged not in treasurer_recipients()
+
+    client.force_login(recipient)
+    endpoint = reverse("billing:ledger_list")
+    assert client.get(endpoint).status_code == 200
+    recipient.user_permissions.remove(permission)
+    denied = client.get(endpoint)
+    assert denied.status_code == 403
+    assert b"billing.can_manage_billing" in denied.content

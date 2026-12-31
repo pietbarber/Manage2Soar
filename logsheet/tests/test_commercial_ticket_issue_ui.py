@@ -1,4 +1,5 @@
 import pytest
+from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -6,6 +7,11 @@ from django.urls import reverse
 
 from logsheet.models import Airfield, CommercialTicket, Flight, Glider, Logsheet
 from siteconfig.models import SiteConfiguration
+
+
+def _sync_treasurer(user):
+    user.groups.add(Group.objects.get(name="Treasurer"))
+    return user
 
 
 @pytest.mark.django_db
@@ -22,7 +28,6 @@ def test_issue_ticket_view_denies_member_without_role(client, django_user_model)
         email="member@example.com",
         membership_status="Full Member",
     )
-
     client.force_login(user)
     response = client.get(reverse("logsheet:issue_commercial_ticket"))
 
@@ -51,6 +56,8 @@ def test_issue_ticket_view_allows_configured_roles(
         membership_status="Full Member",
         **kwargs,
     )
+    if role_field == "treasurer":
+        _sync_treasurer(user)
 
     client.force_login(user)
     response = client.get(reverse("logsheet:issue_commercial_ticket"))
@@ -75,6 +82,7 @@ def test_issue_ticket_post_creates_available_ticket_with_entered_by(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
 
     client.force_login(user)
     response = client.post(
@@ -172,6 +180,8 @@ def test_commercial_ticket_register_allows_configured_roles(
         membership_status="Full Member",
         **kwargs,
     )
+    if role_field == "treasurer":
+        _sync_treasurer(user)
 
     client.force_login(user)
     response = client.get(reverse("logsheet:commercial_ticket_register"))
@@ -196,6 +206,7 @@ def test_commercial_ticket_register_redirects_when_feature_disabled(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
 
     client.force_login(user)
     response = client.get(reverse("logsheet:commercial_ticket_register"))
@@ -221,6 +232,7 @@ def test_issue_ticket_post_handles_allocation_validation_error(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
 
     def _raise_allocation_error(**_kwargs):
         raise ValidationError(
@@ -259,6 +271,7 @@ def test_commercial_ticket_register_paginates_results(client, django_user_model)
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
 
     for i in range(55):
         CommercialTicket.objects.create(ticket_number=f"T-{i + 1:06d}")
@@ -314,6 +327,7 @@ def test_issue_ticket_page_renders_zero_amount_values(client, django_user_model)
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     CommercialTicket.objects.create(ticket_number="T-000222", amount_paid="0.00")
 
     client.force_login(user)
@@ -340,6 +354,7 @@ def test_commercial_ticket_register_renders_zero_amount_values(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     CommercialTicket.objects.create(ticket_number="T-000223", amount_paid="0.00")
 
     client.force_login(user)
@@ -366,6 +381,7 @@ def test_commercial_ticket_register_avoids_extra_queries_for_flight_logsheet(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     airfield = Airfield.objects.create(identifier="KPRG", name="PRG Field")
     glider = Glider.objects.create(
         make="Schleicher",
@@ -465,6 +481,7 @@ def test_commercial_ticket_detail_view_renders_ticket_fields(client, django_user
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     ticket = CommercialTicket.objects.create(
         ticket_number="T-300002",
         gift_certificate_number="GC-DET",
@@ -497,6 +514,7 @@ def test_edit_commercial_ticket_allows_available_only(client, django_user_model)
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     available_ticket = CommercialTicket.objects.create(ticket_number="T-300003")
     redeemed_ticket = CommercialTicket.objects.create(ticket_number="T-300004")
     redeemed_ticket.transition_to(
@@ -565,6 +583,7 @@ def test_register_and_issue_tables_show_gift_certificate_indicator(
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
     CommercialTicket.objects.create(
         ticket_number="T-300005",
         gift_certificate_number="GC-TABLE",
@@ -597,6 +616,7 @@ def test_register_and_detail_show_reserved_pending_label(client, django_user_mod
         membership_status="Full Member",
         treasurer=True,
     )
+    _sync_treasurer(user)
 
     airfield = Airfield.objects.create(identifier="KPND", name="Pending Field")
     glider = Glider.objects.create(

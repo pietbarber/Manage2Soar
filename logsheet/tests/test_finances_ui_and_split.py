@@ -463,6 +463,7 @@ def test_finalized_split_request_corrects_only_after_partner_accepts(
     logsheet_with_flights.save(update_fields=["finalized"])
     active_member.treasurer = True
     active_member.save(update_fields=["treasurer"])
+    active_member._sync_groups()
 
     post_flight_charges(
         flight=flight,
@@ -531,6 +532,7 @@ def test_finalized_split_request_rejects_self_as_partner(
     logsheet_with_flights.save(update_fields=["finalized"])
     active_member.treasurer = True
     active_member.save(update_fields=["treasurer"])
+    active_member._sync_groups()
     post_flight_charges(
         flight=flight,
         actor=active_member,
@@ -558,6 +560,7 @@ def test_closing_period_requires_pending_split_requests_to_be_resolved(
 ):
     active_member.treasurer = True
     active_member.save(update_fields=["treasurer"])
+    active_member._sync_groups()
     flight = Flight.objects.filter(logsheet=logsheet_with_flights).get()
     split_request = FlightSplitRequest.objects.create(
         flight=flight,
@@ -599,6 +602,7 @@ def test_treasurer_can_accept_open_split_request_with_reason(
     logsheet_with_flights.save(update_fields=["finalized"])
     active_member.treasurer = True
     active_member.save(update_fields=["treasurer"])
+    active_member._sync_groups()
 
     post_flight_charges(
         flight=flight,
@@ -705,7 +709,6 @@ def test_misc_charges_integration(client, active_member, logsheet_with_flights):
     3. Misc column is conditionally displayed when misc charges exist
     """
     from logsheet.models import MemberCharge
-    from members.models import Member
     from siteconfig.models import ChargeableItem
 
     # Create a chargeable item

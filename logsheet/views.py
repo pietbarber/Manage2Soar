@@ -65,7 +65,6 @@ from django.views.decorators.http import require_GET, require_POST
 
 from billing.decorators import billing_app_required
 from duty_roster.models import GliderReservation
-from logsheet.permissions import has_logsheet_finance_access
 from logsheet.stats_storage import private_stats_name, stats_dump_expired
 from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
@@ -127,7 +126,12 @@ from .models import (
     TowplaneCloseout,
     TowplaneRentalCharge,
 )
-from .permissions import has_logsheet_finance_access, has_stats_dump_export_access
+from .permissions import (
+    can_edit_logsheet,
+    can_unfinalize_logsheet,
+    has_logsheet_finance_access,
+    has_stats_dump_export_access,
+)
 from .services import finalize_logsheet_financials
 from .utils.aircraft import get_available_gliders
 from .utils.finalization_email import enqueue_finalization_summary_email_job
@@ -1155,9 +1159,7 @@ def update_flight_split(request, flight_id):
     reason = ""
     if logsheet.finalized:
         if not (
-            request.user.is_superuser
-            or has_logsheet_finance_access(request.user)
-            or request.user == flight.pilot
+            has_logsheet_finance_access(request.user) or request.user == flight.pilot
         ):
             return JsonResponse(
                 {
@@ -2106,7 +2108,6 @@ def manage_logsheet(request, pk):
     elif request.method == "POST":
         if "revise" in request.POST:
             from billing.models import LedgerEntry
-            from logsheet.utils.permissions import can_unfinalize_logsheet
 
             if LedgerEntry.objects.filter(
                 flight__logsheet=logsheet,
@@ -2155,8 +2156,6 @@ def manage_logsheet(request, pk):
         launch_time__isnull=False, landing_time__isnull=True
     ).count()
     flight_pending = flights.filter(launch_time__isnull=True).count()
-
-    from logsheet.utils.permissions import can_edit_logsheet
 
     # Get glider reservations for this day (Issue #410)
     reservations = GliderReservation.get_reservations_for_date(logsheet.log_date)
@@ -2409,8 +2408,6 @@ def edit_flight(request, logsheet_pk, flight_pk):
     flight = get_object_or_404(Flight, pk=flight_pk, logsheet=logsheet)
 
     # Only allow edits if user has permission
-    from logsheet.utils.permissions import can_edit_logsheet
-
     if not can_edit_logsheet(request.user, logsheet):
         return HttpResponseForbidden("This logsheet is finalized and cannot be edited.")
 
@@ -3549,8 +3546,6 @@ def edit_logsheet_closeout(request, pk):
         logsheet=logsheet
     ).select_related("reported_by", "glider", "towplane")
 
-    from logsheet.utils.permissions import can_edit_logsheet
-
     if not can_edit_logsheet(request.user, logsheet):
         return HttpResponseForbidden("This logsheet is finalized and cannot be edited.")
     site_config = SiteConfiguration.objects.first()
@@ -4085,8 +4080,6 @@ def add_towplane_closeout(request, pk):
     """Add a towplane closeout manually for rental or other non-towing usage."""
     logsheet = get_object_or_404(Logsheet, pk=pk)
 
-    from logsheet.utils.permissions import can_edit_logsheet
-
     if not can_edit_logsheet(request.user, logsheet):
         return HttpResponseForbidden("This logsheet is finalized and cannot be edited.")
 
@@ -4221,8 +4214,6 @@ def view_logsheet_closeout(request, pk):
     # Check if towplane rentals are enabled for conditional display
     config = SiteConfiguration.objects.first()
     towplane_rental_enabled = config.allow_towplane_rental if config else False
-    from logsheet.utils.permissions import can_edit_logsheet
-
     return render(
         request,
         "logsheet/view_closeout.html",

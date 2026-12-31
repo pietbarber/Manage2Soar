@@ -25,16 +25,18 @@ def member(db):
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="manual-treasurer",
         treasurer=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 def test_manual_posting_requires_treasurer_or_superuser(member):
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         post_manual_charge(
             member=member,
             actor=member,
@@ -211,7 +213,7 @@ def test_guest_payment_remittance_is_treasurer_only(member, treasurer):
         description="Guest cash pending",
     )
 
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         remit_guest_payment(
             entry=pending,
             actor=member,
@@ -369,7 +371,7 @@ def test_manual_reversal_requires_staff_and_preserves_reason(member, treasurer):
         description="Manual charge",
         reason="Correction",
     )
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         reverse_manual_entry(
             entry=entry,
             actor=member,

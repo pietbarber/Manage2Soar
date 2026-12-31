@@ -6,12 +6,12 @@ according to the business rules defined in Issue #198.
 """
 
 import pytest
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission
 from django.test import TestCase
 from django.urls import reverse
 
 from logsheet.models import Logsheet, RevisionLog
-from logsheet.utils.permissions import can_edit_logsheet, can_unfinalize_logsheet
+from logsheet.permissions import can_edit_logsheet, can_unfinalize_logsheet
 from members.models import Member
 
 
@@ -67,6 +67,12 @@ class TestLogsheetPermissions(TestCase):
             membership_status="Non-Member",
         )
 
+        unfinalize_permission = Permission.objects.get(
+            content_type__app_label="logsheet", codename="can_unfinalize_logsheet"
+        )
+        self.treasurer.user_permissions.add(unfinalize_permission)
+        self.webmaster.user_permissions.add(unfinalize_permission)
+
         # Create test logsheet
         from datetime import date
 
@@ -76,6 +82,16 @@ class TestLogsheetPermissions(TestCase):
             created_by=self.duty_officer,
             finalized=False,
         )
+
+    def test_inactive_accounts_cannot_edit_or_unfinalize(self):
+        for user in (self.superuser, self.treasurer, self.webmaster, self.duty_officer):
+            with self.subTest(user=user.username):
+                user.is_active = False
+                self.logsheet.finalized = False
+                self.assertFalse(can_edit_logsheet(user, self.logsheet))
+                self.logsheet.finalized = True
+                self.assertFalse(can_unfinalize_logsheet(user, self.logsheet))
+                self.assertFalse(can_edit_logsheet(user, self.logsheet))
 
     def test_unauthenticated_user_cannot_unfinalize(self):
         """Test that None or unauthenticated user cannot unfinalize"""
@@ -96,14 +112,14 @@ class TestLogsheetPermissions(TestCase):
         self.assertTrue(can_unfinalize_logsheet(self.superuser, self.logsheet))
 
     def test_treasurer_can_unfinalize(self):
-        """Test that treasurers can unfinalize any logsheet"""
+        """Test that an explicitly granted treasurer can unfinalize logsheets."""
         self.logsheet.finalized = True
         self.logsheet.save()
 
         self.assertTrue(can_unfinalize_logsheet(self.treasurer, self.logsheet))
 
     def test_webmaster_can_unfinalize(self):
-        """Test that webmasters can unfinalize any logsheet"""
+        """Test that an explicitly granted webmaster can unfinalize logsheets."""
         self.logsheet.finalized = True
         self.logsheet.save()
 
@@ -178,15 +194,47 @@ class TestLogsheetPermissions(TestCase):
             note="Logsheet returned to revised state",
         )
 
-        RevisionLog.objects.create(
-            logsheet=self.logsheet, revised_by=self.superuser, note="Logsheet finalized"
+        latest = RevisionLog.objects.create(
+            logsheet=self.logsheet,
+            revised_by=self.regular_member,
+            note="Logsheet finalized",
         )
+        first_finalization = (
+            RevisionLog.objects.filter(
+                logsheet=self.logsheet, note="Logsheet finalized"
+            )
+            .exclude(pk=latest.pk)
+            .get()
+        )
+        latest.revised_at = first_finalization.revised_at
+        latest.save(update_fields=["revised_at"])
 
-        # Only the most recent finalizer (superuser) should be able to unfinalize
-        # (though superuser can anyway due to role)
-        self.assertTrue(can_unfinalize_logsheet(self.superuser, self.logsheet))
+        # Explicitly verify the most recent finalizer; ordinary role access cannot mask it.
+        self.assertTrue(can_unfinalize_logsheet(self.regular_member, self.logsheet))
         # The original finalizer (duty_officer) should not be able to unfinalize
         self.assertFalse(can_unfinalize_logsheet(self.duty_officer, self.logsheet))
+        self.regular_member.is_active = False
+        self.assertFalse(can_unfinalize_logsheet(self.regular_member, self.logsheet))
+
+    def test_explicit_unfinalize_permission_grants_access(self):
+        self.logsheet.finalized = True
+        self.logsheet.save()
+        permission = Permission.objects.get(
+            content_type__app_label="logsheet", codename="can_unfinalize_logsheet"
+        )
+        self.regular_member.user_permissions.add(permission)
+        self.assertTrue(can_unfinalize_logsheet(self.regular_member, self.logsheet))
+
+    def test_unfinalize_grant_revocation_overrides_legacy_role_flag(self):
+        self.logsheet.finalized = True
+        self.logsheet.save()
+        permission = Permission.objects.get(
+            content_type__app_label="logsheet", codename="can_unfinalize_logsheet"
+        )
+        self.treasurer.user_permissions.remove(permission)
+        treasurer = Member.objects.get(pk=self.treasurer.pk)
+        self.assertTrue(treasurer.treasurer)
+        self.assertFalse(can_unfinalize_logsheet(treasurer, self.logsheet))
 
     def test_can_edit_unfinalized_logsheet(self):
         """Test that anyone can edit an unfinalized logsheet"""
@@ -249,7 +297,7 @@ class TestLogsheetPermissions(TestCase):
         self.assertFalse(can_edit_logsheet(None, self.logsheet))
 
     def test_multiple_roles_still_work(self):
-        """Test that users with multiple roles still work correctly"""
+        """Test that explicit capability grants work alongside role flags."""
         # Create user with multiple roles
         multi_role_user = Member.objects.create_user(
             username="multirole",
@@ -258,6 +306,11 @@ class TestLogsheetPermissions(TestCase):
             webmaster=True,
             duty_officer=True,
             membership_status="Full Member",
+        )
+        multi_role_user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="logsheet", codename="can_unfinalize_logsheet"
+            )
         )
 
         self.logsheet.finalized = True
