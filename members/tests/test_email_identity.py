@@ -130,6 +130,7 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
     before = [("members", "0059_backfill_missing_role_assignment_events")]
     after = [("members", "0060_unique_member_emails")]
     executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes()
     executor.migrate(before)
     HistoricalMember = executor.loader.project_state(before).apps.get_model(
         "members", "Member"
@@ -188,7 +189,7 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
         assert email_matches(Member.objects.all(), "taken@example.com").count() == 1
     finally:
         HistoricalMember.objects.filter(pk__in=created_ids).delete()
-        MigrationExecutor(connection).migrate(after)
+        MigrationExecutor(connection).migrate(latest)
 
 
 @pytest.mark.django_db
