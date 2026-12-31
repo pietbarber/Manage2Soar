@@ -6,7 +6,7 @@ member owe?". The club books answer "where is the club's money, and where did
 it come from and go?": bank and cash balances, expenses such as field rent and
 maintenance, other income, and the General Fund.
 
-Treasurers and superusers reach the books from the **Club Finances** menu.
+Active members with `billing.can_manage_billing` and active superusers reach the books from the **Club Finances** menu.
 While club books are on, Member Billing moves from **Log Sheets** to that menu,
 below Club Ledger.
 
@@ -86,7 +86,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 
 `post_journal_entry` refuses an entry when:
 - club accounting is off;
-- the actor isn't a treasurer or superuser (member postings excepted);
+- the actor lacks `billing.can_manage_billing` and is not an active superuser (member postings excepted);
 - Finances Setup hasn't posted an opening entry yet (only the opening entry
   itself can be posted first). An earlier entry would lock setup out;
 - the date is in the future, before the start date (the opening entry must be

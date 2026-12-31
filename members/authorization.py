@@ -128,14 +128,9 @@ def has_syllabus_edit_access(user):
 
 def has_bulk_qualification_access(user):
     """Return whether an active member may assign qualifications in bulk."""
-    if not user or not getattr(user, "is_authenticated", False):
-        return False
-    if not getattr(user, "is_active", False) or not is_active_member(user):
-        return False
-    return bool(
-        getattr(user, "is_superuser", False)
-        or user.has_perm(BULK_QUALIFICATION_PERMISSION)
-    )
+    return resolve_authorization(
+        user, BULK_QUALIFICATION_PERMISSION, require_active_member=True
+    ).allow
 
 
 @dataclass(frozen=True)

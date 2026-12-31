@@ -11,8 +11,8 @@ import logging
 from datetime import date
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
 from django.contrib.auth.models import Permission
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.template.loader import render_to_string
@@ -237,10 +237,12 @@ def treasurer_recipients():
         content_type__app_label="billing",
         codename=BILLING_PERMISSION.split(".", 1)[1],
     ).first()
-    condition = Q(treasurer=True)
-    if permission is not None:
-        condition |= Q(user_permissions=permission) | Q(groups__permissions=permission)
-    candidates = Member.objects.filter(condition, is_active=True).distinct()
+    if permission is None:
+        return []
+    candidates = Member.objects.filter(
+        Q(user_permissions=permission) | Q(groups__permissions=permission),
+        is_active=True,
+    ).distinct()
     return [member for member in candidates if has_billing_access(member)]
 
 
