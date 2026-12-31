@@ -464,6 +464,28 @@ def test_status_rename_keeps_member_identity_and_later_revocation(
     assert not member.groups.filter(pk=role.pk).exists()
 
 
+def test_member_charge_admin_requires_add_grant(member):
+    from logsheet.models import MemberCharge
+
+    member.duty_officer = True
+    request = RequestFactory().get("/admin/")
+    request.user = member
+    assert not admin.site._registry[MemberCharge].has_add_permission(request)
+
+
+def test_member_charge_admin_allows_staff_with_seeded_duty_officer_grant(member):
+    from logsheet.models import MemberCharge
+
+    member.is_staff = True
+    member.duty_officer = True
+    member.save(update_fields=["is_staff", "duty_officer"])
+    member._sync_groups()
+    request = RequestFactory().get("/admin/")
+    request.user = Member.objects.get(pk=member.pk)
+    assert request.user.is_staff
+    assert admin.site._registry[MemberCharge].has_add_permission(request)
+
+
 def test_member_edit_link_requires_admin_entry(member):
     from members.context_processors import authorization
 

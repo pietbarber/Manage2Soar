@@ -2,6 +2,7 @@ from datetime import date
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 
 from logsheet.models import (
     AircraftMeister,
@@ -135,6 +136,7 @@ def member_towpilot(db):
         membership_status="Full Member",
         towpilot=True,
     )
+    user.groups.add(Group.objects.get(role_metadata__key="towpilots"))
     return user
 
 
@@ -182,6 +184,7 @@ def member_duty_officer(db):
         duty_officer=True,
         assistant_duty_officer=True,
     )
+    user.groups.add(Group.objects.get(role_metadata__key="duty_officers"))
     return user
 
 
@@ -198,6 +201,7 @@ def member_duty_officer_instructor(db):
         duty_officer=True,
         instructor=True,
     )
+    user.groups.add(Group.objects.get(role_metadata__key="duty_officers"))
     return user
 
 
@@ -214,4 +218,6 @@ def member_duty_officer_towpilot(db):
         duty_officer=True,
         towpilot=True,
     )
+    user.groups.add(Group.objects.get(role_metadata__key="duty_officers"))
+    user.groups.add(Group.objects.get(role_metadata__key="towpilots"))
     return user

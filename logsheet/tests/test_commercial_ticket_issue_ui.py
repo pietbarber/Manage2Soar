@@ -14,6 +14,11 @@ def _sync_treasurer(user):
     return user
 
 
+def _sync_duty_officer(user):
+    user.groups.add(Group.objects.get(role_metadata__key="duty_officers"))
+    return user
+
+
 @pytest.mark.django_db
 def test_issue_ticket_view_denies_member_without_role(client, django_user_model):
     SiteConfiguration.objects.create(
@@ -56,13 +61,39 @@ def test_issue_ticket_view_allows_configured_roles(
         membership_status="Full Member",
         **kwargs,
     )
-    if role_field == "treasurer":
+    if role_field == "duty_officer":
+        _sync_duty_officer(user)
+    elif role_field == "treasurer":
         _sync_treasurer(user)
 
     client.force_login(user)
     response = client.get(reverse("logsheet:issue_commercial_ticket"))
 
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_duty_officer_boolean_alone_does_not_grant_ticket_access(
+    client, django_user_model
+):
+    SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="example.org",
+        club_abbreviation="TC",
+        commercial_rides_enabled=True,
+    )
+    user = django_user_model.objects.create_user(
+        username="boolean_only_duty_officer",
+        password="testpass123",
+        email="boolean-only@example.com",
+        membership_status="Full Member",
+        duty_officer=True,
+    )
+    client.force_login(user)
+
+    response = client.get(reverse("logsheet:issue_commercial_ticket"))
+
+    assert response.status_code == 403
 
 
 @pytest.mark.django_db
@@ -120,6 +151,7 @@ def test_issue_ticket_post_auto_numbers_sequentially(client, django_user_model):
         membership_status="Full Member",
         duty_officer=True,
     )
+    _sync_duty_officer(user)
 
     CommercialTicket.objects.create(ticket_number="T-000009")
 
@@ -180,7 +212,9 @@ def test_commercial_ticket_register_allows_configured_roles(
         membership_status="Full Member",
         **kwargs,
     )
-    if role_field == "treasurer":
+    if role_field == "duty_officer":
+        _sync_duty_officer(user)
+    elif role_field == "treasurer":
         _sync_treasurer(user)
 
     client.force_login(user)
@@ -301,6 +335,7 @@ def test_commercial_ticket_register_renders_entered_at_and_blank_amount(
         membership_status="Full Member",
         duty_officer=True,
     )
+    _sync_duty_officer(user)
     ticket = CommercialTicket.objects.create(ticket_number="T-000111", amount_paid=None)
 
     client.force_login(user)

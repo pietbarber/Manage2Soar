@@ -11,6 +11,8 @@ from duty_roster.permissions import (
 )
 from knowledgetest.permissions import has_question_bank_management_access
 from logsheet.permissions import (
+    can_view_tow_logbook,
+    has_commercial_ticket_access,
     has_logsheet_finance_access,
     has_stats_dump_export_access,
 )
@@ -48,10 +50,8 @@ def authorization(request):
             "stats_dump_export": bool(
                 is_active_member(user) and has_stats_dump_export_access(user)
             ),
-            "commercial_ticket": bool(
-                getattr(user, "duty_officer", False)
-                or has_logsheet_finance_access(user)
-            ),
+            "commercial_ticket": has_commercial_ticket_access(user),
+            "tow_logbook": can_view_tow_logbook(user),
             "instructor": has_training_record_access(user),
             "training_view": has_training_record_access(user),
             "training_write": has_training_record_action(user),

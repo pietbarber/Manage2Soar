@@ -1715,6 +1715,13 @@ class Logsheet(models.Model):
             ("can_manage_logsheet_finances", "Can manage logsheet finances"),
             ("can_export_logsheet_finances", "Can export logsheet finances"),
             ("can_export_stats_dump", "Can export raw flight statistics"),
+            (
+                "can_manage_maintenance_deadlines",
+                "Can manage maintenance deadlines fleet-wide",
+            ),
+            ("can_manage_oil_changes", "Can manage towplane oil changes fleet-wide"),
+            ("can_issue_commercial_tickets", "Can issue and manage commercial tickets"),
+            ("can_view_tow_logbook", "Can view tow pilot logbooks"),
         )
         unique_together = ("log_date", "airfield")
 
