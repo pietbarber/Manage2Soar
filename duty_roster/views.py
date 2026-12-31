@@ -3702,7 +3702,7 @@ def propose_roster(request):
 def duty_delinquents_detail(request):
     """
     Detailed view of members who haven't been performing duty.
-    Accessible only to rostermeister, member-meister, directors, and superusers.
+    Requires the duty-delinquents reporting permission for active members.
     """
     from datetime import timedelta
 
