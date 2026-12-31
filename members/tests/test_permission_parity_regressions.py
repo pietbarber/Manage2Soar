@@ -406,6 +406,11 @@ def test_legacy_staff_retains_roster_message_and_written_test_capabilities(
     member.save()
     client.force_login(member)
     response = client.get(reverse("duty_roster:edit_roster_message"))
+    assert response.status_code == 302
+    grant(member, "duty_roster.can_edit_roster_message")
+    member = Member.objects.get(pk=member.pk)
+    client.force_login(member)
+    response = client.get(reverse("duty_roster:edit_roster_message"))
     assert response.status_code == 200
     request = RequestFactory().get("/")
     request.user = member

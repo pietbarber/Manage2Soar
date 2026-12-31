@@ -115,9 +115,12 @@ require qualification-assignment authority before accepting embedded awards.
 Roster generation and assignment editing use separate capabilities.
 The knowledge-test practice builder remains available to active members; the
 separate instructor-facing assignment builder retains its write-capability gate.
-Existing staff access to roster announcements, swap visibility, and written-test
-administration remains as a compatibility path; retiring it requires an
-explicit endpoint policy decision and parity coverage.
+Roster announcements accept `duty_roster.can_edit_roster_message` or the
+legacy `duty_roster.edit_dutyroster_message` grant for active members.
+Broad swap visibility requires `duty_roster.view_all_swap_requests` or
+`duty_roster.can_manage_any_swap`.
+Existing staff access to written-test administration remains as a
+compatibility path.
 
 Shared written-test presets retain the legacy Webmaster/Chief Flight Instructor
 management boundary (deletion remains Webmaster-only). The unseeded

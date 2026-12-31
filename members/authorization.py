@@ -74,29 +74,16 @@ def has_role_admin_access(user):
 
 def has_membership_application_view_access(user):
     """Return whether *user* may view application-management screens."""
-    if not user or not getattr(user, "is_authenticated", False):
-        return False
-    if not getattr(user, "is_active", False) or not is_active_member(user):
-        return False
-    return bool(
-        user.has_perm("members.view_membership_applications")
-        or getattr(user, "director", False)
-        or getattr(user, "member_manager", False)
-        or has_webmaster_compatibility_access(user)
-    )
+    return resolve_authorization(
+        user, "members.view_membership_applications", require_active_member=True
+    ).allow or has_membership_application_modify_access(user)
 
 
 def has_membership_application_modify_access(user):
     """Return whether *user* may modify application-management screens."""
-    if not user or not getattr(user, "is_authenticated", False):
-        return False
-    if not getattr(user, "is_active", False) or not is_active_member(user):
-        return False
-    return bool(
-        user.has_perm("members.can_manage_membership_applications")
-        or getattr(user, "member_manager", False)
-        or has_webmaster_compatibility_access(user)
-    )
+    return resolve_authorization(
+        user, "members.can_manage_membership_applications", require_active_member=True
+    ).allow
 
 
 def has_training_record_access(user):
@@ -106,9 +93,7 @@ def has_training_record_access(user):
         TRAINING_VIEW_PERMISSION,
         require_active_member=True,
     )
-    if decision.allow:
-        return True
-    return decision.reason == "no_grant" and bool(getattr(user, "instructor", False))
+    return decision.allow
 
 
 def has_training_record_action(user):
@@ -118,9 +103,7 @@ def has_training_record_action(user):
         TRAINING_RECORD_PERMISSION,
         require_active_member=True,
     )
-    if decision.allow:
-        return True
-    return decision.reason == "no_grant" and bool(getattr(user, "instructor", False))
+    return decision.allow
 
 
 def has_qualification_assignment_access(user):
@@ -130,9 +113,7 @@ def has_qualification_assignment_access(user):
         QUALIFICATION_ASSIGN_PERMISSION,
         require_active_member=True,
     )
-    if decision.allow:
-        return True
-    return decision.reason == "no_grant" and bool(getattr(user, "instructor", False))
+    return decision.allow
 
 
 def has_syllabus_edit_access(user):
@@ -142,23 +123,14 @@ def has_syllabus_edit_access(user):
         SYLLABUS_EDIT_PERMISSION,
         require_active_member=True,
     )
-    if decision.allow:
-        return True
-    return decision.reason == "no_grant" and bool(getattr(user, "instructor", False))
+    return decision.allow
 
 
 def has_bulk_qualification_access(user):
     """Return whether an active member may assign qualifications in bulk."""
-    if not user or not getattr(user, "is_authenticated", False):
-        return False
-    if not getattr(user, "is_active", False) or not is_active_member(user):
-        return False
-    return bool(
-        getattr(user, "is_superuser", False)
-        or user.has_perm(BULK_QUALIFICATION_PERMISSION)
-        or getattr(user, "instructor", False)
-        or getattr(user, "safety_officer", False)
-    )
+    return resolve_authorization(
+        user, BULK_QUALIFICATION_PERMISSION, require_active_member=True
+    ).allow
 
 
 @dataclass(frozen=True)
@@ -172,18 +144,14 @@ class AuthorizationDecision:
 def can_manage_ground_instruction(user):
     """Return whether *user* may record ground instruction.
 
-    Ground instruction keeps the legacy active-instructor grant while also
-    accepting the narrowly scoped qualification-derived capability. Both
-    grants require an active account and active membership.
+    Grants require an active account and active membership.
     """
     decision = resolve_authorization(
         user,
         GROUND_INSTRUCTION_PERMISSION,
         require_active_member=True,
     )
-    if decision.allow:
-        return True
-    return decision.reason == "no_grant" and bool(getattr(user, "instructor", False))
+    return decision.allow
 
 
 def resolve_authorization(

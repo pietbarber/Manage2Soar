@@ -309,10 +309,10 @@ class TestEditRosterMessageView:
         assert response.status_code == 200
         assert b"Edit Roster Announcement" in response.content
 
-    def test_non_roster_staff_user_retains_legacy_access(
+    def test_staff_without_message_permission_is_denied(
         self, client, membership_statuses, siteconfig
     ):
-        """Preserve staff access until the endpoint policy explicitly changes."""
+        """Staff status alone does not grant roster message access."""
         staff_user = Member.objects.create_user(
             username="staff",
             email="staff@test.org",
@@ -325,6 +325,23 @@ class TestEditRosterMessageView:
         client.force_login(staff_user)
         url = reverse("duty_roster:edit_roster_message")
         response = client.get(url)
+        assert response.status_code == 302
+        assert "login" in response.url
+
+    def test_explicit_legacy_permission_can_access(self, client, membership_statuses):
+        user = Member.objects.create_user(
+            username="legacy-message-grant", membership_status="Full Member"
+        )
+        from django.contrib.auth.models import Permission
+
+        user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="duty_roster",
+                codename="edit_dutyroster_message",
+            )
+        )
+        client.force_login(user)
+        response = client.get(reverse("duty_roster:edit_roster_message"))
         assert response.status_code == 200
 
     def test_rostermeister_has_message_permission(self, rostermeister):

@@ -243,6 +243,12 @@ class TestBulkAssignQualificationView(TestCase):
             membership_status="Full Member",
             instructor=True,
         )
+        cls.instructor.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="instructors",
+                codename="can_bulk_assign_qualification",
+            )
+        )
         cls.record_only_member = Member.objects.create_user(
             username="record_only",
             email="record-only@example.com",
@@ -273,6 +279,12 @@ class TestBulkAssignQualificationView(TestCase):
             password="testpass123",
             membership_status="Full Member",
             safety_officer=True,
+        )
+        cls.safety_officer.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="instructors",
+                codename="can_bulk_assign_qualification",
+            )
         )
         cls.safety_officer.user_permissions.add(
             Permission.objects.get(

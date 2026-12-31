@@ -29,6 +29,7 @@ class TestInstructorQualificationVisibility:
             is_active=True,
             instructor=True,
         )
+        self.instructor._sync_groups()
         self.student = Member.objects.create_user(
             username="qual_student",
             password="testpass123",

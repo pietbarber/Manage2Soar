@@ -14,7 +14,7 @@
         <div id="collapseHeader" class="accordion-collapse collapse" aria-labelledby="headingHeader" data-bs-parent="#syllabusAccordion">
           <div class="accordion-body position-relative">
             {% if role_access.syllabus_edit %}
-            <a href="{% url 'admin:instructors_syllabusdocument_change' header.pk %}"
+            <a href="{% url 'instructors:edit_syllabus_document' header.slug %}"
                class="btn btn-sm btn-outline-primary position-absolute top-0 end-0 m-2">
               Edit
             </a>
@@ -36,7 +36,7 @@
         <div id="collapseMaterials" class="accordion-collapse collapse" aria-labelledby="headingMaterials" data-bs-parent="#syllabusAccordion">
           <div class="accordion-body position-relative">
             {% if role_access.syllabus_edit %}
-            <a href="{% url 'admin:instructors_syllabusdocument_change' materials.pk %}"
+            <a href="{% url 'instructors:edit_syllabus_document' materials.slug %}"
                class="btn btn-sm btn-outline-primary position-absolute top-0 end-0 m-2">
               Edit
             </a>
@@ -58,7 +58,7 @@
           <th class="table-secondary d-none d-md-table-cell">Required for Solo</th>
           <th class="table-secondary d-none d-md-table-cell">Required for Private</th>
           {% if public %}<th style="width:25%" class="d-none d-lg-table-cell">Instructor Sign-off and Date</th>{% endif %}
-          {% if not public %}<th style="width:25%" class="d-none d-sm-table-cell">Admin</th>{% endif %}
+          {% if can_edit_training_lessons %}<th style="width:25%" class="d-none d-sm-table-cell">Admin</th>{% endif %}
         </tr>
       </thead>
     <tbody>
@@ -70,13 +70,11 @@
           <tr>
             <td class="table-secondary">{{ lesson.code }}</td>
             <td class="lesson-title text-end">
-            {% if public %}
-              {# Public visitors get the TRAINING/Syllabus/... URL #}
+            {% if public or not can_view_training %}
               <a href="{% url 'public_syllabus_detail' lesson.code %}">
                 {{ lesson.title }}
               </a>
             {% else %}
-              {# Instructors get the Instructors/Syllabus/... URL #}
               <a href="{% url 'instructors:syllabus_detail' lesson.code %}">
                 {{ lesson.title }}
               </a>
@@ -93,7 +91,7 @@
             <td class="d-none d-lg-table-cell">
 
             </td>
-            {% else %}
+            {% elif can_edit_training_lessons %}
             <td class="d-none d-sm-table-cell">
               <a href="{% url 'admin:instructors_traininglesson_change' lesson.id %}" class="btn btn-sm btn-outline-secondary">Edit</a>
             </td>

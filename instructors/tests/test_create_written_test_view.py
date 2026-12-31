@@ -31,6 +31,7 @@ class TestCreateWrittenTestView(TestCase):
             membership_status="Full Member",
             instructor=True,
         )
+        cls.instructor._sync_groups()
         cls.student = Member.objects.create_user(
             username="student_ctv",
             first_name="Test",
