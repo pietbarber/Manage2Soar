@@ -276,3 +276,104 @@ def test_a_ticket_refunded_since_it_was_loaded_is_not_linked(
     assert ticket.flight is None
     assert ticket.status == CommercialTicket.Status.REFUNDED
     assert not CommercialRide.objects.exists()
+
+
+# ---------------------------------------------------------------------------
+# Issue #1383: a redeemed ticket whose flight was deleted is not used again.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ticket_whose_flight_was_deleted(logsheet, ride_pilot):
+    """A ticket redeemed on a launched flight that was then deleted."""
+    flight = Flight.objects.create(
+        logsheet=logsheet,
+        flight_type="intro",
+        pilot=ride_pilot,
+        launch_time=timezone.now().time(),
+    )
+    ticket = CommercialTicket.objects.create(ticket_number="T-1383")
+    CommercialRide.objects.create(
+        flight=flight, ticket=ticket, commercial_pilot=ride_pilot
+    )
+    flight.delete()
+    ticket.refresh_from_db()
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.flight_id is None
+    assert not CommercialRide.objects.filter(ticket=ticket).exists()
+    return ticket
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("launched", [True, False])
+def test_a_redeemed_ticket_whose_flight_was_deleted_is_refused_for_another_ride(
+    logsheet, ride_pilot, ticket_whose_flight_was_deleted, launched
+):
+    ticket = ticket_whose_flight_was_deleted
+    redeemed_at = ticket.redeemed_at
+    another = Flight.objects.create(
+        logsheet=logsheet,
+        flight_type="intro",
+        pilot=ride_pilot,
+        launch_time=timezone.now().time() if launched else None,
+    )
+
+    with pytest.raises(ValidationError) as refused:
+        CommercialRide.objects.create(
+            flight=another, ticket=ticket, commercial_pilot=ride_pilot
+        )
+
+    assert refused.value.message_dict == {
+        "ticket": [CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE]
+    }
+    assert not CommercialRide.objects.filter(flight=another).exists()
+    ticket.refresh_from_db()
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.flight_id is None
+    assert ticket.redeemed_at == redeemed_at
+
+
+@pytest.mark.django_db
+def test_such_a_ticket_can_be_used_once_it_has_been_made_available_again(
+    logsheet, ride_pilot, ticket_whose_flight_was_deleted
+):
+    """What an administrator does in the admin: set the status back."""
+    ticket = ticket_whose_flight_was_deleted
+    ticket.status = CommercialTicket.Status.AVAILABLE
+    ticket.save()
+    another = Flight.objects.create(
+        logsheet=logsheet,
+        flight_type="intro",
+        pilot=ride_pilot,
+        launch_time=timezone.now().time(),
+    )
+
+    CommercialRide.objects.create(
+        flight=another, ticket=ticket, commercial_pilot=ride_pilot
+    )
+
+    ticket.refresh_from_db()
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.flight == another
+
+
+@pytest.mark.django_db
+def test_a_ride_whose_ticket_is_redeemed_on_its_own_flight_can_be_saved_again(
+    logsheet, ride_pilot
+):
+    flight = Flight.objects.create(
+        logsheet=logsheet,
+        flight_type="intro",
+        pilot=ride_pilot,
+        launch_time=timezone.now().time(),
+    )
+    ticket = CommercialTicket.objects.create(ticket_number="T-1383B")
+    ride = CommercialRide.objects.create(
+        flight=flight, ticket=ticket, commercial_pilot=ride_pilot
+    )
+
+    ride.revenue_amount = "95.00"
+    ride.save()
+
+    ticket.refresh_from_db()
+    assert ticket.flight == flight

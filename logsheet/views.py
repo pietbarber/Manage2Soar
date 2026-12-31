@@ -615,7 +615,13 @@ def _get_personal_charge_data(member, start_date):
 
 
 def _link_commercial_ticket_to_flight(*, flight, ticket_number):
-    """Attach commercial ticket to flight, redeeming only once flight is launched."""
+    """Attach commercial ticket to flight, redeeming only once flight is launched.
+
+    Raises:
+        ValidationError: If no ticket has that number, or the ticket is
+            refunded, belongs to a different flight, or is redeemed with no
+            flight because the flight it was redeemed on was deleted.
+    """
     ticket = (
         CommercialTicket.objects.select_for_update()
         .filter(ticket_number=ticket_number)
@@ -626,6 +632,9 @@ def _link_commercial_ticket_to_flight(*, flight, ticket_number):
 
     if ticket.status == CommercialTicket.Status.REFUNDED:
         raise ValidationError("Refunded tickets cannot be used for flights.")
+
+    if ticket.status == CommercialTicket.Status.REDEEMED and ticket.flight_id is None:
+        raise ValidationError(CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE)
 
     if ticket.flight_id not in {None, flight.pk}:
         if ticket.status == CommercialTicket.Status.REDEEMED:

@@ -1,4 +1,5 @@
 from datetime import date, time
+from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -824,3 +825,197 @@ def test_add_flight_overlong_client_token_returns_validation_error(
     assert response.status_code == 400
     assert "Invalid submission token" in response.content.decode()
     assert Flight.objects.filter(logsheet=logsheet).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Issue #1383: a redeemed ticket whose flight was deleted is not used again.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def commercial_logsheet(active_member, airfield):
+    from logsheet.models import Logsheet
+
+    SiteConfiguration.objects.create(
+        club_name="Test Club",
+        domain_name="example.org",
+        club_abbreviation="TC",
+        commercial_rides_enabled=True,
+    )
+    active_member.glider_rating = "commercial"
+    active_member.save(update_fields=["glider_rating"])
+    return Logsheet.objects.create(
+        log_date=date.today(), airfield=airfield, created_by=active_member
+    )
+
+
+def _ticket_whose_flight_was_deleted(logsheet, pilot, number="T-1383"):
+    flight = Flight.objects.create(
+        logsheet=logsheet, pilot=pilot, launch_time=time(8, 0), commercial_ride=True
+    )
+    ticket = CommercialTicket.objects.create(ticket_number=number)
+    CommercialRide.objects.create(flight=flight, ticket=ticket, commercial_pilot=pilot)
+    flight.delete()
+    ticket.refresh_from_db()
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.flight_id is None
+    return ticket
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("launch_time", ["09:00", ""])
+def test_add_flight_refuses_a_redeemed_ticket_whose_flight_was_deleted(
+    client, active_member, glider, commercial_logsheet, launch_time
+):
+    ticket = _ticket_whose_flight_was_deleted(commercial_logsheet, active_member)
+    redeemed_at = ticket.redeemed_at
+    client.force_login(active_member)
+
+    with patch("logsheet.views._link_commercial_ticket_to_flight") as link:
+        response = client.post(
+            reverse("logsheet:add_flight", args=[commercial_logsheet.pk]),
+            data={
+                "pilot": active_member.pk,
+                "glider": glider.pk,
+                "launch_time": launch_time,
+                "landing_time": "09:25" if launch_time else "",
+                "commercial_ride": "on",
+                "ticket_number": ticket.ticket_number,
+                "passenger_name": "",
+                "release_altitude": "3000",
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.context["form"].errors["ticket_number"] == [
+        CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE
+    ]
+    # The form refused it: the view never reached the linking step.
+    link.assert_not_called()
+    assert not Flight.objects.filter(logsheet=commercial_logsheet).exists()
+    ticket.refresh_from_db()
+    assert ticket.status == CommercialTicket.Status.REDEEMED
+    assert ticket.flight_id is None
+    assert ticket.redeemed_at == redeemed_at
+
+
+@pytest.mark.django_db
+def test_link_helper_refuses_a_redeemed_ticket_whose_flight_was_deleted(
+    active_member, commercial_logsheet
+):
+    """The linking helper refuses such a ticket before it saves a ride."""
+    from logsheet.views import _link_commercial_ticket_to_flight
+
+    ticket = _ticket_whose_flight_was_deleted(commercial_logsheet, active_member)
+    another = Flight.objects.create(
+        logsheet=commercial_logsheet,
+        pilot=active_member,
+        launch_time=time(10, 0),
+        commercial_ride=True,
+    )
+
+    with pytest.raises(ValidationError) as refused:
+        _link_commercial_ticket_to_flight(
+            flight=another, ticket_number=ticket.ticket_number
+        )
+
+    assert refused.value.messages == [CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE]
+    # The helper's own refusal is a plain message. Without it the ride's
+    # save() would refuse instead, with an error keyed on the ticket field.
+    assert not hasattr(refused.value, "error_dict")
+    assert not CommercialRide.objects.filter(flight=another).exists()
+
+
+@pytest.mark.django_db
+def test_add_flight_refuses_a_ticket_orphaned_after_the_form_ran(
+    client, active_member, glider, commercial_logsheet
+):
+    """The linking step's refusal is shown on the form and saves nothing."""
+    from logsheet import views
+
+    ticket = CommercialTicket.objects.create(ticket_number="T-1383-LATE")
+    original = views._link_commercial_ticket_to_flight
+
+    def orphan_then_link(**kwargs):
+        # What a concurrent delete of the redeeming flight leaves behind.
+        CommercialTicket.objects.filter(pk=ticket.pk).update(
+            status=CommercialTicket.Status.REDEEMED, flight=None
+        )
+        return original(**kwargs)
+
+    client.force_login(active_member)
+    with patch(
+        "logsheet.views._link_commercial_ticket_to_flight",
+        side_effect=orphan_then_link,
+    ):
+        response = client.post(
+            reverse("logsheet:add_flight", args=[commercial_logsheet.pk]),
+            data={
+                "pilot": active_member.pk,
+                "glider": glider.pk,
+                "launch_time": "09:00",
+                "landing_time": "09:25",
+                "commercial_ride": "on",
+                "ticket_number": ticket.ticket_number,
+                "passenger_name": "",
+                "release_altitude": "3000",
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.context["form"].errors["ticket_number"] == [
+        CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE
+    ]
+    assert not Flight.objects.filter(logsheet=commercial_logsheet).exists()
+    assert not CommercialRide.objects.exists()
+
+
+@pytest.mark.django_db
+def test_edit_flight_refuses_a_redeemed_ticket_whose_flight_was_deleted(
+    client, active_member, glider, commercial_logsheet
+):
+    """On an existing flight the message is this one, not "a different flight"."""
+    ticket = _ticket_whose_flight_was_deleted(commercial_logsheet, active_member)
+    flight = Flight.objects.create(
+        logsheet=commercial_logsheet, pilot=active_member, glider=glider
+    )
+    client.force_login(active_member)
+
+    with patch("logsheet.views._link_commercial_ticket_to_flight") as link:
+        response = client.post(
+            reverse("logsheet:edit_flight", args=[commercial_logsheet.pk, flight.pk]),
+            data={
+                "pilot": active_member.pk,
+                "glider": glider.pk,
+                "launch_time": "10:00",
+                "landing_time": "10:25",
+                "commercial_ride": "on",
+                "ticket_number": ticket.ticket_number,
+                "passenger_name": "",
+                "release_altitude": "3000",
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.context["form"].errors["ticket_number"] == [
+        CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE
+    ]
+    link.assert_not_called()
+    flight.refresh_from_db()
+    assert not flight.commercial_ride
+    assert not CommercialRide.objects.filter(flight=flight).exists()
+
+
+@pytest.mark.django_db
+def test_unused_ticket_passes_validation_for_a_ride_not_yet_saved(
+    active_member, commercial_logsheet
+):
+    """Only a redeemed ticket is refused for having no flight."""
+    flight = Flight.objects.create(
+        logsheet=commercial_logsheet, pilot=active_member, commercial_ride=True
+    )
+    ticket = CommercialTicket.objects.create(ticket_number="T-1383-NEW")
+
+    CommercialRide(
+        flight=flight, ticket=ticket, commercial_pilot=active_member
+    ).full_clean()
