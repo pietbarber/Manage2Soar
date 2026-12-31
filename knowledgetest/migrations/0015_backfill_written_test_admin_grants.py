@@ -4,11 +4,13 @@ from importlib import import_module
 
 from django.db import migrations
 
-PERMISSIONS = (
+STAFF_PERMISSIONS = (
     ("writtentesttemplate", "start_unassigned_written_test"),
     ("writtentestattempt", "delete_any_written_test_attempt"),
     ("writtentestattempt", "view_recent_written_tests"),
     ("writtentestassignment", "delete_any_pending_written_test_assignment"),
+)
+OTHER_PERMISSIONS = (
     ("testpreset", "can_manage_test_presets"),
     ("testpreset", "can_delete_test_presets"),
     ("question", "can_manage_question_bank"),
@@ -22,7 +24,7 @@ def backfill_grants(apps, schema_editor):
     Member = apps.get_model("members", "Member")
 
     permissions = {}
-    for model_name, codename in PERMISSIONS:
+    for model_name, codename in (*STAFF_PERMISSIONS, *OTHER_PERMISSIONS):
         content_type, _ = (
             apps.get_model("contenttypes", "ContentType")
             .objects.using(alias)
@@ -40,6 +42,8 @@ def backfill_grants(apps, schema_editor):
     key = "written_test_administrators"
     if Role.objects.using(alias).filter(key=key, is_builtin=True).exists():
         return
+    if Role.objects.using(alias).filter(key=key).exists():
+        raise RuntimeError(f"Review existing role key {key} before migrating.")
     if Group.objects.using(alias).filter(name=name).exists():
         raise RuntimeError(f"Review existing group {name} before migrating.")
     staff_group = Group.objects.using(alias).create(name=name)
@@ -54,7 +58,7 @@ def backfill_grants(apps, schema_editor):
     )
     # Staff only had the four attempt/assignment workflows, never question
     # bank or preset administration by virtue of staff status alone.
-    staff_group.permissions.add(*(permissions[code] for _, code in PERMISSIONS[:4]))
+    staff_group.permissions.add(*(permissions[code] for _, code in STAFF_PERMISSIONS))
     for member in Member.objects.using(alias).filter(is_staff=True).iterator():
         member.groups.add(staff_group)
         Assignment.objects.using(alias).create(
