@@ -506,3 +506,79 @@ def test_scoped_move_requires_both_directories(client, principals, pages, missin
     assert client.post(url, data).status_code == 302
     child.refresh_from_db()
     assert child.parent == destination
+
+
+@pytest.mark.django_db
+def test_active_staff_nonmember_can_browse_pages_with_model_grants(
+    client, principals, pages
+):
+    viewer = principals["inactive"]
+    Member.objects.filter(pk=viewer.pk).update(is_active=True, is_staff=True)
+    viewer.refresh_from_db()
+    viewer.user_permissions.add(
+        Permission.objects.get(content_type__app_label="cms", codename="change_page")
+    )
+    client.force_login(viewer)
+
+    assert client.get(reverse("admin:cms_page_changelist")).status_code == 200
+    detail = reverse("admin:cms_page_change", args=[pages["public"].pk])
+    assert client.get(detail).status_code == 200
+    assert client.post(detail, {"title": "Changed"}).status_code == 403
+
+
+@pytest.mark.django_db
+def test_canonical_page_audience_survives_group_rename(pages, principals):
+    Group.objects.filter(role_metadata__key="directors").update(name="Club Board")
+
+    assert pages["restricted"].can_user_access(principals["director_viewer"])
+
+
+@pytest.mark.django_db
+def test_admin_rejected_move_preserves_page_and_parent(client, principals):
+    user = principals["editor"]
+    Member.objects.filter(pk=user.pk).update(is_staff=True)
+    user.refresh_from_db()
+    user.user_permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="cms",
+            codename__in=["change_page", "change_pagememberpermission"],
+        )
+    )
+    parent = Page.objects.create(title="Source", slug="admin-move-source")
+    page = Page.objects.create(
+        title="Original", slug="admin-move-child", parent=parent, content="Original"
+    )
+    grant = PageMemberPermission.objects.create(page=page, member=user)
+    client.force_login(user)
+    url = reverse("admin:cms_page_change", args=[page.pk])
+    form_page = client.get(url)
+    assert form_page.status_code == 200
+    data = {
+        "title": "Changed",
+        "slug": page.slug,
+        "parent": "",
+        "content": "Changed",
+        "is_public": "on",
+        "_save": "Save",
+    }
+    for inline in form_page.context["inline_admin_formsets"]:
+        prefix = inline.formset.prefix
+        if inline.formset.model is PageMemberPermission:
+            data[f"{prefix}-TOTAL_FORMS"] = 1
+            data[f"{prefix}-INITIAL_FORMS"] = 1
+            data[f"{prefix}-0-id"] = grant.pk
+            data[f"{prefix}-0-page"] = page.pk
+            data[f"{prefix}-0-member"] = principals["member"].pk
+        else:
+            data[f"{prefix}-TOTAL_FORMS"] = 0
+            data[f"{prefix}-INITIAL_FORMS"] = 0
+
+    assert client.post(url, data).status_code == 403
+    page.refresh_from_db()
+    assert (page.parent_id, page.title, page.content) == (
+        parent.pk,
+        "Original",
+        "Original",
+    )
+    grant.refresh_from_db()
+    assert grant.member_id == user.pk

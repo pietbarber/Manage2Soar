@@ -36,8 +36,8 @@ or that tenant-data parity has been established.
 - Treasurer finance management uses its seeded group capability. Export is a
   separate permission and remains independently grantable.
 
-Written-test staff access remains a separate current policy and is covered by
-focused tests. Role-source synchronization and capability backfill do not
+Written-test administration uses explicit grants. Existing staff receive
+the former staff workflow grants in a one-time backfill. Role-source synchronization and capability backfill do not
 prove that actual tenant Group assignments or data-derived access match the
 intended policy. Tenant parity has not been established.
 

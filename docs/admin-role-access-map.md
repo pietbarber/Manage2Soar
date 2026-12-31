@@ -2,7 +2,7 @@
 
 This map records the menu and model actions for the seeded Django groups after the changes in this branch. It was generated with Django's admin registry against a disposable database built from migrations. Each row assumes an active staff account with only the named group and no direct grants. Group membership alone does not replace Django's staff entry check. The staff-only and superuser rows provide reference points.
 
-**V** means view, **A** add, **C** change, and **D** delete. These are model-level menu actions. Individual records, protected fields, singleton settings, and workflow state can impose additional checks. A tenant's edited grants, direct permissions, and combinations of groups can change the result. Member-facing pages such as Billing are outside this table.
+**V** means view, **A** add, **C** change, and **D** delete. These are model-level menu actions. Individual records, protected fields, singleton settings, and workflow state can impose additional checks. A tenant's edited grants, direct permissions, and combinations of groups can change the result. For CMS Pages, list visibility follows Django model grants. Editing a specific page requires the page policy to allow it. An active staff account with inactive club membership can browse with an explicit model grant. To edit a page, it needs a page-specific editor grant or superuser authority. Member-facing pages such as Billing are outside this table.
 
 ## Legacy access and migration
 

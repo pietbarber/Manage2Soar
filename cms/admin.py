@@ -34,12 +34,7 @@ from .models import (
     SiteFeedback,
     VisitorContact,
 )
-from .permissions import (
-    can_create_in_directory,
-    can_move_page,
-    has_cms_edit_access,
-    has_cms_view_access,
-)
+from .permissions import can_create_in_directory, can_move_page
 
 # --- CMS Arbitrary Page and Document Admin ---
 
@@ -95,10 +90,8 @@ class PageAdmin(admin.ModelAdmin):
         return request.user.has_perm("cms.can_promote_page_to_navbar")
 
     def _has_page_permission(self, request, action):
-        if action == "change":
-            return has_cms_edit_access(request.user)
         if action == "view":
-            return has_cms_view_access(request.user)
+            return super().has_view_permission(request)
         return request.user.has_perm(f"cms.{action}_page")
 
     def get_queryset(self, request):
@@ -336,21 +329,6 @@ class PageRolePermissionAdmin(CmsModelPermissionAdmin):
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("page")
 
-    def has_module_permission(self, request):
-        return self._has_cms_permission(request, "view")
-
-    def has_view_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "view")
-
-    def has_add_permission(self, request):
-        return self._has_cms_permission(request, "add")
-
-    def has_change_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "change")
-
-    def has_delete_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "delete")
-
 
 @admin.register(Document)
 class DocumentAdmin(CmsModelPermissionAdmin):
@@ -368,21 +346,6 @@ class DocumentAdmin(CmsModelPermissionAdmin):
         "<b>CMS Documents:</b> These are files (PDFs, images, etc.) attached to CMS Pages. "
         "To add a document to a page, use the inline form on the CMS Page itself."
     )
-
-    def has_module_permission(self, request):
-        return self._has_cms_permission(request, "view")
-
-    def has_view_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "view")
-
-    def has_add_permission(self, request):
-        return self._has_cms_permission(request, "add")
-
-    def has_change_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "change")
-
-    def has_delete_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "delete")
 
     def save_model(self, request, obj, form, change):
         if not obj.uploaded_by:
@@ -440,21 +403,6 @@ class HomePageContentAdmin(CmsModelPermissionAdmin):
         "This is not used for arbitrary CMS pages under /cms/."
     )
 
-    def has_module_permission(self, request):
-        return self._has_cms_permission(request, "view")
-
-    def has_view_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "view")
-
-    def has_add_permission(self, request):
-        return self._has_cms_permission(request, "add")
-
-    def has_change_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "change")
-
-    def has_delete_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "delete")
-
 
 @admin.register(HomePageImage)
 class HomePageImageAdmin(CmsModelPermissionAdmin):
@@ -462,21 +410,6 @@ class HomePageImageAdmin(CmsModelPermissionAdmin):
         "<b>CMS Page Images:</b> These images are attached to homepage or member homepage content. "
         "Use this to manage images for those special pages."
     )
-
-    def has_module_permission(self, request):
-        return self._has_cms_permission(request, "view")
-
-    def has_view_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "view")
-
-    def has_add_permission(self, request):
-        return self._has_cms_permission(request, "add")
-
-    def has_change_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "change")
-
-    def has_delete_permission(self, request, obj=None):
-        return self._has_cms_permission(request, "delete")
 
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
