@@ -4,6 +4,7 @@ from io import StringIO
 
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 
 from logsheet.models import AircraftMeister, Glider, MaintenanceIssue
 from members.models import Member
@@ -65,11 +66,14 @@ def test_send_maintenance_digest_uses_club_local_today_for_subject(monkeypatch):
         locked_by="another-worker",
         expires_at=frozen_utc + timedelta(minutes=5),
     )
-    for flags, expected in [((), "already running"), (("--dry-run",), "Would send")]:
-        out = StringIO()
-        call_command("send_maintenance_digest", *flags, stdout=out)
-        assert expected in out.getvalue()
-        assert not captured
+    with pytest.raises(CommandError, match="lock is held by another-worker"):
+        call_command("send_maintenance_digest")
+    assert not captured
+
+    out = StringIO()
+    call_command("send_maintenance_digest", dry_run=True, stdout=out)
+    assert "Would send" in out.getvalue()
+    assert not captured
     lock.delete()
 
     call_command("send_maintenance_digest", verbosity=0)
