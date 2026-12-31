@@ -7,6 +7,7 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 from members.role_definitions import CANONICAL_ROLES, CAPABILITY_GRANTS
+from members.tests.role_fixtures import seed_operational_grant_roles
 
 CAPABILITY_MIGRATION = "members.migrations.0052_sync_registered_role_capabilities"
 
@@ -35,6 +36,7 @@ def test_migration_snapshot_is_a_subset_of_the_current_registry():
 
 @pytest.mark.django_db(transaction=True)
 def test_capability_sync_restores_missing_grant_without_changing_existing_roles():
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     before = ("members", "0051_repair_treasurer_finance_permissions")
