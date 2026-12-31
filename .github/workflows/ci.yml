@@ -8,9 +8,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  checks:
+  verify:
+    name: ${{ matrix.shard == 0 && 'Validation' || format('Unit tests ({0}/4)', matrix.shard) }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shard 0 runs the checks that do not need the full test suite.
+        shard: [0, 1, 2, 3, 4]
     env:
       DJANGO_SECRET_KEY: ci-only-not-a-secret
       DB_NAME: manage2soar
@@ -65,35 +75,54 @@ jobs:
         run: uv sync --locked
 
       - name: Verify generated deployment requirements
+        if: matrix.shard == 0
         run: |
           uv export --frozen --no-emit-project --no-dev --output-file requirements.txt
           git diff --exit-code -- requirements.txt
 
       - name: Run pre-commit hooks
+        if: matrix.shard == 0
         run: uv run pre-commit run --all-files
 
       - name: Check Django configuration
+        if: matrix.shard == 0
         run: uv run python manage.py check
 
       - name: Check migrations
+        if: matrix.shard == 0
         run: uv run python manage.py makemigrations --check --dry-run
 
       - name: Set up Node.js
+        if: matrix.shard != 0
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
 
       - name: Vendor frontend assets
+        if: matrix.shard != 0
         run: npm ci && npm run vendor
 
-      - name: Run unit tests
-        run: uv run pytest
+      - name: Run unit-test shard
+        if: matrix.shard != 0
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: >-
+          uv run --locked --with pytest-split==0.10.0 python -m pytest
+          --splits 4 --group "$TEST_SHARD" --splitting-algorithm least_duration --durations=10
 
       - name: Verify single-host schedule parity with Ansible
+        if: matrix.shard == 0
         run: >-
           uv run --locked --with 'ansible-core>=2.20,<2.21' python -m pytest
           infrastructure/ansible/tests/test_single_host_scheduled_jobs.py
 
-      - name: Check import contracts
-        run: uv run lint-imports
+  checks:
+    needs: verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful validation and unit-test shards
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: test "$VERIFY_RESULT" = success

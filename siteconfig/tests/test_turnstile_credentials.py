@@ -308,6 +308,7 @@ def test_legacy_secret_migration_encrypts_without_storing_plaintext(capfd):
         (TEST_SECRET, ""),
         (TEST_SECRET, "not-a-valid-fernet-key"),
     ],
+    ids=["missing-secret", "missing-key", "invalid-key"],
 )
 def test_legacy_secret_migration_leaves_credential_untouched_when_unavailable(
     legacy_secret, encryption_key
