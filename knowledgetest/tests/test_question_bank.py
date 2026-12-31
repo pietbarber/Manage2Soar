@@ -1019,8 +1019,9 @@ class TestBuilderFormRetirementTests(TestCase):
         assert form.fields["weight_TBR"].initial == 3
 
     def test_malformed_preset_weight_is_coerced_to_zero(self):
-        # category_weights is unvalidated admin-editable JSON; a non-integer
-        # value must not raise TypeError in the clamping min() (or render a
+        # category_weights is admin-editable JSON, checked only when a preset
+        # is validated (its admin form, full_clean()); a non-integer value in a stored row
+        # must not raise TypeError in the clamping min() (or render a
         # 500 on the create-test page).
         for bad in (None, "3", True):
             form = BuilderForm(data={}, preset={"TBR": bad})
