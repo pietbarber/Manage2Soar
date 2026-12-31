@@ -1,5 +1,6 @@
 """Settings shared by local development, GKE, and single-host deployments."""
 
+import json
 import logging
 import os
 import re
@@ -7,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.messages import constants as messages
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from manage2soar.settings_env import is_testing
@@ -355,6 +357,9 @@ _common_tinymce_config = {
     "pdf_external_proxy_url": PDF_EXTERNAL_PROXY_URL_FOR_CLIENT,
     "pdf_external_proxy_allowed_hosts": CMS_EXTERNAL_PDF_PROXY_ALLOWED_HOSTS,
     "pdf_external_sign_url": CMS_EXTERNAL_PDF_PROXY_SIGN_URL,
+    # Image uploads use the members-only endpoint in both deployment variants.
+    "images_upload_url": "/members/tinymce-upload/",
+    "images_upload_credentials": True,
     # Preserve PDF iframe markup when saving (Issue #341).
     "extended_valid_elements": (
         "iframe[src|width|height|frameborder|sandbox|referrerpolicy|loading|title|allow|allowfullscreen],"
@@ -362,6 +367,16 @@ _common_tinymce_config = {
     ),
     "valid_children": "+div[iframe|p],+body[div]",
 }
+
+# Redirects stay disabled until archive import validation is complete.
+try:
+    NEWSLETTER_CUTOVER_REDIRECTS = json.loads(
+        os.getenv("NEWSLETTER_CUTOVER_REDIRECTS") or "{}"
+    )
+except json.JSONDecodeError as exc:
+    raise ImproperlyConfigured(
+        f"NEWSLETTER_CUTOVER_REDIRECTS must be a JSON object: {exc}"
+    ) from exc
 
 
 def tinymce_pdf_trusted_url_prefixes(debug):
