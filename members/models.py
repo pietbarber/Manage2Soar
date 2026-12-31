@@ -432,8 +432,8 @@ class Member(AbstractUser):
       under ``settings.TESTING``). A failure to generate it is logged and
       does not fail the save.
     - The role flags that map to a Django group (see
-      ``role_definitions.legacy_sync_group_names``, plus ``stats_monger``;
-      not ``towpilot`` or the duty-officer flags) are reconciled into those
+      ``role_definitions.legacy_sync_group_names``, operational access flags,
+      and ``stats_monger``) are reconciled into those
       groups through ``MemberRoleAssignment`` rows with ``source="legacy"``;
       groups held through any other assignment row, and groups no flag
       maps to, are left alone. When the member is new or the membership

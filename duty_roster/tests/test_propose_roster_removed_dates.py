@@ -212,7 +212,14 @@ class TestProposeRosterSessionTracking:
             content_type__app_label="duty_roster", codename="can_generate_roster"
         ))
         client.force_login(rostermeister)
-        response = client.post(reverse("duty_roster:propose_roster"), {"action": "publish"})
+        url = reverse("duty_roster:propose_roster")
+        session = client.session
+        session["proposed_roster"] = [{"date": "2026-03-07", "slots": {}}]
+        session.save()
+        response = client.get(url, {"year": 2026, "month": 3})
+        assert response.status_code == 200
+        assert b'value="publish"' not in response.content
+        response = client.post(url, {"action": "publish"})
         assert response.status_code == 403
 
     @pytest.fixture
