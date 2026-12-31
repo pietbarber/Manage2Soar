@@ -17,6 +17,22 @@ wheels = [
 ]
 
 [[package]]
+name = "ansible-core"
+version = "2.20.12"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "jinja2" },
+    { name = "packaging" },
+    { name = "pyyaml" },
+    { name = "resolvelib" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e2/0d/3c1e5d5124cc289da8b30dc8160e8c1209ab0b817d1636b3c0bd6cbb165c/ansible_core-2.20.12.tar.gz", hash = "sha256:49954cde5a65aea3066dbad29c579288644d9117c075a5d027790d963a820541", size = 3366131, upload-time = "2026-11-30T18:55:20.838Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/75/f5/e1e40c8aa49a5fe39bb5f73ed2ff8d301e4c88ddbdb5b423f99fcc5dc5cd/ansible_core-2.20.12-py3-none-any.whl", hash = "sha256:10689282a47d85ba5c304a4518e3afce645d318e2c5ef900253a5ad05cf07d58", size = 2422163, upload-time = "2026-11-30T18:55:18.862Z" },
+]
+
+[[package]]
 name = "asgiref"
 version = "3.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1064,6 +1080,12 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+ci-deployment = [
+    { name = "ansible-core" },
+]
+ci-unit = [
+    { name = "pytest-split" },
+]
 dev = [
     { name = "bandit" },
     { name = "black" },
@@ -1124,6 +1146,8 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+ci-deployment = [{ name = "ansible-core", specifier = ">=2.20,<2.21" }]
+ci-unit = [{ name = "pytest-split", specifier = "==0.11.0" }]
 dev = [
     { name = "bandit", extras = ["toml"] },
     { name = "black", specifier = ">=26.10.1" },
@@ -1863,6 +1887,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest-split"
+version = "0.11.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2f/16/8af4c5f2ceb3640bb1f78dfdf5c184556b10dfe9369feaaad7ff1c13f329/pytest_split-0.11.0.tar.gz", hash = "sha256:8ebdb29cc72cc962e8eb1ec07db1eeb98ab25e215ed8e3216f6b9fc7ce0ec2b5", size = 13421, upload-time = "2026-02-03T09:14:31.469Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/a1/d4423657caaa8be9b31e491592b49cebdcfd434d3e74512ce71f6ec39905/pytest_split-0.11.0-py3-none-any.whl", hash = "sha256:899d7c0f5730da91e2daf283860eb73b503259cb416851a65599368849c7f382", size = 11911, upload-time = "2026-02-03T09:14:33.708Z" },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "2.9.0.post0"
 source = { registry = "https://pypi.org/simple" }
@@ -2011,6 +2047,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/42/f2/05f29bc3913aea15eb670be136045bf5c5bbf4b99ecb839da9b422bb2c85/requests-oauthlib-2.0.0.tar.gz", hash = "sha256:b3dffaebd884d8cd778494369603a9e7b58d29111bf6b41bdc2dcd87203af4e9", size = 55650, upload-time = "2024-03-22T20:32:29.939Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3b/5d/63d4ae3b9daea098d5d6f5da83984853c1bbacd5dc826764b249fe119d24/requests_oauthlib-2.0.0-py2.py3-none-any.whl", hash = "sha256:7dd8a5c40426b779b0868c404bdef9768deccf22749cde15852df527e6269b36", size = 24179, upload-time = "2024-03-22T20:32:28.055Z" },
+]
+
+[[package]]
+name = "resolvelib"
+version = "1.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/14/4669927e06631070edb968c78fdb6ce8992e27c9ab2cde4b3993e22ac7af/resolvelib-1.2.1.tar.gz", hash = "sha256:7d08a2022f6e16ce405d60b68c390f054efcfd0477d4b9bd019cc941c28fad1c", size = 24575, upload-time = "2025-10-11T01:07:44.582Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e2/23/c941a0d0353681ca138489983c4309e0f5095dfd902e1357004f2357ddf2/resolvelib-1.2.1-py3-none-any.whl", hash = "sha256:fb06b66c8da04172d9e72a21d7d06186d8919e32ae5ab5cdf5b9d920be805ac2", size = 18737, upload-time = "2025-10-11T01:07:43.081Z" },
 ]
 
 [[package]]

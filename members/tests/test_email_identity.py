@@ -131,12 +131,12 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
     after = [("members", "0060_unique_member_emails")]
     executor = MigrationExecutor(connection)
     latest = executor.loader.graph.leaf_nodes()
-    executor.migrate(before)
-    HistoricalMember = executor.loader.project_state(before).apps.get_model(
-        "members", "Member"
-    )
     created_ids = []
     try:
+        executor.migrate(before)
+        HistoricalMember = executor.loader.project_state(before).apps.get_model(
+            "members", "Member"
+        )
         for username, email, active, superuser in [
             ("legacy-admin", " Taken@example.com ", True, True),
             ("legacy-inactive", "\tTAKEN@EXAMPLE.COM\n", False, False),
@@ -188,8 +188,11 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
         MigrationExecutor(connection).migrate(after)
         assert email_matches(Member.objects.all(), "taken@example.com").count() == 1
     finally:
-        HistoricalMember.objects.filter(pk__in=created_ids).delete()
-        MigrationExecutor(connection).migrate(latest)
+        try:
+            if created_ids:
+                HistoricalMember.objects.filter(pk__in=created_ids).delete()
+        finally:
+            MigrationExecutor(connection).migrate(latest)
 
 
 @pytest.mark.django_db

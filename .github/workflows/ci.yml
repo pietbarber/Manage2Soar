@@ -30,6 +30,7 @@ jobs:
       DB_SSLMODE: disable
       SITE_URL: https://manage2soar.example.test
       NEWSLETTER_STORAGE_ROOT: /tmp/manage2soar-newsletters-${{ github.run_id }}-${{ github.run_attempt }}
+      DJANGO_LOG_FILE: /tmp/manage2soar-django.log
 
     steps:
       - name: Check out repository
@@ -84,13 +85,13 @@ jobs:
         if: matrix.shard == 0
         run: uv run pre-commit run --all-files
 
-      - name: Check Django configuration
+      - name: Check Django configuration and migrations
         if: matrix.shard == 0
-        run: uv run python manage.py check
-
-      - name: Check migrations
-        if: matrix.shard == 0
-        run: uv run python manage.py makemigrations --check --dry-run
+        run: |
+          for settings in manage2soar.settings manage2soar.settings_single_host; do
+            uv run --locked python manage.py check --settings="$settings"
+            uv run --locked python manage.py makemigrations --check --dry-run --settings="$settings"
+          done
 
       - name: Set up Node.js
         if: matrix.shard != 0
@@ -108,13 +109,13 @@ jobs:
         env:
           TEST_SHARD: ${{ matrix.shard }}
         run: >-
-          uv run --locked --with pytest-split==0.10.0 python -m pytest
+          uv run --locked --group ci-unit python -m pytest
           --splits 4 --group "$TEST_SHARD" --splitting-algorithm least_duration --durations=10
 
       - name: Verify single-host schedule parity with Ansible
         if: matrix.shard == 0
         run: >-
-          uv run --locked --with 'ansible-core>=2.20,<2.21' python -m pytest
+          uv run --locked --group ci-deployment python -m pytest
           infrastructure/ansible/tests/test_single_host_scheduled_jobs.py
 
   checks:

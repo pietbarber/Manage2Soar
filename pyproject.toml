@@ -40,6 +40,8 @@ dependencies = [
 ]
 
 [dependency-groups]
+ci-deployment = ["ansible-core>=2.20,<2.21"]
+ci-unit = ["pytest-split==0.11.0"]
 dev = [
     "bandit[toml]",
     "black>=26.10.1",
@@ -90,8 +92,10 @@ lint.extend-select = ["TID251"]
 
 [tool.importlinter]
 root_packages = [
+    "analytics",
     "billing",
     "cms",
+    "django",
     "duty_roster",
     "instructors",
     "knowledgetest",
@@ -110,6 +114,7 @@ exclude_type_checking_imports = true
 name = "No new cross-app dependency directions"
 type = "forbidden"
 source_modules = [
+    "analytics",
     "billing",
     "cms",
     "duty_roster",
@@ -122,6 +127,7 @@ source_modules = [
     "siteconfig",
 ]
 forbidden_modules = [
+    "analytics",
     "billing",
     "cms",
     "duty_roster",
@@ -135,6 +141,10 @@ forbidden_modules = [
 ]
 allow_indirect_imports = true
 allowed_imports = [
+    "analytics.** -> logsheet",
+    "analytics.** -> logsheet.**",
+    "analytics.** -> members",
+    "analytics.** -> members.**",
     # Existing dependency directions are frozen as the baseline, including the
     # known mutual pairs instructors/knowledgetest, members/instructors,
     # members/logsheet, billing/logsheet, and logsheet/duty_roster. Those five
@@ -257,4 +267,34 @@ allowed_imports = [
     "utils.** -> notifications.**",
     "utils.** -> siteconfig",
     "utils.** -> siteconfig.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "Runtime email uses the shared wrapper"
+type = "forbidden"
+source_modules = [
+    "analytics",
+    "billing",
+    "cms",
+    "duty_roster",
+    "instructors",
+    "knowledgetest",
+    "logsheet",
+    "manage2soar",
+    "members",
+    "newsletters",
+    "notifications",
+    "siteconfig",
+    "utils",
+]
+forbidden_modules = ["django.core.mail"]
+allow_indirect_imports = true
+allowed_imports = [
+    "utils.email -> django.core.mail",
+    "logsheet.utils.finalization_email -> django.core.mail",
+    "logsheet.utils.split_email -> django.core.mail",
+    "*.tests -> django.core.mail",
+    "*.tests -> django.core.mail.**",
+    "*.tests.** -> django.core.mail",
+    "*.tests.** -> django.core.mail.**",
 ]

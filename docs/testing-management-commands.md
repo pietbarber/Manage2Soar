@@ -225,7 +225,7 @@ class IntegrationTest(TransactionTestCase):
 
     def test_full_command_execution(self):
         """Test command with real database operations"""
-        call_command('aging_logsheet_command')
+        call_command('notify_aging_logsheets')
 
         # Verify expected database changes
         # Verify emails were queued/sent
@@ -262,22 +262,22 @@ class IntegrationTest(TransactionTestCase):
 
 ```bash
 # Run the notification command tests and other command test modules
-pytest utils/tests/test_notification_commands.py \
-       duty_roster/tests/test_duty_delinquents_command.py \
-       logsheet/tests/test_update_flight_costs_command.py
+uv run pytest utils/tests/test_notification_commands.py \
+              duty_roster/tests/test_duty_delinquents_command.py \
+              logsheet/tests/test_update_flight_costs_command.py
 
 # Run one test class, or one test, from a module
-pytest utils/tests/test_notification_commands.py::TestAgingLogsheetsCommand
-pytest utils/tests/test_notification_commands.py::TestLateSPRsCommand::test_escalation_levels
+uv run pytest utils/tests/test_notification_commands.py::TestAgingLogsheetsCommand
+uv run pytest utils/tests/test_notification_commands.py::TestLateSPRsCommand::test_escalation_levels
 
 # List the tests a selection would run, without running them
-pytest --collect-only -q utils/tests/test_notification_commands.py
+uv run pytest --collect-only -q utils/tests/test_notification_commands.py
 
 # Run with coverage
-pytest --cov=utils.management.commands --cov=app.management.commands
+uv run pytest --cov=utils.management.commands --cov=duty_roster.management.commands
 
 # Run the cron job base-class and integration tests
-pytest utils/tests/test_base_cronjob.py utils/tests/test_cronjob_integration.py
+uv run pytest utils/tests/test_base_cronjob.py utils/tests/test_cronjob_integration.py
 ```
 
 ## Best Practices
