@@ -4,8 +4,8 @@ from decimal import Decimal
 from io import StringIO
 
 import pytest
+from django.contrib.auth.models import Group, Permission
 from django.contrib.messages import get_messages
-from django.contrib.auth.models import Group
 from django.urls import reverse
 from django.utils import timezone
 
@@ -151,6 +151,20 @@ class TestTowPilotLogbookView:
         assert client.get(url).status_code == 302
         user.groups.add(Group.objects.get(role_metadata__key="towpilots"))
         assert client.get(url).status_code == 200
+
+    @pytest.mark.parametrize("route", ["tow_pilot_logbook", "tow_pilot_logbook_csv"])
+    def test_direct_logbook_permission_and_revocation(self, client, route):
+        user = self.non_tow_member
+        permission = Permission.objects.get(
+            content_type__app_label="logsheet", codename="can_view_tow_logbook"
+        )
+        client.force_login(user)
+        url = reverse(f"logsheet:{route}")
+        assert client.get(url).status_code == 302
+        user.user_permissions.add(permission)
+        assert client.get(url).status_code == 200
+        user.user_permissions.remove(permission)
+        assert client.get(url).status_code == 302
 
     def test_towpilot_boolean_alone_does_not_grant_logbook_access(self, client):
         self.non_tow_member.towpilot = True

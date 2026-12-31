@@ -7,9 +7,13 @@ maintenance deadlines via the web interface.
 
 from datetime import date
 from decimal import Decimal
+from importlib import import_module
+from types import SimpleNamespace
 
 import pytest
 from django.contrib.auth.models import Group, Permission
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.urls import reverse
 
 from logsheet.models import AircraftMeister, Glider, MaintenanceDeadline, Towplane
@@ -744,3 +748,30 @@ class TestTowplaneOilDeadlineUpdate:
 
         assert response.status_code == 200
         assert b"update-oil-deadline-btn" not in response.content
+
+
+@pytest.mark.django_db
+def test_operational_grant_backfill_reports_missing_builtin():
+    apps = MigrationExecutor(connection).loader.project_state().apps
+    role = apps.get_model("members", "RoleMetadata")
+    role.objects.filter(key="webmasters").update(is_builtin=False)
+    migration = import_module(
+        "logsheet.migrations.0050_maintenance_oil_and_operational_permissions"
+    )
+
+    with pytest.raises(RuntimeError, match="Missing built-in role webmasters"):
+        migration.grant_permissions(apps, SimpleNamespace(connection=connection))
+
+
+@pytest.mark.django_db
+def test_obsolete_maintenance_deadline_grant_is_labeled_retired():
+    old = Permission.objects.get(
+        content_type__app_label="logsheet",
+        content_type__model="maintenanceissue",
+        codename="can_update_maintenance_deadline",
+    )
+    assert old.name.startswith("Retired:")
+    rostermeisters = Group.objects.get(role_metadata__key="rostermeisters")
+    assert not rostermeisters.permissions.filter(
+        codename="can_manage_maintenance_deadlines"
+    ).exists()

@@ -119,7 +119,6 @@ CAPABILITY_GRANTS = {
         "members.view_privileged_contact",
         "logsheet.can_unfinalize_logsheet",
         "logsheet.can_resolve_maintenance_issue",
-        "logsheet.can_update_maintenance_deadline",
     ),
     "member_managers": (
         "members.view_privileged_contact",
@@ -140,7 +139,8 @@ CAPABILITY_GRANTS = {
         "duty_roster.can_manage_any_swap",
         "logsheet.can_unfinalize_logsheet",
         "logsheet.can_resolve_maintenance_issue",
-        "logsheet.can_update_maintenance_deadline",
+        "logsheet.can_manage_maintenance_deadlines",
+        "logsheet.can_manage_oil_changes",
         "members.can_manage_member_roles",
     ),
     "secretary": (
