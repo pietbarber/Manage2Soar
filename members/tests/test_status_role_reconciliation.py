@@ -12,6 +12,7 @@ from members.services.status_role_reconciliation import (
     plan,
     status_source_key,
 )
+from members.tests.role_fixtures import seed_operational_grant_roles
 from siteconfig.models import MembershipStatus, MembershipStatusRoleMapping
 
 
@@ -306,14 +307,11 @@ def test_status_mapping_migration_preserves_existing_group_membership():
     """The status identity migration must not rewrite unrelated role state."""
     from django.db.migrations.executor import MigrationExecutor
 
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
-    latest = executor.loader.graph.leaf_nodes()
-    old_target = [node for node in latest if node[0] != "siteconfig"] + [
-        ("siteconfig", "0057_siteconfiguration_show_today_roster_group")
-    ]
+    old_target = [("siteconfig", "0057_siteconfiguration_show_today_roster_group")]
     try:
-        executor.migrate(old_target)
-        old_apps = executor.loader.project_state(old_target).apps
+        old_apps = executor.migrate(old_target).apps
         OldStatus = old_apps.get_model("siteconfig", "MembershipStatus")
         OldMember = old_apps.get_model("members", "Member")
         OldGroup = old_apps.get_model("auth", "Group")
@@ -328,12 +326,9 @@ def test_status_mapping_migration_preserves_existing_group_membership():
         group_id = old_group.pk
         member_id = old_member.pk
 
-        new_target = [node for node in latest if node[0] != "siteconfig"] + [
-            ("siteconfig", "0059_membershipstatusrolemappingevent")
-        ]
+        new_target = [("siteconfig", "0059_membershipstatusrolemappingevent")]
         executor = MigrationExecutor(connection)
-        executor.migrate(new_target)
-        new_apps = executor.loader.project_state(new_target).apps
+        new_apps = executor.migrate(new_target).apps
         NewStatus = new_apps.get_model("siteconfig", "MembershipStatus")
         NewMember = new_apps.get_model("members", "Member")
         NewMapping = new_apps.get_model("siteconfig", "MembershipStatusRoleMapping")
