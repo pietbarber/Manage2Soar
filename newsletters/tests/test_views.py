@@ -197,7 +197,7 @@ class TestPublicationLanding:
     def test_landing_keeps_current_issue_viewer(self, client, publication, make_issue):
         # The embedded PDF viewer is a hard requirement (issue #1374):
         # presentation changes must not remove it.
-        current = make_issue(headline="Holiday special")
+        make_issue(headline="Holiday special")
         response = client.get(
             reverse("newsletters:publication_landing", args=[publication.pk])
         )

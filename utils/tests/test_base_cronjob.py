@@ -12,6 +12,7 @@ from io import StringIO
 from unittest.mock import Mock, patch
 
 import pytest
+from django.core.management.base import CommandError
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
