@@ -47,35 +47,37 @@ class DutyDelinquentsDetailViewTests(TestCase):
             joined_club=date.today() - timedelta(days=365),
         )
 
-        self.rostermeister = Member.objects.create(
-            username="rostermeister",
-            email="roster@test.com",
-            first_name="Roster",
-            last_name="Meister",
-            membership_status="Full Member",
-            rostermeister=True,
-            joined_club=date.today() - timedelta(days=365),
-        )
+        # Production saves sync role groups after the transaction commits.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.rostermeister = Member.objects.create(
+                username="rostermeister",
+                email="roster@test.com",
+                first_name="Roster",
+                last_name="Meister",
+                membership_status="Full Member",
+                rostermeister=True,
+                joined_club=date.today() - timedelta(days=365),
+            )
 
-        self.member_manager = Member.objects.create(
-            username="membermanager",
-            email="member@test.com",
-            first_name="Member",
-            last_name="Manager",
-            membership_status="Full Member",
-            member_manager=True,
-            joined_club=date.today() - timedelta(days=365),
-        )
+            self.member_manager = Member.objects.create(
+                username="membermanager",
+                email="member@test.com",
+                first_name="Member",
+                last_name="Manager",
+                membership_status="Full Member",
+                member_manager=True,
+                joined_club=date.today() - timedelta(days=365),
+            )
 
-        self.director = Member.objects.create(
-            username="director",
-            email="director@test.com",
-            first_name="Director",
-            last_name="Person",
-            membership_status="Full Member",
-            director=True,
-            joined_club=date.today() - timedelta(days=365),
-        )
+            self.director = Member.objects.create(
+                username="director",
+                email="director@test.com",
+                first_name="Director",
+                last_name="Person",
+                membership_status="Full Member",
+                director=True,
+                joined_club=date.today() - timedelta(days=365),
+            )
 
         self.superuser = Member.objects.create(
             username="superuser",
