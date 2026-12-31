@@ -2851,8 +2851,9 @@ class TestSwapVisibilityInCalendar:
         assert "1 open" in content
         assert "2 open" not in content
 
-    def test_calendar_month_preserves_direct_request_visibility_for_staff(
-        self, client, site_config, alice, bob
+    @pytest.mark.parametrize("has_grant", [False, True])
+    def test_calendar_month_direct_request_visibility_requires_staff_grant(
+        self, client, site_config, alice, bob, has_grant
     ):
         duty_date = date.today() + timedelta(days=11)
         DutyAssignment.objects.create(date=duty_date, is_scheduled=True)
@@ -2869,12 +2870,13 @@ class TestSwapVisibilityInCalendar:
         staff_viewer.refresh_from_db(fields=["is_staff"], from_queryset=None)
         from django.contrib.auth.models import Permission
 
-        staff_viewer.user_permissions.add(
-            Permission.objects.get(
-                content_type__app_label="duty_roster",
-                codename="view_all_swap_requests",
+        if has_grant:
+            staff_viewer.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="duty_roster",
+                    codename="view_all_swap_requests",
+                )
             )
-        )
 
         DutySwapRequest.objects.create(
             requester=alice,
@@ -2902,7 +2904,7 @@ class TestSwapVisibilityInCalendar:
 
         assert response.status_code == 200
         summary = response.context["open_swap_summary_by_date"][duty_date]
-        assert summary["count"] == 2
+        assert summary["count"] == (2 if has_grant else 1)
 
     def test_calendar_keeps_requesters_own_direct_swap_visible(
         self, client, site_config, alice, bob

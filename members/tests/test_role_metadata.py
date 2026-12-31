@@ -230,11 +230,18 @@ def test_metadata_migration_preserves_groups_memberships_and_permissions():
         # Keep later built-ins outside the historical registry so restoring the
         # leaf migrations cannot mistake them for tenant-created name collisions.
         for role in RoleMetadata.objects.filter(
-            key__in=("towpilots", "duty_officers", "assistant_duty_officers",
-                     "visiting_pilot_managers", "written_test_administrators"),
+            key__in=(
+                "towpilots",
+                "duty_officers",
+                "assistant_duty_officers",
+                "visiting_pilot_managers",
+                "written_test_administrators",
+            ),
             is_builtin=True,
         ):
-            Group.objects.filter(pk=role.group_id).update(name=f"test-reserved-{role.pk}")
+            Group.objects.filter(pk=role.group_id).update(
+                name=f"test-reserved-{role.pk}"
+            )
         executor.migrate([before])
         old_apps = executor.loader.project_state([before]).apps
         OldGroup = old_apps.get_model("auth", "Group")
@@ -305,3 +312,61 @@ def test_group_sync_follows_renamed_role_and_revokes_legacy_source(key, flag):
     Member.objects.filter(pk=member.pk).update(**{flag: False})
     member._sync_groups()
     assert not member.groups.filter(pk=role.group_id).exists()
+
+
+@pytest.mark.django_db
+def test_operational_group_seed_grants_visiting_pilot_access():
+    apps = MigrationExecutor(connection).loader.project_state().apps
+    role = apps.get_model("members", "RoleMetadata")
+    old_member = apps.get_model("members", "Member")
+    assignment = apps.get_model("members", "MemberRoleAssignment")
+    for key in ("duty_officers", "visiting_pilot_managers"):
+        role.objects.get(key=key).group.delete()
+    staff = old_member.objects.create(username="legacy-visiting-staff", is_staff=True)
+    duty_officer = old_member.objects.create(
+        username="legacy-visiting-duty-officer", duty_officer=True
+    )
+    migration = import_module("members.migrations.0063_operational_access_groups")
+
+    migration.seed_access_groups(apps, SimpleNamespace(connection=connection))
+
+    for member, key, source, source_key in (
+        (staff, "visiting_pilot_managers", "manual", "migration"),
+        (duty_officer, "duty_officers", "legacy", "duty_officer"),
+    ):
+        group = role.objects.get(key=key, is_builtin=True).group
+        assert member.groups.filter(pk=group.pk).exists()
+        assert group.permissions.filter(
+            content_type__app_label="members",
+            codename="can_manage_visiting_pilots",
+        ).exists()
+        assert assignment.objects.filter(
+            member_id=member.pk, group=group, source=source, source_key=source_key
+        ).exists()
+
+
+@pytest.mark.django_db
+def test_operational_group_seed_rejects_a_tenant_name_collision():
+    from django.db import transaction
+
+    apps = MigrationExecutor(connection).loader.project_state().apps
+    role = apps.get_model("members", "RoleMetadata")
+    group = apps.get_model("auth", "Group")
+    assignment = apps.get_model("members", "MemberRoleAssignment")
+    role.objects.get(key="towpilots").group.delete()
+    existing = role.objects.get(key="duty_officers")
+    role.objects.filter(pk=existing.pk).update(
+        key="tenant_duty_officers", is_builtin=False
+    )
+    Member.objects.filter(pk=Member.objects.create_user(username="tow-seed").pk).update(
+        towpilot=True
+    )
+    migration = import_module("members.migrations.0063_operational_access_groups")
+
+    with pytest.raises(RuntimeError, match="duty_officers"), transaction.atomic():
+        migration.seed_access_groups(apps, SimpleNamespace(connection=connection))
+
+    assert role.objects.filter(pk=existing.pk, key="tenant_duty_officers").exists()
+    assert not role.objects.filter(key__in=["towpilots", "duty_officers"]).exists()
+    assert not group.objects.filter(name="Towpilots").exists()
+    assert not assignment.objects.filter(source_key="towpilot").exists()

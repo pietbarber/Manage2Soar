@@ -29,10 +29,17 @@ def grant_permissions(apps, schema_editor):
             content_type=content_type, codename=codename, defaults={"name": name}
         )
     for role_key, codenames in PERMISSIONS_BY_GROUP.items():
-        role = Role.objects.using(db).filter(key=role_key).first()
-        group = role.group if role else None
-        if not group:
-            continue
+        role = (
+            Role.objects.using(db)
+            .select_related("group")
+            .filter(key=role_key, is_builtin=True)
+            .first()
+        )
+        if role is None:
+            raise RuntimeError(
+                f"Missing built-in role {role_key}; restore it before migrating."
+            )
+        group = role.group
         permissions = Permission.objects.using(db).filter(
             content_type=content_type, codename__in=codenames
         )

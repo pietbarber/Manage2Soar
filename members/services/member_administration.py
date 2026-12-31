@@ -78,6 +78,11 @@ WORKFLOW_GRANTS = {
 }
 
 
+def _has_extra_workflow_grants(group, key):
+    grants = group.permissions.values_list("content_type__app_label", "codename")
+    return any(f"{app}.{code}" not in WORKFLOW_GRANTS[key] for app, code in grants)
+
+
 def _has_delegated_workflow_access(member):
     groups = member.groups.filter(
         role_metadata__key__in=WORKFLOW_GRANTS
@@ -91,8 +96,7 @@ def _has_delegated_workflow_access(member):
         )
         if set(sources) != {expected}:
             return True
-        grants = group.permissions.values_list("content_type__app_label", "codename")
-        if any(f"{app}.{code}" not in WORKFLOW_GRANTS[key] for app, code in grants):
+        if _has_extra_workflow_grants(group, key):
             return True
     return False
 
@@ -180,6 +184,20 @@ def validate_changes(actor, member, changes):
     if restricted_fields(actor, member).intersection(changes):
         raise ValidationError("You cannot change these account fields.")
     validate_role_groups(member, changes)
+    role_keys = [
+        key
+        for key, flag in OPERATIONAL_ACCESS_FLAGS.items()
+        if changes.get(flag, getattr(member, flag))
+    ]
+    if role_keys:
+        roles = (
+            RoleMetadata.objects.using(member._state.db)
+            .filter(key__in=role_keys)
+            .exclude(group_id__in=member.groups.values("pk"))
+            .select_related("group")
+        )
+        if any(_has_extra_workflow_grants(role.group, role.key) for role in roles):
+            raise ValidationError("This operational role requires superuser review.")
     if "membership_status" not in changes:
         return
     # An inactive account with active membership was disabled independently.
@@ -193,15 +211,25 @@ def validate_changes(actor, member, changes):
     proposed.membership_status = changes["membership_status"]
     transition = plan(proposed)
     targets = (*transition.grants, *transition.revokes)
-    names = dict(
-        RoleMetadata.objects.using(member._state.db)
+    groups = {
+        role.group_id: role.group
+        for role in RoleMetadata.objects.using(member._state.db)
         .filter(group_id__in=[target.group_id for target in targets])
-        .values_list("group_id", "group__name")
-    )
-    if not transition.can_apply or any(
-        target.role_key not in CLUB_GROUPS
-        or names.get(target.group_id) != CLUB_GROUPS[target.role_key]
-        for target in targets
+        .select_related("group")
+    }
+    if (
+        not transition.can_apply
+        or any(
+            target.role_key not in CLUB_GROUPS
+            or target.group_id not in groups
+            or groups[target.group_id].name != CLUB_GROUPS[target.role_key]
+            for target in targets
+        )
+        or any(
+            target.role_key in WORKFLOW_GRANTS
+            and _has_extra_workflow_grants(groups[target.group_id], target.role_key)
+            for target in transition.grants
+        )
     ):
         raise ValidationError("This membership status requires superuser review.")
 

@@ -24,11 +24,13 @@ def _ensure_permission(Permission, ContentType, app_label, model, codename):
 
 
 def test_migration_snapshot_is_a_subset_of_the_current_registry():
-    """The frozen 0052 grants remain present after later capability slices."""
+    """Later slices retain the frozen grants unless explicitly retired."""
     snapshot = import_module(CAPABILITY_MIGRATION).MIGRATED_CAPABILITY_GRANTS
     assert set(snapshot) == set(CAPABILITY_GRANTS)
     for role, capabilities in snapshot.items():
-        assert set(capabilities) <= set(CAPABILITY_GRANTS[role])
+        retired = {"logsheet.can_update_maintenance_deadline"}
+        assert set(capabilities) - retired <= set(CAPABILITY_GRANTS[role])
+        assert not retired.intersection(CAPABILITY_GRANTS[role])
 
 
 @pytest.mark.django_db(transaction=True)
