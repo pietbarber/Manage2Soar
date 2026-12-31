@@ -33,6 +33,7 @@ def test_access_group_backfill_preserves_existing_workflows():
     Member.objects.filter(pk=webmaster.pk).update(webmaster=True, is_active=True)
     webmaster.refresh_from_db()
     assert not webmaster.groups.exists()
+    cfi, _ = group.objects.get_or_create(name="Chief Flight Instructor")
     staff = Member.objects.create_user(username="existing-staff", is_staff=True)
     duty = Member.objects.create_user(username="existing-do", duty_officer=True)
     Member.objects.filter(pk=staff.pk).update(is_staff=True, is_active=True)
@@ -50,6 +51,10 @@ def test_access_group_backfill_preserves_existing_workflows():
             "logsheet.migrations.0050_maintenance_oil_and_operational_permissions"
         ).grant_permissions(apps, editor)
 
+    assert cfi.permissions.filter(codename="can_manage_test_presets").exists()
+    assert not cfi.permissions.filter(codename="can_delete_test_presets").exists()
+    assert webmaster.has_perm("logsheet.can_manage_maintenance_deadlines")
+    assert webmaster.has_perm("logsheet.can_manage_oil_changes")
     assert webmaster.has_perm("knowledgetest.can_manage_question_bank")
     assert webmaster.has_perm("knowledgetest.can_manage_test_presets")
     assert (
@@ -73,3 +78,25 @@ def test_access_group_backfill_preserves_existing_workflows():
     assert not Member.objects.get(pk=duty.pk).has_perm(
         "logsheet.can_issue_commercial_tickets"
     )
+
+
+@pytest.mark.django_db
+def test_written_test_grant_backfill_reports_reserved_role_key():
+    apps = MigrationExecutor(connection).loader.project_state().apps
+    role = apps.get_model("members", "RoleMetadata")
+    group = apps.get_model("auth", "Group")
+    written_test_role = role.objects.get(key="written_test_administrators")
+    group.objects.filter(pk=written_test_role.group_id).update(
+        name="Club's Custom Role"
+    )
+    role.objects.filter(pk=written_test_role.pk).update(is_builtin=False)
+    migration = import_module(
+        "knowledgetest.migrations.0015_backfill_written_test_admin_grants"
+    )
+
+    with pytest.raises(
+        RuntimeError, match="existing role key written_test_administrators"
+    ):
+        migration.backfill_grants(apps, SimpleNamespace(connection=connection))
+
+    assert not group.objects.filter(name="Written Test Administrators").exists()

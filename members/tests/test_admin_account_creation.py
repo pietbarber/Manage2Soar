@@ -30,8 +30,9 @@ def test_admin_creation_form_allows_passwordless_member_with_setup_email():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("creation_rating", [None, "private"])
 def test_membership_manager_can_set_and_update_glider_rating(
-    client, django_capture_on_commit_callbacks
+    client, django_capture_on_commit_callbacks, creation_rating
 ):
     MembershipStatus.objects.get_or_create(
         name="Full Member", defaults={"is_active": True}
@@ -62,17 +63,19 @@ def test_membership_manager_can_set_and_update_glider_rating(
     data = {
         "username": "ratingpilot",
         "email": "ratingpilot@example.com",
-        "glider_rating": "private",
         "send_account_setup_email": "on",
     }
+    if creation_rating is not None:
+        data["glider_rating"] = creation_rating
     submit(add_url, page, data)
     member = Member.objects.get(username="ratingpilot")
-    assert member.glider_rating == "private"
+    expected_rating = creation_rating or "student"
+    assert member.glider_rating == expected_rating
 
     change_url = reverse("admin:members_member_change", args=[member.pk])
     page = client.get(change_url)
     assert page.status_code == 200
-    assert page.context["adminform"].form["glider_rating"].value() == "private"
+    assert page.context["adminform"].form["glider_rating"].value() == expected_rating
     data = {
         "username": member.username,
         "email": member.email,

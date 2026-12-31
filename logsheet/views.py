@@ -126,9 +126,9 @@ from .models import (
     TowplaneRentalCharge,
 )
 from .permissions import (
-    can_view_tow_logbook,
     can_edit_logsheet,
     can_unfinalize_logsheet,
+    can_view_tow_logbook,
     has_commercial_ticket_access,
     has_logsheet_finance_access,
     has_maintenance_access,
@@ -170,10 +170,6 @@ class _CSVBuffer:
 
     def write(self, value):
         return value
-
-
-def _can_issue_commercial_ticket(user):
-    return has_commercial_ticket_access(user)
 
 
 def _missing_towplane_pricing_setup(limit=3):
@@ -255,7 +251,7 @@ def issue_commercial_ticket(request):
         messages.error(request, "Commercial rides are currently disabled.")
         return redirect("logsheet:index")
 
-    if not _can_issue_commercial_ticket(request.user):
+    if not has_commercial_ticket_access(request.user):
         return render(request, "403.html", status=403)
 
     if request.method == "POST":
@@ -308,7 +304,7 @@ def commercial_ticket_register(request):
         messages.error(request, "Commercial rides are currently disabled.")
         return redirect("logsheet:index")
 
-    if not _can_issue_commercial_ticket(request.user):
+    if not has_commercial_ticket_access(request.user):
         return render(request, "403.html", status=403)
 
     tickets_qs = CommercialTicket.objects.select_related(
@@ -334,7 +330,7 @@ def commercial_ticket_detail(request, pk):
         messages.error(request, "Commercial rides are currently disabled.")
         return redirect("logsheet:index")
 
-    if not _can_issue_commercial_ticket(request.user):
+    if not has_commercial_ticket_access(request.user):
         return render(request, "403.html", status=403)
 
     ticket = get_object_or_404(
@@ -366,7 +362,7 @@ def edit_commercial_ticket(request, pk):
         messages.error(request, "Commercial rides are currently disabled.")
         return redirect("logsheet:index")
 
-    if not _can_issue_commercial_ticket(request.user):
+    if not has_commercial_ticket_access(request.user):
         return render(request, "403.html", status=403)
 
     ticket = get_object_or_404(CommercialTicket, pk=pk)
@@ -2378,7 +2374,7 @@ def list_logsheets(request):
             "towplane_formset": towplane_formset,
             "towplane_start_tach_map": towplane_start_tach_map,
             "can_issue_commercial_ticket": has_active_member_access
-            and _can_issue_commercial_ticket(request.user)
+            and has_commercial_ticket_access(request.user)
             and bool(site_config and site_config.commercial_rides_enabled),
         },
     )

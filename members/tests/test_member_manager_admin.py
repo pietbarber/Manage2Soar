@@ -400,3 +400,40 @@ def test_renamed_role_allows_manager_edits(manager, target):
 
     Group.objects.filter(role_metadata__key="directors").update(name="Club Board")
     validate_changes(manager, target, {"director": True})
+
+
+def test_manager_cannot_assign_operational_group_with_extra_authority(manager, target):
+    group = Group.objects.get(role_metadata__key="duty_officers")
+    group.permissions.add(
+        Permission.objects.get(
+            content_type__app_label="members", codename="change_member"
+        )
+    )
+
+    with pytest.raises(AssertionError, match="requires superuser review"):
+        edit(manager, target, duty_officer="on")
+
+    target.refresh_from_db()
+    assert not target.duty_officer
+    assert not target.groups.filter(pk=group.pk).exists()
+    assert not target.role_assignments.filter(group=group).exists()
+
+
+def test_manager_cannot_attach_unreconciled_protected_role(manager, target):
+    group = Group.objects.get(role_metadata__key="duty_officers")
+    group.permissions.add(
+        Permission.objects.get(
+            content_type__app_label="members", codename="change_member"
+        )
+    )
+    Member.objects.filter(pk=target.pk).update(duty_officer=True)
+    target.refresh_from_db()
+    assert not target.groups.filter(pk=group.pk).exists()
+
+    with pytest.raises(AssertionError, match="requires superuser review"):
+        edit(manager, target, first_name="Updated", duty_officer="on")
+
+    target.refresh_from_db()
+    assert target.first_name != "Updated"
+    assert not target.groups.filter(pk=group.pk).exists()
+    assert not target.role_assignments.filter(group=group).exists()

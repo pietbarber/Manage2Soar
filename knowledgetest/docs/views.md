@@ -83,10 +83,9 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
 
 ### Question bank management (issue #1193 PR 2 + 3)
 - **QuestionBankAccessMixin**: Guards every bank endpoint with
-  `has_question_bank_management_access` (superuser OR the
-  `can_manage_question_bank` permission OR the webmaster-compat fallback, all
-  requiring active membership — explicitly **not** `is_staff` and **not**
-  CFI role-preview). Applied on every GET and mutation.
+  `has_question_bank_management_access`. Active members need
+  `knowledgetest.can_manage_question_bank` or superuser authority. Applied to
+  every GET and mutation.
 - **QuestionBankListView (ListView)**: `/question-bank/`, paginate 25;
   search on qnum + question text (qnum searches highlight the matching
   row); filters: category and
@@ -115,9 +114,12 @@ This document summarizes all classes and functions in `knowledgetest/views.py`.
 - Written-test administrative actions use the registered `knowledgetest.*`
   capability permissions, granted to **Instructor Admins**. Assignment,
   instructor, template-creator, and active-member checks remain contextual.
-  During the role migration, named **Webmasters** and **Chief Flight
-  Instructor** groups retain a compatibility fallback; this is intentionally
-  not a grant for arbitrary users with `is_staff` set.
+  The migration grants the four former staff workflows to existing staff
+  through **Written Test Administrators**. For later delegation, grant the
+  permission for the specific workflow. Preset add and change use
+  `knowledgetest.can_manage_test_presets`. Preset deletion requires
+  `knowledgetest.can_delete_test_presets`. Existing Chief Flight Instructors
+  receive the add/change grant.
 - [README (App Overview)](README.md)
 - [Models](models.md)
 - [Forms](forms.md)

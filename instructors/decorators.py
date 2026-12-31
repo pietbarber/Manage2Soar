@@ -59,6 +59,21 @@ def instructor_required(view_func):
     return wrapper
 
 
+def syllabus_overview_required(view_func):
+    """Allow training readers and syllabus editors to see the overview."""
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        user = request.user
+        if not user.is_authenticated:
+            return redirect_to_login(request.get_full_path())
+        if not (has_training_record_access(user) or has_syllabus_edit_access(user)):
+            return render(request, "403.html", status=403)
+        return view_func(request, *args, **kwargs)
+
+    return wrapper
+
+
 def training_record_action_required(view_func):
     """Require permission to create or update training records."""
 

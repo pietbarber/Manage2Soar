@@ -1185,7 +1185,10 @@ class InstructorRecentTestsView(ListView):
             _has_written_test_capability(request.user, VIEW_RECENT_TESTS)
             or InstructionReport.objects.filter(instructor=request.user).exists()
         ):
-            return HttpResponseForbidden("Access restricted to instructors and staff")
+            return HttpResponseForbidden(
+                "Recent written test access requires the view_recent_written_tests "
+                "permission or an instructor training record."
+            )
         return super().dispatch(request, *args, **kwargs)
 
     def _get_cutoff_date(self):
