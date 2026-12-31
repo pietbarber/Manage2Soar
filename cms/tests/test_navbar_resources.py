@@ -227,7 +227,7 @@ def test_logsheet_drawer_shows_commercial_ticket_link_for_duty_officer_when_enab
         club_abbreviation="TC",
         commercial_rides_enabled=True,
     )
-    django_user_model.objects.create_user(
+    user = django_user_model.objects.create_user(
         username="donav",
         password="testpass123",
         membership_status="Full Member",
