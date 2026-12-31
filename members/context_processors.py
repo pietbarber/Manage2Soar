@@ -1,5 +1,7 @@
 """Authorization decisions used only for template visibility."""
 
+from django.contrib import admin
+
 from billing.permissions import has_billing_access
 from duty_roster.permissions import (
     has_duty_delinquents_access,
@@ -17,7 +19,6 @@ from members.authorization import (
     has_bulk_qualification_access,
     has_membership_application_view_access,
     has_qualification_assignment_access,
-    has_role_admin_access,
     has_syllabus_edit_access,
     has_training_record_access,
     has_training_record_action,
@@ -76,17 +77,11 @@ def authorization(request):
             # Question-bank management is capability-gated (issue #1193);
             # views enforce it via has_question_bank_management_access.
             "knowledge_test_manage": has_question_bank_management_access(user),
-            "member_admin": has_perm("members.change_member"),
-            # Preserve the existing technical staff gate for the directory's
-            # admin action until its Django admin permission is migrated.
-            "can_edit_member_list": bool(getattr(user, "is_staff", False)),
-            "admin": bool(
-                getattr(user, "is_staff", False) or has_role_admin_access(user)
-            ),
-            "visiting_pilot": bool(
-                getattr(user, "duty_officer", False)
-                or getattr(user, "is_staff", False)
-                or getattr(user, "is_superuser", False)
-            ),
+            "member_admin": admin.site.has_permission(request)
+            and has_perm("members.change_member"),
+            "can_edit_member_list": admin.site.has_permission(request)
+            and has_perm("members.add_member"),
+            "admin": admin.site.has_permission(request),
+            "visiting_pilot": has_perm("members.can_manage_visiting_pilots"),
         }
     }

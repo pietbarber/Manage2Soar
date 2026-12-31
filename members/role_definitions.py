@@ -174,3 +174,11 @@ def legacy_sync_group_names():
         for role in LEGACY_SYNC_ROLES
         if role.legacy_flag
     }
+
+
+# System-managed audiences. Operational qualification remains on the member.
+OPERATIONAL_ACCESS_FLAGS = {
+    "towpilots": "towpilot",
+    "duty_officers": "duty_officer",
+    "assistant_duty_officers": "assistant_duty_officer",
+}

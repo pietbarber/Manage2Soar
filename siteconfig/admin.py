@@ -28,9 +28,8 @@ from django.contrib import admin, messages
 from django.utils.html import format_html
 
 from duty_roster.models import DutyRoleDefinition
-from members.authorization import has_admin_model_permission
 from members.role_definitions import CANONICAL_ROLES, mailing_list_role_label
-from members.role_preview import has_preview_group
+from members.models import RoleMetadata
 from utils.admin_helpers import AdminHelperMixin
 
 from .models import (
@@ -47,6 +46,16 @@ from .models import (
     SiteConfiguration,
 )
 from .turnstile_crypto import TurnstileCredentialError, encrypt_turnstile_secret
+
+
+def _has_role_key(user, role_key):
+    """Check a canonical role by stable metadata key, including previews."""
+    preview_key = getattr(user, "_role_preview_role_key", None)
+    if preview_key is not None:
+        return preview_key == role_key
+    return RoleMetadata.objects.filter(
+        key=role_key, group__in=user.groups.all()
+    ).exists()
 
 
 class MailingListAdminForm(forms.ModelForm):
@@ -374,19 +383,16 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
     search_fields = ("club_name", "domain_name", "club_abbreviation")
 
     def has_module_permission(self, request):
-        return has_admin_model_permission(
-            request.user, "siteconfig", "siteconfiguration", "view"
-        )
+        return request.user.has_perm("siteconfig.view_siteconfiguration")
 
     def has_view_permission(self, request, obj=None):
-        return has_admin_model_permission(
-            request.user, "siteconfig", "siteconfiguration", "view"
-        )
+        return request.user.has_perm("siteconfig.view_siteconfiguration")
 
     def has_add_permission(self, request):
         # Only allow adding if no config exists
-        return not SiteConfiguration.objects.exists() and has_admin_model_permission(
-            request.user, "siteconfig", "siteconfiguration", "add"
+        return (
+            request.user.has_perm("siteconfig.add_siteconfiguration")
+            and not SiteConfiguration.objects.exists()
         )
 
     def has_delete_permission(self, request, obj=None):
@@ -394,11 +400,7 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
-        # Model permission is authoritative, with the legacy webmaster grant
-        # retained during the transition.
-        return has_admin_model_permission(
-            request.user, "siteconfig", "siteconfiguration", "change"
-        )
+        return request.user.has_perm("siteconfig.change_siteconfiguration")
 
     @admin.display(description="Turnstile site key")
     def turnstile_site_key_status(self, obj):
@@ -635,20 +637,6 @@ class SiteConfigurationAdmin(AdminHelperMixin, admin.ModelAdmin):
             },
         ),
         (
-            "⚠️ Duty Roster Announcements (DEPRECATED)",
-            {
-                "fields": ("duty_roster_announcement",),
-                "description": (
-                    "<strong>⚠️ DEPRECATED:</strong> This field is deprecated as of Issue #551. "
-                    "Use the new rich HTML editor in the Duty Roster app instead. "
-                    "Rostermeisters can access it via the 'Edit Announcement' button on the duty calendar. "
-                    "This field will be removed in a future release. "
-                    "NOTE: The URL path should be kept in sync with duty_roster/urls.py."
-                ),
-                "classes": ("collapse",),
-            },
-        ),
-        (
             "Advanced Options",
             {
                 "fields": (
@@ -829,21 +817,19 @@ class MembershipStatusAdmin(AdminHelperMixin, admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         # Only allow Webmaster or superuser to edit membership statuses
-        return has_admin_model_permission(
-            request.user, "siteconfig", "membershipstatus", "change"
-        ) or has_preview_group(request.user, "Member Managers")
+        return request.user.has_perm(
+            "siteconfig.change_membershipstatus"
+        ) or _has_role_key(request.user, "member_managers")
 
     def has_add_permission(self, request):
         # Only allow Webmaster or superuser to add membership statuses
-        return has_admin_model_permission(
-            request.user, "siteconfig", "membershipstatus", "add"
-        ) or has_preview_group(request.user, "Member Managers")
+        return request.user.has_perm(
+            "siteconfig.add_membershipstatus"
+        ) or _has_role_key(request.user, "member_managers")
 
     def has_delete_permission(self, request, obj=None):
         # Only allow Webmaster or superuser to delete membership statuses
-        return has_admin_model_permission(
-            request.user, "siteconfig", "membershipstatus", "delete"
-        )
+        return request.user.has_perm("siteconfig.delete_membershipstatus")
 
     def delete_model(self, request, obj):
         """Override delete to check if status is in use by any members."""
@@ -969,9 +955,7 @@ class MembershipStatusRoleMappingAdmin(AdminHelperMixin, admin.ModelAdmin):
         return format_html("<pre style='white-space: pre-wrap'>{}</pre>", summary)
 
     def _has_mapping_admin_permission(self, request):
-        return request.user.is_superuser or has_preview_group(
-            request.user, "Webmasters"
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_module_permission(self, request):
         return self._has_mapping_admin_permission(request)
@@ -1033,9 +1017,7 @@ class MembershipStatusRoleMappingEventAdmin(admin.ModelAdmin):
     ordering = ("-timestamp", "-pk")
 
     def has_module_permission(self, request):
-        return request.user.is_superuser or has_preview_group(
-            request.user, "Webmasters"
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_view_permission(self, request, obj=None):
         return self.has_module_permission(request)
@@ -1114,9 +1096,7 @@ class MembershipBillingRuleAdmin(AdminHelperMixin, admin.ModelAdmin):
     readonly_fields = ("created_at", "updated_at")
 
     def _has_webmaster_permission(self, request):
-        return request.user.is_superuser or has_preview_group(
-            request.user, "Webmasters"
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_change_permission(self, request, obj=None):
         return self._has_webmaster_permission(request)
@@ -1175,9 +1155,7 @@ class MembershipGliderRentalRuleAdmin(AdminHelperMixin, admin.ModelAdmin):
     readonly_fields = ("created_at", "updated_at")
 
     def _has_webmaster_permission(self, request):
-        return request.user.is_superuser or has_preview_group(
-            request.user, "Webmasters"
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_change_permission(self, request, obj=None):
         return self._has_webmaster_permission(request)
@@ -1206,10 +1184,7 @@ class EmailAliasAdmin(AdminHelperMixin, admin.ModelAdmin):
     list_filter = ("is_active",)
 
     def _has_webmaster_permission(self, request):
-        return (
-            request.user.is_superuser
-            or request.user.groups.filter(name="Webmasters").exists()
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_view_permission(self, request, obj=None):
         return self._has_webmaster_permission(request)
@@ -1307,20 +1282,18 @@ class MailingListAdmin(AdminHelperMixin, admin.ModelAdmin):
             '<span title="Click list name to see subscribers">{}</span>', count
         )
 
-    def _has_webmaster_permission(self, request, action="change"):
-        """Check if user has webmaster-level permission."""
-        return has_admin_model_permission(
-            request.user, "siteconfig", "mailinglist", action
-        )
+    def _has_mailing_list_permission(self, request, action):
+        """Check the configured Django permission for a mailing list action."""
+        return request.user.has_perm(f"siteconfig.{action}_mailinglist")
 
     def has_change_permission(self, request, obj=None):
-        return self._has_webmaster_permission(request, "change")
+        return self._has_mailing_list_permission(request, "change")
 
     def has_add_permission(self, request):
-        return self._has_webmaster_permission(request, "add")
+        return self._has_mailing_list_permission(request, "add")
 
     def has_delete_permission(self, request, obj=None):
-        return self._has_webmaster_permission(request, "delete")
+        return self._has_mailing_list_permission(request, "delete")
 
     admin_helper_message = (
         "Mailing Lists: Configure email lists for your club's mail server. "
@@ -1395,9 +1368,7 @@ class ChargeableItemAdmin(AdminHelperMixin, admin.ModelAdmin):
 
     def _has_webmaster_permission(self, request):
         """Check if user has webmaster-level permission."""
-        return request.user.is_superuser or has_preview_group(
-            request.user, "Webmasters"
-        )
+        return request.user.is_superuser or _has_role_key(request.user, "webmasters")
 
     def has_change_permission(self, request, obj=None):
         return self._has_webmaster_permission(request)

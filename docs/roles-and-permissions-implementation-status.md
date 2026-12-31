@@ -129,6 +129,9 @@ allow explicit delegation without activating the broad preset CRUD grants
 already present on the legacy Instructor Admins Group. Finalized finance CSV
 downloads retain the existing active-member access policy.
 
+The migration grants existing staff the Visiting Pilot Managers role once.
+Review and revoke that manual grant separately when staff responsibilities change.
+
 CMS page restrictions retain public/private, active-member/kiosk, role-OR, and
 per-member editor rules. A page editor's scoped grant is not a global role.
 The global `cms.view_page` capability alone does not bypass a page's stored role

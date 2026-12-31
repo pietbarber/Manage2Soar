@@ -28,6 +28,7 @@ def manager():
     user = Member.objects.create_user(
         username="manager1211", membership_status="Full Member", member_manager=True
     )
+    user._sync_groups()
     user.user_permissions.add(
         Permission.objects.get(
             content_type__app_label="members", codename="change_member"
@@ -228,6 +229,7 @@ def test_manager_cannot_assign_own_roles(manager):
 def test_group_authority_and_generic_editor(manager, target):
     manager.member_manager = False
     manager.save()
+    manager._sync_groups()
     edit(manager, target, membership_status="Inactive", secretary="on")
     target.refresh_from_db()
     assert target.is_active and not target.secretary
@@ -371,3 +373,97 @@ def test_profile_only_import_preserves_historical_identity(
     assert target.first_name == "Updated"
     assert target.username == username
     assert target.email == email
+
+
+@pytest.mark.parametrize("extra", ["permission", "source"])
+def test_delegated_operational_authority_is_protected(target, extra):
+    from members.services.member_administration import has_protected_authority
+
+    target.duty_officer = True
+    target.save()
+    target._sync_groups()
+    group = target.groups.get(role_metadata__key="duty_officers")
+    assert not has_protected_authority(target)
+    if extra == "permission":
+        group.permissions.add(
+            Permission.objects.get(
+                content_type__app_label="members", codename="change_member"
+            )
+        )
+    else:
+        target.role_assignments.create(group=group, source="manual", source_key="extra")
+    assert has_protected_authority(target)
+
+
+def test_renamed_role_allows_manager_edits(manager, target):
+    from members.services.member_administration import validate_changes
+
+    Group.objects.filter(role_metadata__key="directors").update(name="Club Board")
+    validate_changes(manager, target, {"director": True})
+
+
+@pytest.mark.parametrize(
+    ("role_key", "flag"),
+    [("duty_officers", "duty_officer"), ("towpilots", "towpilot")],
+)
+def test_manager_cannot_assign_operational_group_with_extra_authority(
+    client, manager, target, role_key, flag
+):
+    group = Group.objects.get(role_metadata__key=role_key)
+    group.permissions.add(
+        Permission.objects.get(
+            content_type__app_label="members", codename="change_member"
+        )
+    )
+    client.force_login(manager)
+    url = reverse("admin:members_member_change", args=[target.pk])
+    page = client.get(url)
+    assert page.status_code == 200
+    data = {
+        "username": target.username,
+        "membership_status": target.membership_status,
+        "glider_rating": target.glider_rating,
+        "date_joined_0": target.date_joined.strftime("%Y-%m-%d"),
+        "date_joined_1": target.date_joined.strftime("%H:%M:%S"),
+        "contact_visibility_email": "inherit",
+        "contact_visibility_phone": "inherit",
+        "contact_visibility_address": "inherit",
+        flag: "on",
+        "_save": "Save",
+    }
+    for inline in page.context["inline_admin_formsets"]:
+        prefix = inline.formset.prefix
+        data[f"{prefix}-TOTAL_FORMS"] = 0
+        data[f"{prefix}-INITIAL_FORMS"] = 0
+
+    response = client.post(url, data)
+
+    assert response.status_code == 200
+    form = response.context["adminform"].form
+    assert form.non_field_errors() == [
+        "This operational role requires superuser review."
+    ]
+    target.refresh_from_db()
+    assert not getattr(target, flag)
+    assert not target.groups.filter(pk=group.pk).exists()
+    assert not target.role_assignments.filter(group=group).exists()
+
+
+def test_manager_cannot_attach_unreconciled_protected_role(manager, target):
+    group = Group.objects.get(role_metadata__key="duty_officers")
+    group.permissions.add(
+        Permission.objects.get(
+            content_type__app_label="members", codename="change_member"
+        )
+    )
+    Member.objects.filter(pk=target.pk).update(duty_officer=True)
+    target.refresh_from_db()
+    assert not target.groups.filter(pk=group.pk).exists()
+
+    with pytest.raises(AssertionError, match="requires superuser review"):
+        edit(manager, target, first_name="Updated", duty_officer="on")
+
+    target.refresh_from_db()
+    assert target.first_name != "Updated"
+    assert not target.groups.filter(pk=group.pk).exists()
+    assert not target.role_assignments.filter(group=group).exists()
