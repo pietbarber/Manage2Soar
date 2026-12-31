@@ -116,14 +116,7 @@ logger = logging.getLogger(__name__)
 
 
 def _visiting_pilot_manager(user):
-    return bool(
-        user.is_authenticated
-        and (
-            getattr(user, "duty_officer", False)
-            or getattr(user, "is_staff", False)
-            or getattr(user, "is_superuser", False)
-        )
-    )
+    return user.has_perm("members.can_manage_visiting_pilots")
 
 
 EMAIL_CHANGE_TOKEN_MAX_AGE = 60 * 60 * 24

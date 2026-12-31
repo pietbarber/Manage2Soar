@@ -70,9 +70,6 @@ from knowledgetest.models import (
     WrittenTestTemplateQuestion,
 )
 from knowledgetest.permissions import has_question_bank_management_access
-from members.authorization import (
-    has_webmaster_compatibility_access,
-)
 from members.decorators import active_member_required
 from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
@@ -89,8 +86,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-# Capabilities permit explicit delegation alongside existing staff and
-# Webmaster compatibility access during the transition.
+# Capabilities permit explicit delegation through Django permissions.
 START_UNASSIGNED_TEST = "knowledgetest.start_unassigned_written_test"
 DELETE_ANY_ATTEMPT = "knowledgetest.delete_any_written_test_attempt"
 VIEW_RECENT_TESTS = "knowledgetest.view_recent_written_tests"
@@ -98,16 +94,7 @@ DELETE_ANY_ASSIGNMENT = "knowledgetest.delete_any_pending_written_test_assignmen
 
 
 def _has_written_test_capability(user, permission):
-    # Retain the existing staff workflow until its removal is explicitly
-    # approved; a new capability also permits delegation to non-staff users.
-    return bool(
-        user.is_active
-        and (
-            user.is_staff
-            or user.has_perm(permission)
-            or has_webmaster_compatibility_access(user)
-        )
-    )
+    return bool(user.is_active and user.has_perm(permission))
 
 
 def _get_site_config():
@@ -1200,7 +1187,10 @@ class InstructorRecentTestsView(ListView):
             _has_written_test_capability(request.user, VIEW_RECENT_TESTS)
             or InstructionReport.objects.filter(instructor=request.user).exists()
         ):
-            return HttpResponseForbidden("Access restricted to instructors and staff")
+            return HttpResponseForbidden(
+                "Recent written test access requires the view_recent_written_tests "
+                "permission or an instructor training record."
+            )
         return super().dispatch(request, *args, **kwargs)
 
     def _get_cutoff_date(self):
@@ -1238,6 +1228,9 @@ class InstructorRecentTestsView(ListView):
         today = timezone.localdate()
 
         for assignment in pending_assignments:
+            assignment.can_delete = WrittenTestAssignmentDeleteView.can_delete_assignment(
+                self.request.user, assignment
+            )
             assigned_date = timezone.localtime(assignment.assigned_at).date()
             assignment.days_pending = max((today - assigned_date).days, 0)
 
@@ -1265,7 +1258,8 @@ class WrittenTestAssignmentDeleteView(View):
 
     template_name = "written_test/delete_assignment_confirm.html"
 
-    def _check_permission(self, user, asn):
+    @staticmethod
+    def can_delete_assignment(user, asn):
         """Check if user can delete this assignment.
 
         Allowed if:
@@ -1281,7 +1275,7 @@ class WrittenTestAssignmentDeleteView(View):
 
     def get(self, request, pk):
         asn = get_object_or_404(WrittenTestAssignment, pk=pk)
-        if not self._check_permission(request.user, asn):
+        if not self.can_delete_assignment(request.user, asn):
             return HttpResponseForbidden("Not allowed to delete this assignment.")
         # Guard against deleting assignments that have been attempted
         if asn.attempt is not None:
@@ -1313,7 +1307,7 @@ class WrittenTestAssignmentDeleteView(View):
 
     def post(self, request, pk):
         asn = get_object_or_404(WrittenTestAssignment, pk=pk)
-        if not self._check_permission(request.user, asn):
+        if not self.can_delete_assignment(request.user, asn):
             return HttpResponseForbidden("Not allowed to delete this assignment.")
         # Guard against deleting assignments that have been attempted
         if asn.attempt is not None:
@@ -1387,11 +1381,7 @@ def _parse_qnum(search):
 class QuestionBankAccessMixin:
     """Capability gate for the question-bank views (issue #1193).
 
-    Stricter than :func:`_has_written_test_capability`: ``is_staff`` alone
-    does **not** confer question-bank access, and CFI role-preview sessions
-    are deliberately excluded (preview is read-only).  Every new
-    GET/mutation endpoint — direct URL or forged POST alike — runs through
-    this gate; menu visibility is cosmetic.
+    All question-bank endpoints require the dedicated management grant.
     """
 
     def dispatch(self, request, *args, **kwargs):

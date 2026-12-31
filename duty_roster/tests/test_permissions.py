@@ -24,8 +24,15 @@ def test_duty_delinquent_access_requires_active_account_and_membership(active_st
     member = Member.objects.create_user(
         username="inactive-duty-viewer", membership_status=active_status.name
     )
-    member.rostermeister = True
-    member.save()
+    assert not has_duty_delinquents_access(member)
+    member.user_permissions.add(
+        __import__(
+            "django.contrib.auth.models", fromlist=["Permission"]
+        ).Permission.objects.get(
+            content_type__app_label="duty_roster", codename="view_duty_delinquents"
+        )
+    )
+    member = Member.objects.get(pk=member.pk)
     assert has_duty_delinquents_access(member)
 
     member.is_active = False
@@ -37,13 +44,35 @@ def test_duty_delinquent_access_requires_active_account_and_membership(active_st
 
 
 @pytest.mark.django_db
-def test_staff_retains_legacy_all_swap_requests_access(active_status):
+def test_staff_status_does_not_grant_all_swap_requests_access(active_status):
     member = Member.objects.create_user(
         username="staff-swap-viewer",
         membership_status=active_status.name,
         is_staff=True,
     )
-    assert has_all_swap_requests_access(member)
+    assert not has_all_swap_requests_access(member)
+
+
+@pytest.mark.django_db
+def test_roster_permission_revocation_overrides_legacy_role_flags(active_status):
+    from django.contrib.auth.models import Permission
+
+    member = Member.objects.create_user(
+        username="flagged-roster-member",
+        membership_status=active_status.name,
+        rostermeister=True,
+        member_manager=True,
+        director=True,
+    )
+    permission = Permission.objects.get(
+        content_type__app_label="duty_roster", codename="can_edit_roster"
+    )
+    member.user_permissions.add(permission)
+    member = Member.objects.get(pk=member.pk)
+    assert has_rostermeister_access(member)
+    member.user_permissions.remove(permission)
+    member = Member.objects.get(pk=member.pk)
+    assert not has_rostermeister_access(member)
 
 
 @pytest.mark.django_db
@@ -143,6 +172,14 @@ def test_active_rostermeister_can_read_and_mutate_assignment_edit_form(
         rostermeister=True,
         instructor=True,
     )
+    from django.contrib.auth.models import Permission
+
+    member.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="duty_roster", codename="can_edit_roster"
+        )
+    )
+    member = Member.objects.get(pk=member.pk)
     day = date(2030, 1, 4)
     client.force_login(member)
 

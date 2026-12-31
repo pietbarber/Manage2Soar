@@ -2,7 +2,6 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.management import call_command
 from django.urls import reverse
@@ -30,7 +29,7 @@ def no_email_redirect(settings):
 
 
 @pytest.fixture
-def treasurer(db):
+def treasurer(db, seeded_treasurer_group):
     member = Member.objects.create_user(
         username="obligation-treasurer",
         email="treasurer@example.com",
@@ -38,7 +37,7 @@ def treasurer(db):
         treasurer=True,
         membership_status="Full Member",
     )
-    member.groups.add(Group.objects.get(name="Treasurer"))
+    member.groups.add(seeded_treasurer_group)
     return member
 
 

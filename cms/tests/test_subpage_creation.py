@@ -6,6 +6,7 @@ disabled parent field, and URL depth support up to 10 levels.
 """
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.test import Client, TestCase
 from django.urls import reverse
 
@@ -38,6 +39,7 @@ class SubpageButtonVisibilityTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
         self.director = User.objects.create_user(
             username="director",
@@ -47,6 +49,7 @@ class SubpageButtonVisibilityTests(TestCase):
         )
         self.director.director = True
         self.director.save()
+        self.director._sync_groups()
 
     def test_create_subpage_button_visible_for_webmaster(self):
         """Webmaster should see the 'Create Subpage' button."""
@@ -122,6 +125,7 @@ class SubpageFormPrePopulationTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
     def test_parent_field_pre_populated(self):
         """Parent field should be pre-set when ?parent= is provided."""
@@ -149,6 +153,61 @@ class SubpageFormPrePopulationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         form = response.context["form"]
         self.assertFalse(form.fields["parent"].disabled)
+
+    def test_root_form_rejects_inaccessible_selected_parent_for_root_creator(
+        self,
+    ):
+        flag_only_webmaster = User.objects.create_user(
+            username="flag-only-webmaster",
+            email="flag-only-webmaster@test.com",
+            password="testpass123",
+            membership_status="Full Member",
+            webmaster=True,
+        )
+        flag_only_webmaster.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="cms", codename="can_create_root_page"
+            )
+        )
+        self.client.force_login(flag_only_webmaster)
+        form_data = {
+            "title": "Unauthorized Child",
+            "slug": "unauthorized-child",
+            "parent": self.parent_page.id,
+            "content": "<p>Content</p>",
+            "is_public": False,
+            "documents-TOTAL_FORMS": "0",
+            "documents-INITIAL_FORMS": "0",
+            "documents-MIN_NUM_FORMS": "0",
+            "documents-MAX_NUM_FORMS": "1000",
+        }
+
+        response = self.client.post(reverse("cms:create_page"), data=form_data)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Page.objects.filter(slug="unauthorized-child").exists())
+
+    def test_root_form_allows_authorized_selected_parent(self):
+        self.client.force_login(self.webmaster)
+        form_data = {
+            "title": "Authorized Child",
+            "slug": "authorized-child",
+            "parent": self.parent_page.id,
+            "content": "<p>Content</p>",
+            "is_public": False,
+            "documents-TOTAL_FORMS": "0",
+            "documents-INITIAL_FORMS": "0",
+            "documents-MIN_NUM_FORMS": "0",
+            "documents-MAX_NUM_FORMS": "1000",
+        }
+
+        response = self.client.post(reverse("cms:create_page"), data=form_data)
+
+        self.assertEqual(response.status_code, 302)
+        child_page = Page.objects.get(slug="authorized-child")
+        self.assertEqual(child_page.parent, self.parent_page)
+        self.assertFalse(child_page.role_permissions.exists())
+        self.assertFalse(child_page.member_permissions.exists())
 
     def test_is_public_inherited_from_parent(self):
         """is_public should be inherited from parent page."""
@@ -223,6 +282,7 @@ class SubpagePermissionCopyingTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
     def test_role_permissions_copied_to_subpage(self):
         """Role permissions should be copied from parent to new subpage."""
@@ -363,6 +423,7 @@ class URLDepthTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
     def _create_nested_pages(self, depth):
         """Create a chain of nested pages up to the given depth."""

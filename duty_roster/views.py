@@ -73,11 +73,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from duty_roster.permissions import (
-    EDIT_ROSTER_MESSAGE_PERMISSION,
     has_all_swap_requests_access,
     has_duty_delinquents_access,
     has_roster_edit_access,
     has_roster_generation_access,
+    has_roster_message_access,
 )
 from duty_roster.utils.delinquents import apply_duty_delinquent_exemptions
 from duty_roster.utils.email import (
@@ -3421,6 +3421,8 @@ def propose_roster(request):
             _set_proposed_roster_range(request, range_start, range_end)
 
         elif action == "publish":
+            if not has_roster_edit_access(request.user):
+                return HttpResponseForbidden("Publishing requires roster edit permission.")
             from .utils.email import send_roster_published_notifications
 
             # Use the first active airfield rather than a fixed pk, which
@@ -3989,7 +3991,7 @@ def propose_roster(request):
 def duty_delinquents_detail(request):
     """
     Detailed view of members who haven't been performing duty.
-    Accessible only to rostermeister, member-meister, directors, and superusers.
+    Requires the duty-delinquents reporting permission for active members.
     """
     from datetime import timedelta
 
@@ -5829,15 +5831,7 @@ def _notify_student_instructor_assigned(slot):
 
 
 @active_member_required
-@user_passes_test(
-    lambda u: (
-        u.is_superuser
-        or u.is_staff
-        or u.has_perm(EDIT_ROSTER_MESSAGE_PERMISSION)
-        or u.has_perm("duty_roster.edit_dutyroster_message")
-        or getattr(u, "rostermeister", False)
-    )
-)
+@user_passes_test(has_roster_message_access)
 @never_cache
 def edit_roster_message(request):
     """

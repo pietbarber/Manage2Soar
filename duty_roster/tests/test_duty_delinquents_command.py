@@ -33,6 +33,7 @@ def test_report_duty_delinquents_uses_club_local_date_cutoff(monkeypatch, settin
         member_manager=True,
         joined_club=date(2020, 1, 1),
     )
+    member_manager._sync_groups()
 
     delinquent_member = Member.objects.create(
         username="active_flyer",
@@ -109,6 +110,7 @@ def test_delinquent_detail_shows_mobile_first_formatted_phone(client):
         member_manager=True,
         joined_club=date(2020, 1, 1),
     )
+    viewer._sync_groups()
     delinquent_member = Member.objects.create(
         username="delinquent_flyer",
         first_name="Alex",

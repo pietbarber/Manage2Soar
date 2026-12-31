@@ -7,9 +7,13 @@ maintenance deadlines via the web interface.
 
 from datetime import date
 from decimal import Decimal
+from importlib import import_module
+from types import SimpleNamespace
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.urls import reverse
 
 from logsheet.models import AircraftMeister, Glider, MaintenanceDeadline, Towplane
@@ -19,7 +23,14 @@ from members.models import Member
 @pytest.fixture
 def webmaster_group():
     """Create Webmasters group."""
-    return Group.objects.get_or_create(name="Webmasters")[0]
+    group = Group.objects.get_or_create(name="Webmasters")[0]
+    group.permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="logsheet",
+            codename__in=("can_manage_maintenance_deadlines", "can_manage_oil_changes"),
+        )
+    )
+    return group
 
 
 @pytest.fixture
@@ -340,7 +351,7 @@ class TestMaintenanceDeadlineDisplay:
         response = client.get(reverse("logsheet:maintenance_deadlines"))
 
         assert response.status_code == 200
-        assert response.context["is_webmaster"] is True
+        assert response.context["can_manage_maintenance"] is True
         # Should see two Update buttons (one for glider, one for towplane)
         assert response.content.count(b"update-deadline-btn") >= 2
 
@@ -355,7 +366,7 @@ class TestMaintenanceDeadlineDisplay:
         assert response.status_code == 200
         # No Actions column
         assert b"update-deadline-btn" not in response.content
-        assert response.context["is_webmaster"] is False
+        assert response.context["can_manage_maintenance"] is False
         assert not response.context["meister_gliders"]
         assert not response.context["meister_towplanes"]
         assert response.context["can_update_deadlines"] is False
@@ -376,7 +387,7 @@ class TestMaintenanceDeadlineDisplay:
 
         assert response.status_code == 200
         assert (
-            response.context["is_webmaster"] is True
+            response.context["can_manage_maintenance"] is True
         )  # Superusers treated as webmasters
         assert response.context["can_update_deadlines"] is True
         # Should see two Update buttons (one for glider, one for towplane)
@@ -737,3 +748,30 @@ class TestTowplaneOilDeadlineUpdate:
 
         assert response.status_code == 200
         assert b"update-oil-deadline-btn" not in response.content
+
+
+@pytest.mark.django_db
+def test_operational_grant_backfill_reports_missing_builtin():
+    apps = MigrationExecutor(connection).loader.project_state().apps
+    role = apps.get_model("members", "RoleMetadata")
+    role.objects.filter(key="webmasters").update(is_builtin=False)
+    migration = import_module(
+        "logsheet.migrations.0050_maintenance_oil_and_operational_permissions"
+    )
+
+    with pytest.raises(RuntimeError, match="Missing built-in role webmasters"):
+        migration.grant_permissions(apps, SimpleNamespace(connection=connection))
+
+
+@pytest.mark.django_db
+def test_obsolete_maintenance_deadline_grant_is_labeled_retired():
+    old = Permission.objects.get(
+        content_type__app_label="logsheet",
+        content_type__model="maintenanceissue",
+        codename="can_update_maintenance_deadline",
+    )
+    assert old.name.startswith("Retired:")
+    rostermeisters = Group.objects.get(role_metadata__key="rostermeisters")
+    assert not rostermeisters.permissions.filter(
+        codename="can_manage_maintenance_deadlines"
+    ).exists()

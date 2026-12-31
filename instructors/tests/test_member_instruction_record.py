@@ -71,6 +71,7 @@ class TestMemberInstructionRecordDailyDedup:
             is_active=True,
             instructor=True,
         )
+        self.instructor._sync_groups()
 
         phase = TrainingPhase.objects.create(number=1, name="Phase 1")
         self.lesson_a = TrainingLesson.objects.create(
@@ -204,6 +205,7 @@ class TestMemberInstructionRecordEmptyEssayEdit:
             is_active=True,
             instructor=True,
         )
+        self.instructor._sync_groups()
         self.other_instructor = Member.objects.create_user(
             username="other_empty_essay_instructor",
             password="testpass123",
@@ -213,6 +215,7 @@ class TestMemberInstructionRecordEmptyEssayEdit:
             is_active=True,
             instructor=True,
         )
+        self.other_instructor._sync_groups()
 
     def test_owner_sees_edit_link_for_empty_essay_within_7_days(self, client):
         report_date = timezone.localdate() - timedelta(days=2)

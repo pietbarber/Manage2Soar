@@ -37,6 +37,7 @@ class TestPersonalChargesView:
             treasurer=True,
             membership_status="Full Member",
         )
+        self.treasurer._sync_groups()
         self.other_member = Member.objects.create_user(
             username="charges_other",
             password="testpass123",

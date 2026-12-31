@@ -124,10 +124,10 @@ class QuestionBankAccessHelperTests(TestCase):
         member = self._member("bank-super", is_superuser=True)
         assert has_question_bank_management_access(member)
 
-    def test_webmaster_compat_grants_access(self):
+    def test_webmaster_flag_alone_does_not_grant_access(self):
         member = self._member("bank-webmaster")
         member.webmaster = True
-        assert has_question_bank_management_access(member)
+        assert not has_question_bank_management_access(member)
 
     def test_is_staff_without_capability_denied(self):
         member = self._member("bank-staff-only", is_staff=True)
@@ -142,7 +142,7 @@ class QuestionBankAccessHelperTests(TestCase):
         # deliberately excluded from question-bank management (read-only).
         member = self._member("bank-cfi-preview")
         member._role_preview_group_name = "Chief Flight Instructor"
-        assert has_written_test_admin_access(member)
+        assert not has_written_test_admin_access(member)
         assert not has_question_bank_management_access(member)
 
     def test_cfi_real_group_denied(self):
@@ -1138,6 +1138,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
             membership_status="Full Member",
             instructor=True,
         )
+        cls.instructor._sync_groups()
 
     def _post_create(self, **overrides):
         data = {

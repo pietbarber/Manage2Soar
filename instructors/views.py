@@ -68,6 +68,7 @@ from instructors.decorators import (
     instructor_or_safety_officer_required,
     instructor_required,
     syllabus_document_edit_required,
+    syllabus_overview_required,
     training_record_action_required,
 )
 from instructors.forms import (
@@ -268,7 +269,7 @@ def syllabus_overview(request):
 ####################################################
 
 
-@instructor_required
+@syllabus_overview_required
 def syllabus_overview_grouped(request):
     phases = TrainingPhase.objects.prefetch_related("lessons").all()
     header = SyllabusDocument.objects.filter(slug="header").first()
@@ -281,6 +282,9 @@ def syllabus_overview_grouped(request):
             "phases": phases,
             "header": header,
             "materials": materials,
+            "can_view_training": has_training_record_access(request.user),
+            "can_edit_training_lessons": request.user.is_staff
+            and request.user.has_perm("instructors.change_traininglesson"),
         },
     )
 

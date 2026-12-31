@@ -99,6 +99,7 @@ def test_page_admin_promotion_fields_editable_for_webmaster():
     )
     webmaster.webmaster = True
     webmaster.save()
+    webmaster._sync_groups()
     request.user = webmaster
 
     readonly_fields = PageAdmin(Page, AdminSite()).get_readonly_fields(request)
@@ -109,7 +110,7 @@ def test_page_admin_promotion_fields_editable_for_webmaster():
 
 
 @pytest.mark.django_db
-def test_page_admin_navbar_fieldset_description_mentions_superusers():
+def test_page_admin_navbar_fieldset_description_mentions_permission():
     admin = PageAdmin(Page, AdminSite())
     navbar_fieldset_description = ""
     for title, options in admin.fieldsets:
@@ -117,13 +118,13 @@ def test_page_admin_navbar_fieldset_description_mentions_superusers():
             navbar_fieldset_description = options.get("description", "")
             break
 
-    assert "webmasters and superusers" in navbar_fieldset_description
+    assert "navbar promotion permission" in navbar_fieldset_description
 
 
 @pytest.mark.django_db
-def test_promote_to_navbar_help_text_mentions_superusers():
+def test_promote_to_navbar_help_text_mentions_permission():
     help_text = Page._meta.get_field("promote_to_navbar").help_text
-    assert "webmasters and superusers" in help_text
+    assert "navbar promotion permission" in help_text
 
 
 @pytest.mark.django_db

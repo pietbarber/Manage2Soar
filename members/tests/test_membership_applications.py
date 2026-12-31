@@ -500,6 +500,7 @@ class MembershipApplicationViewTests(TestCase):
             member_manager=True,
             membership_status="Full Member",
         )
+        manager._sync_groups()
         self.client.force_login(manager)
         return manager
 
@@ -512,6 +513,7 @@ class MembershipApplicationViewTests(TestCase):
             director=True,
             membership_status="Full Member",
         )
+        director._sync_groups()
         self.client.force_login(director)
         return director
 
@@ -1223,6 +1225,7 @@ class MembershipApplicationViewTests(TestCase):
                         membership_status="Full Member",
                         webmaster=True,
                     )
+                    reviewer._sync_groups()
                 self.client.force_login(reviewer)
 
                 first = self._create_waitlisted_app(
@@ -1701,6 +1704,7 @@ class MembershipApplicationIntegrationTests:
             member_manager=True,
             membership_status="Full Member",
         )
+        manager._sync_groups()
 
         # Submit application
         app_data = {
@@ -2645,6 +2649,7 @@ class SSAMemberConflictModelTests(TestCase):
             membership_status="Full Member",
             member_manager=True,
         )
+        reviewer._sync_groups()
         reviewer.user_permissions.add(
             Permission.objects.get(
                 codename="change_member", content_type__app_label="members"
@@ -2852,6 +2857,10 @@ class SSAConflictViewTests(TestCase):
             password="testpass",
             **role,
         )
+        # TestCase delays on_commit callbacks until the outer transaction
+        # exits; activate seeded role groups before using this fixture.
+        if role.get("member_manager") or role.get("director"):
+            user._sync_groups()
         self.client.force_login(user)
         return user
 
