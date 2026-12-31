@@ -118,16 +118,14 @@ separate instructor-facing assignment builder retains its write-capability gate.
 Roster announcements accept `duty_roster.can_edit_roster_message` or the
 legacy `duty_roster.edit_dutyroster_message` grant for active members.
 Broad swap visibility requires `duty_roster.view_all_swap_requests` or
-`duty_roster.can_manage_any_swap`.
-Existing staff access to written-test administration remains as a
-compatibility path.
+`duty_roster.can_manage_any_swap`. Written-test administration uses explicit
+grants, with a one-time backfill for existing staff.
 
-Shared written-test presets retain the legacy Webmaster/Chief Flight Instructor
-management boundary (deletion remains Webmaster-only). The unseeded
-`knowledgetest.can_manage_test_presets` and `can_delete_test_presets` actions
-allow explicit delegation without activating the broad preset CRUD grants
-already present on the legacy Instructor Admins Group. Finalized finance CSV
-downloads retain the existing active-member access policy.
+Written-test preset add and change require
+`knowledgetest.can_manage_test_presets`, seeded for existing Webmasters and
+Chief Flight Instructors. Deletion requires
+`knowledgetest.can_delete_test_presets`, seeded for Webmasters. The existing
+active-member rule still applies to finalized finance CSV exports.
 
 The migration grants existing staff the Visiting Pilot Managers role once.
 Review and revoke that manual grant separately when staff responsibilities change.

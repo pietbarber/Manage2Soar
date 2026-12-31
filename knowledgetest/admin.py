@@ -236,24 +236,13 @@ class TestPresetAdmin(AdminHelperMixin, admin.ModelAdmin):
             else "No questions configured"
         )
 
-    def _has_preset_permission(self, request, allow_cfi: bool = True):
-        """
-        Helper for preset permissions.
-        Webmaster and superuser always allowed.
-        Chief Flight Instructor allowed only if allow_cfi is True.
-        """
-        return has_written_test_admin_access(request.user, allow_cfi=allow_cfi)
-
     def has_change_permission(self, request, obj=None):
-        # Only allow Webmaster, superuser, or Chief Flight Instructor to edit test presets
-        return self._has_preset_permission(request, allow_cfi=True)
+        return has_written_test_admin_access(request.user)
 
     def has_add_permission(self, request):
-        # Only allow Webmaster, superuser, or Chief Flight Instructor to add test presets
-        return self._has_preset_permission(request, allow_cfi=True)
+        return has_written_test_admin_access(request.user)
 
     def has_delete_permission(self, request, obj=None):
-        # Only allow Webmaster or superuser to delete test presets
         return has_written_test_delete_access(request.user)
 
     def delete_model(self, request, obj):

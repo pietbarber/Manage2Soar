@@ -396,9 +396,7 @@ def test_notification_owner_can_still_dismiss_with_post(client, member):
     assert notification.dismissed
 
 
-def test_legacy_staff_retains_roster_message_and_written_test_capabilities(
-    client, member
-):
+def test_legacy_staff_flag_does_not_bypass_written_test_capability(client, member):
     from knowledgetest.views import VIEW_RECENT_TESTS, _has_written_test_capability
     from members.context_processors import authorization
 
@@ -415,13 +413,13 @@ def test_legacy_staff_retains_roster_message_and_written_test_capabilities(
     request = RequestFactory().get("/")
     request.user = member
     assert authorization(request)["role_access"]["roster_message"]
-    assert _has_written_test_capability(member, VIEW_RECENT_TESTS)
+    assert not _has_written_test_capability(member, VIEW_RECENT_TESTS)
 
 
 @pytest.mark.parametrize(
-    "access,expected_status", [("staff", 200), ("capability", 200), ("ordinary", 403)]
+    "access,expected_status", [("staff", 403), ("capability", 200), ("ordinary", 403)]
 )
-def test_written_test_review_keeps_staff_and_explicit_capability_access(
+def test_written_test_review_requires_explicit_capability(
     client, member, access, expected_status
 ):
     from knowledgetest.models import WrittenTestTemplate

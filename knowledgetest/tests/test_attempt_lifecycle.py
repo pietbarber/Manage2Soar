@@ -707,6 +707,7 @@ class StaleInstructorEditTests(AttemptLifecycleTestCase):
             membership_status="Full Member",
             instructor=True,
         )
+        self.instructor._sync_groups()
         self.tmpl.created_by = self.instructor
         self.tmpl.save(update_fields=["created_by"])
         self.today = timezone.now().date()
@@ -921,6 +922,9 @@ class HistoryFilteringTests(AttemptLifecycleTestCase):
         )
         instructor.is_staff = True
         instructor.save()
+        from django.contrib.auth.models import Group
+
+        instructor.groups.add(Group.objects.get(name="Written Test Administrators"))
         completed, retake = self._complete_then_start_retake()
 
         self.client.login(username="recent-instr", password="pass")

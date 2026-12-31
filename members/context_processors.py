@@ -24,7 +24,6 @@ from members.authorization import (
     has_syllabus_edit_access,
     has_training_record_access,
     has_training_record_action,
-    has_webmaster_compatibility_access,
 )
 from members.utils.membership import is_active_member
 
@@ -65,14 +64,10 @@ def authorization(request):
             "roster_admin": roster_edit or roster_generate or roster_message,
             "roster_message": roster_message,
             "recent_written_tests": bool(
-                getattr(user, "is_staff", False)
-                or user.has_perm("knowledgetest.view_recent_written_tests")
-                or has_webmaster_compatibility_access(user)
+                user.has_perm("knowledgetest.view_recent_written_tests")
             ),
             "written_test_delete": bool(
-                getattr(user, "is_staff", False)
-                or user.has_perm("knowledgetest.delete_any_written_test_attempt")
-                or has_webmaster_compatibility_access(user)
+                user.has_perm("knowledgetest.delete_any_written_test_attempt")
             ),
             # Question-bank management is capability-gated (issue #1193);
             # views enforce it via has_question_bank_management_access.
