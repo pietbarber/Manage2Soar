@@ -59,17 +59,17 @@ def test_membership_manager_can_set_and_update_glider_rating(
     add_url = reverse("admin:members_member_add")
     page = client.get(add_url)
     assert page.status_code == 200
-    assert "glider_rating" in page.context["adminform"].form.fields
+    initial_rating = page.context["adminform"].form["glider_rating"].value()
+    assert initial_rating == "student"
+    expected_rating = creation_rating or initial_rating
     data = {
         "username": "ratingpilot",
+        "glider_rating": expected_rating,
         "email": "ratingpilot@example.com",
         "send_account_setup_email": "on",
     }
-    if creation_rating is not None:
-        data["glider_rating"] = creation_rating
     submit(add_url, page, data)
     member = Member.objects.get(username="ratingpilot")
-    expected_rating = creation_rating or "student"
     assert member.glider_rating == expected_rating
 
     change_url = reverse("admin:members_member_change", args=[member.pk])
