@@ -164,6 +164,17 @@ billing_period_close_weekday = 0      # Monday (0=Mon, 6=Sun)
 # Automatic closes always occur at 11:59 PM club time.
 ```
 
+#### Reopened periods
+
+A period the treasurer has reopened is not closed automatically again. Any
+reopen in the period's audit trail exempts it from `close_due_periods()` for
+good, and `is_period_closed()` reports it open after the automatic close time
+as well, so that the next scheduled run does not undo the reopen. The month
+stays open until somebody closes it by hand. Until then it is treated as
+open: members can still request splits on its flights, and postings that
+check the period are accepted for dates in it. The Billing Periods page tells
+the treasurer so.
+
 ### 4. Permission System
 
 - **`require_manual_transaction_access(actor)`**: Service-layer guard in `billing/permissions.py`

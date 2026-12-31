@@ -28,7 +28,7 @@ This document summarizes the primary service-layer APIs in billing/services.py a
 ## Period APIs (billing/periods.py)
 
 - close_period(year, month, actor, reason)
-- reopen_period(period, actor, reason)
+- reopen_period(period, actor, reason): a reopened period is never closed automatically again; close it by hand with close_period
 
 ## Behavioral guarantees
 
