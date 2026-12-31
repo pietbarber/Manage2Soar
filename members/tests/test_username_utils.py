@@ -106,6 +106,7 @@ class GenerateUsernameTests(TestCase):
         from members.models import Member
 
         max_length = Member._meta.get_field("username").max_length
+        assert max_length is not None
         long_first = "a" * 100
         long_last = "b" * 100
         username = generate_username(long_first, long_last)

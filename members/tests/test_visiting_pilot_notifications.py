@@ -12,6 +12,7 @@ from members.models import Member
 from members.signals import _notify_member_managers_of_visiting_pilot
 from notifications.models import Notification
 from siteconfig.models import SiteConfiguration
+from utils.email_testing import email_text
 
 
 class VisitingPilotNotificationTests(TestCase):
@@ -211,7 +212,7 @@ class VisitingPilotNotificationTests(TestCase):
 
         # Verify HTML content exists
         self.assertEqual(len(email.alternatives), 1)
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
         self.assertIn("text/html", email.alternatives[0][1])
 
         # Verify HTML structure and content
@@ -250,7 +251,7 @@ class VisitingPilotNotificationTests(TestCase):
 
         # Check HTML content
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         # Verify manual approval message appears in HTML
         self.assertIn("requires manual approval", html_content)

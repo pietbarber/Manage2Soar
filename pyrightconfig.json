@@ -18,7 +18,5 @@
   "venvPath": ".",
   "venv": ".venv",
   "typeCheckingMode": "standard",
-  "reportAttributeAccessIssue": "none",
-  "reportOptionalAttributeAccess": "none",
-  "reportMissingDefaultExcludes": "none"
+  "reportAttributeAccessIssue": "none"
 }

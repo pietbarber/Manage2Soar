@@ -24,6 +24,7 @@ from instructors.models import (
 from instructors.utils import send_instruction_report_email
 from members.models import Member
 from siteconfig.models import MailingList, MailingListCriterion, SiteConfiguration
+from utils.email_testing import email_text
 
 
 @pytest.fixture
@@ -209,8 +210,8 @@ class TestInstructionReportEmail:
 
         email = mail.outbox[0]
         # Check HTML content
-        assert lesson_score.lesson.code in email.alternatives[0][0]
-        assert lesson_score.lesson.title in email.alternatives[0][0]
+        assert lesson_score.lesson.code in email_text(email.alternatives[0][0])
+        assert lesson_score.lesson.title in email_text(email.alternatives[0][0])
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -224,7 +225,7 @@ class TestInstructionReportEmail:
 
         email = mail.outbox[0]
         # Check HTML content for report text
-        assert "Good flight today" in email.alternatives[0][0]
+        assert "Good flight today" in email_text(email.alternatives[0][0])
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -271,8 +272,8 @@ class TestInstructionReportEmail:
 
         email = mail.outbox[0]
         # Check HTML content for update notice
-        assert "update" in email.alternatives[0][0].lower()
-        assert "previously submitted" in email.alternatives[0][0].lower()
+        assert "update" in email_text(email.alternatives[0][0]).lower()
+        assert "previously submitted" in email_text(email.alternatives[0][0]).lower()
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -291,8 +292,9 @@ class TestInstructionReportEmail:
 
         email = mail.outbox[0]
         # Check HTML content for qualification
-        assert member_qualification.qualification.name in email.alternatives[0][0]
-        assert "Awarded" in email.alternatives[0][0]
+        html = email_text(email.alternatives[0][0])
+        assert member_qualification.qualification.name in html
+        assert "Awarded" in html
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -430,7 +432,7 @@ class TestInstructionReportEmail:
 
         email = mail.outbox[0]
         # Check for simulator mention in HTML
-        assert "simulator" in email.alternatives[0][0].lower()
+        assert "simulator" in email_text(email.alternatives[0][0]).lower()
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -459,4 +461,4 @@ class TestInstructionReportEmail:
         expected_url = (
             f"/instructors/instruction-record/{instruction_report.student.id}/"
         )
-        assert expected_url in email.alternatives[0][0]
+        assert expected_url in email_text(email.alternatives[0][0])

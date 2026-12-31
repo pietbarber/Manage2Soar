@@ -106,7 +106,10 @@ class AxesCompatBackend(AxesStandaloneBackend):
         request: Optional[HttpRequest] = None,
         username: Optional[str] = None,
         password: Optional[str] = None,
-        **kwargs: dict,
+        # Injected by social_django/social_core during provider auth:
+        # backend/strategy/storage objects plus a response that may be a
+        # dict on social_core's OAuth2 path, hence Any.
+        **kwargs: Any,
     ):
         # No request means this is Django's Client.login() test shortcut (or a
         # programmatic authenticate() call).  Let the next backend authenticate;

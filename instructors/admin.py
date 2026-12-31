@@ -304,7 +304,7 @@ class ClubQualificationTypeAdmin(AdminHelperMixin, admin.ModelAdmin):
         # Excluding the field from the form, rather than merely hiding its
         # widget, also makes a forged permission_group POST a no-op.  Django's
         # ModelForm then preserves the existing value when saving other fields.
-        exclude = list(kwargs.pop("exclude", ()) or ())
+        exclude: list[str] = list(kwargs.pop("exclude", ()) or ())
         if not self._can_manage_permission_group(request):
             exclude.append("permission_group")
         kwargs["exclude"] = exclude

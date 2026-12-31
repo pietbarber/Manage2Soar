@@ -220,6 +220,7 @@ def test_mapping_audit_records_actor_and_immutable_snapshot(status, role):
     ]
 
     event = MembershipStatusRoleMappingEvent.objects.first()
+    assert event is not None
     with pytest.raises(ValidationError, match="immutable"):
         event.save()
     with pytest.raises(ValidationError, match="cannot be deleted"):

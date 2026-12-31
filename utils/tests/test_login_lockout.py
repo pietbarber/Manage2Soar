@@ -209,7 +209,11 @@ class TestLockoutResponseRendering:
             {"username": "async-user", "password": "wrong"},
         )
         request.user = AnonymousUser()
-        response = lockout_response(request, {"username": "async-user"})
+        # The dict is deliberately not an HttpResponse: lockout_response
+        # guards with isinstance and must tolerate this Axes shape.
+        response = lockout_response(
+            request, {"username": "async-user"}  # pyright: ignore[reportArgumentType]
+        )
 
         assert response.status_code == 200
         assert "correct username and password" in response.content.decode()

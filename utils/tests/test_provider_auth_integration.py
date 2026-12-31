@@ -7,6 +7,7 @@ import pytest
 from axes.exceptions import AxesBackendPermissionDenied
 from django.contrib.auth import authenticate
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.http import HttpResponse
 from django.test import Client, RequestFactory
 from django.urls import reverse
 from social_core.backends.google import GoogleOAuth2
@@ -30,7 +31,9 @@ def locked_ip(settings):
             HTTP_X_FORWARDED_FOR=IP,
         )
     request = RequestFactory().get("/complete/google-oauth2/", HTTP_X_FORWARDED_FOR=IP)
-    SessionMiddleware(lambda req: None).process_request(request)
+    # The response callable is never invoked here (only process_request
+    # is), but the middleware types require it to return a response.
+    SessionMiddleware(lambda req: HttpResponse()).process_request(request)
     return request
 
 

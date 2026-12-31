@@ -87,6 +87,7 @@ def _load_migration_0028():
         / "0028_backfill_state_code_from_freeform.py"
     )
     spec = importlib.util.spec_from_file_location("m2s_0028_backfill", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

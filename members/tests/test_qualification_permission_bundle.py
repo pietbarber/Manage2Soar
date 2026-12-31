@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
+from django.db.models import ForeignKey
 from django.utils import timezone
 
 from instructors.admin import ClubQualificationTypeAdmin
@@ -65,7 +66,12 @@ def test_unsupported_permission_short_circuits_qualification_backend(monkeypatch
         pytest.fail("unsupported permissions must not query qualifications")
 
     monkeypatch.setattr(backend, "get_all_permissions", fail_if_queried)
-    assert not backend.has_perm(object(), "members.view_member")
+    # The backend's guard is on the permission, not the subject: an
+    # unsupported perm returns False before the user object is inspected,
+    # so ``object()`` is a deliberately invalid stand-in subject.
+    assert not backend.has_perm(
+        object(), "members.view_member"  # pyright: ignore[reportArgumentType]
+    )
 
 
 @pytest.mark.django_db
@@ -373,9 +379,15 @@ def test_admin_bundle_choices_exclude_qualification_administration_permissions(b
     group.permissions.add(permission)
 
     model_admin = ClubQualificationTypeAdmin(ClubQualificationType, admin.site)
+    permission_field = ClubQualificationType._meta.get_field("permission_group")
+    assert isinstance(permission_field, ForeignKey)
+    # The admin override does not consult ``request``; ``None`` keeps the
+    # test focused on the queryset restriction (the stubs demand a request).
     field = model_admin.formfield_for_foreignkey(
-        ClubQualificationType._meta.get_field("permission_group"), None
+        permission_field, None  # pyright: ignore[reportArgumentType]
     )
+    assert field is not None
+    assert field.queryset is not None
     assert not field.queryset.filter(pk=group.pk).exists()
 
 

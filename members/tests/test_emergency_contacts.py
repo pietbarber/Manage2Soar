@@ -4,6 +4,7 @@ import pytest
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.db import connection
 from django.db.models.query import QuerySet
+from django.http import HttpResponse
 from django.test import Client, RequestFactory
 from django.urls import reverse
 
@@ -268,7 +269,9 @@ def test_profile_renders_multiple_contacts_with_formatted_phone_numbers(
 @pytest.mark.django_db
 def test_profile_reuses_site_configuration_for_all_policies(member, direct_policy):
     request = RequestFactory().get(reverse("members:member_view", args=[member.pk]))
-    SessionMiddleware(lambda req: None).process_request(request)
+    # The response callable is never invoked here (only process_request
+    # is), but the middleware types require it to return a response.
+    SessionMiddleware(lambda req: HttpResponse()).process_request(request)
     request.session.save()
     request.user = member
     with (
@@ -278,7 +281,7 @@ def test_profile_reuses_site_configuration_for_all_policies(member, direct_polic
             wraps=get_member_profile_field_policy,
         ) as policy_lookup,
     ):
-        member_view.__wrapped__(request, member.pk)
+        getattr(member_view, "__wrapped__")(request, member.pk)
 
     assert [call.args[0] for call in policy_lookup.call_args_list] == [
         "profile_photo",
