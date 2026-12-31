@@ -74,7 +74,6 @@ from cms.pdf_proxy import (
     sign_external_pdf_url,
     verify_external_pdf_url,
 )
-from members.authorization import has_webmaster_compatibility_access
 from members.decorators import active_member_required
 from members.utils import is_active_member
 from newsletters.authorization import can_manage_newsletters
@@ -92,6 +91,7 @@ from utils.turnstile import (
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
 from .models import Document, Page, PageMemberPermission, PageRolePermission
+from .permissions import can_create_in_directory, can_move_page
 
 # Module-level logger to avoid repeated getLogger calls
 logger = logging.getLogger(__name__)
@@ -458,8 +458,8 @@ def external_pdf_proxy(request):
 @require_http_methods(["GET"])
 def sign_external_pdf(request):
     """Sign an allowed external PDF target for an authenticated CMS editor."""
-    if not has_webmaster_compatibility_access(request.user):
-        return HttpResponseForbidden("CMS webmaster permission is required.")
+    if not request.user.has_perm("cms.can_sign_external_pdf"):
+        return HttpResponseForbidden("External PDF signing permission is required.")
     url = request.GET.get("url", "").strip()
     if not is_proxyable_external_url(url):
         return HttpResponseForbidden("This URL is not an allowed external PDF source.")
@@ -499,10 +499,7 @@ def homepage(request):
             ).first()
 
     if page:
-        # Homepage editing is webmaster-only
-        can_edit_homepage = user.is_authenticated and (
-            has_webmaster_compatibility_access(user)
-        )
+        can_edit_homepage = user.has_perm("cms.change_homepagecontent")
         return render(
             request,
             "cms/homepage.html",
@@ -1258,11 +1255,8 @@ def can_edit_page(user, page):
     """
     Check if user can edit a specific CMS page.
 
-    Edit permissions are granted to:
-    1. Superusers and webmasters (can edit everything)
-    2. Members with explicit PageMemberPermission (for any page, public or private)
-    3. Officers (directors, secretaries) with the appropriate roles, for both public
-       and private pages (via Page.can_user_edit)
+    Edit permissions come from Page.can_user_edit, including global capabilities
+    and page-specific member grants.
 
     Note: is_public controls VIEW access, not EDIT access. Members and officers assigned
     via PageMemberPermission or role-based rules can edit public pages while they remain
@@ -1272,35 +1266,7 @@ def can_edit_page(user, page):
     if user is None or not user.is_authenticated:
         return False
 
-    # Webmaster override - can edit everything
-    if has_webmaster_compatibility_access(user):
-        return True
-
-    # Check EDIT permissions (includes member permissions for both public and private pages)
     return page.can_user_edit(user)
-
-
-def can_create_in_directory(user, parent_page=None):
-    """
-    Check if user can create pages in a directory (uses parent page EDIT permissions).
-
-    Note: Members with EDIT permission on a public parent page can create child pages
-    under it. The is_public flag controls VIEW access, not EDIT/create access.
-    """
-    if user is None or not user.is_authenticated:
-        return False
-
-    # Webmaster can create anywhere
-    if has_webmaster_compatibility_access(user):
-        return True
-
-    # If no parent (top-level), only webmaster can create
-    if not parent_page:
-        return False
-
-    # User needs EDIT permission on parent to create children
-    # This checks member permissions for both public and private pages
-    return parent_page.can_user_edit(user)
 
 
 @active_member_required
@@ -1315,10 +1281,17 @@ def edit_cms_page(request, page_id):
         return HttpResponseForbidden("You don't have permission to edit this page.")
 
     if request.method == "POST":
+        source = page.parent
         form = CmsPageForm(request.POST, request.FILES, instance=page)
         formset = DocumentFormSet(request.POST, request.FILES, instance=page)
 
         if form.is_valid() and formset.is_valid():
+            if source != page.parent and not can_move_page(
+                request.user, source, page.parent
+            ):
+                return HttpResponseForbidden(
+                    "You cannot move this page between these directories."
+                )
             form.save()
 
             # Save documents with uploaded_by field
@@ -1364,12 +1337,10 @@ def edit_cms_page(request, page_id):
 @require_http_methods(["GET", "POST"])
 def edit_homepage_content(request, content_id):
     """Edit homepage content with full TinyMCE functionality."""
-    # Homepage editing is webmaster-only (no role restrictions)
-    if not (
-        request.user.is_authenticated
-        and has_webmaster_compatibility_access(request.user)
-    ):
-        return HttpResponseForbidden("Only webmasters can edit homepage content.")
+    if not request.user.has_perm("cms.change_homepagecontent"):
+        return HttpResponseForbidden(
+            "You do not have permission to edit homepage content."
+        )
 
     content = get_object_or_404(HomePageContent, id=content_id)
 
@@ -1434,14 +1405,21 @@ def create_cms_page(request):
             form.instance.parent = parent_page
 
         if form.is_valid() and formset.is_valid():
+            creation_parent = (
+                parent_page if is_subpage else form.cleaned_data.get("parent")
+            )
+            if not can_create_in_directory(request.user, creation_parent):
+                return HttpResponseForbidden(
+                    "You don't have permission to create pages in this directory."
+                )
+
             # Manually trigger model validation (clean()) before save to enforce
             # MAX_CMS_DEPTH limit (Issue #596). Django forms don't automatically
             # call model.clean() unless form.save() calls instance.full_clean().
             page = form.save(commit=False)
 
-            # Re-apply parent for subpages (in case form.save() created a new instance)
-            if is_subpage:
-                page.parent = parent_page
+            # Bind the authorized parent from server-side form data.
+            page.parent = creation_parent
 
             try:
                 page.full_clean()

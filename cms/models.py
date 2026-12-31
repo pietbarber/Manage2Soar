@@ -61,7 +61,8 @@ class PageRolePermission(models.Model):
     Business Rules:
     - Only applies to private pages (is_public=False)
     - Uses OR logic: users need ANY of the assigned roles (not ALL)
-    - Role choices map to Member model boolean fields
+    - Canonical roles resolve to Django Groups by stable role key
+    - Operational roles retain their existing eligibility checks
     - Public pages cannot have role restrictions (enforced by validation)
 
     Examples:
@@ -74,7 +75,7 @@ class PageRolePermission(models.Model):
         role_name: The specific member role required (from ROLE_CHOICES)
     """
 
-    # Role choices based on Member model boolean fields
+    # Stored values are kept for compatibility with existing page restrictions.
     ROLE_CHOICES = [
         # Special case for any logged-in active member
         ("active_member", "Any Active Member"),
@@ -280,7 +281,7 @@ class Page(models.Model):
         default=False,
         help_text=(
             "Promote this page into the top navbar Resources drawer. "
-            "Only webmasters and superusers may change this setting."
+            "Changing this setting requires the navbar promotion permission."
         ),
     )
     navbar_title = models.CharField(
@@ -324,6 +325,11 @@ class Page(models.Model):
         verbose_name = "CMS Page"
         verbose_name_plural = "CMS Pages"
         unique_together = ("parent", "slug")
+        permissions = (
+            ("can_create_root_page", "Can create top-level CMS pages"),
+            ("can_promote_page_to_navbar", "Can promote CMS pages to navbar"),
+            ("can_sign_external_pdf", "Can sign external CMS PDF links"),
+        )
 
     def __str__(self):
         return self.title
@@ -574,18 +580,9 @@ class Page(models.Model):
 
         # A global CMS view capability is intentionally not enough here: a
         # page's stored role restrictions must remain an independent boundary.
-        # Officer compatibility is retained through the legacy helper, while
-        # explicit page editors are handled above via can_user_edit().
-        from .permissions import has_legacy_cms_officer_access
+        from .permissions import matches_page_roles
 
-        return any(
-            (
-                has_legacy_cms_officer_access(user)
-                if role in {"director", "secretary", "webmaster"}
-                else getattr(user, role, False)
-            )
-            for role in required_roles
-        )
+        return matches_page_roles(user, required_roles)
 
     def can_user_edit(self, user):
         """
@@ -628,9 +625,9 @@ class Page(models.Model):
         if self.has_member_permission(user):
             return True
 
-        from .permissions import has_cms_edit_access, has_legacy_cms_officer_access
+        from .permissions import has_cms_edit_access
 
-        if has_cms_edit_access(user) or has_legacy_cms_officer_access(user):
+        if has_cms_edit_access(user):
             return True
 
         return False

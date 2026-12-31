@@ -17,10 +17,8 @@ from instructors.models import (
 from members.authorization import (
     AuthorizationDecision,
     can_manage_ground_instruction,
-    has_admin_model_permission,
     has_membership_application_modify_access,
     has_membership_application_view_access,
-    has_webmaster_compatibility_access,
     resolve_authorization,
 )
 from members.models import RoleMetadata
@@ -63,14 +61,13 @@ def test_inactive_account_denied_even_with_context_and_kiosk(member):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("grant", ["is_superuser", "webmaster", "preview"])
-def test_disabled_account_denied_by_webmaster_compatibility_helpers(member, grant):
+def test_disabled_account_denied_member_changes(member, grant):
     if grant == "preview":
         member._role_preview_group_name = "Webmasters"
     else:
         setattr(member, grant, True)
     member.is_active = False
-    assert not has_webmaster_compatibility_access(member)
-    assert not has_admin_model_permission(member, "members", "member", "change")
+    assert not member.has_perm("members.change_member")
 
 
 @pytest.mark.django_db
@@ -85,8 +82,7 @@ def test_role_management_capability_does_not_imply_webmaster_access(member):
     member.groups.add(group)
 
     assert member.has_perm("members.can_manage_member_roles")
-    assert not has_webmaster_compatibility_access(member)
-    assert not has_admin_model_permission(member, "cms", "page", "change")
+    assert not member.has_perm("cms.change_page")
 
 
 @pytest.mark.django_db

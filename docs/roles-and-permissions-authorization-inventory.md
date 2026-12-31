@@ -1,4 +1,4 @@
-# Authorization Inventory and Behavior Baseline
+# Authorization Inventory and Historical Behavior Baseline
 
 Status: **incomplete, unapproved authorization inventory**. This records
 observed behavior and test gaps, not a migration specification or a claim of
@@ -6,6 +6,40 @@ app-wide authorization parity. See the
 [implementation guide](roles-and-permissions-design-implementation.md) for
 the branch's feature scope and the [release runbook](runbooks/roles-permissions-release.md)
 for validation gates.
+
+The detailed endpoint descriptions and matrices below are a **historical
+baseline**, not a description of the current branch behavior. They include
+legacy role-flag fallbacks that have since been removed in selected actions.
+Use the current-change summary below for those mapped actions. This document
+does not claim the inventory is complete, that registered roles were removed,
+or that tenant-data parity has been established.
+
+## Current branch changes for mapped actions
+
+- Membership application view and modify checks use their seeded permissions
+  and active-member gate. Legacy manager, director, and webmaster flags alone
+  no longer authorize those actions.
+- Instructor training view/write, qualification assignment, syllabus edit,
+  ground instruction, and bulk assignment checks use their corresponding
+  capability grants; instructor/safety flags alone do not grant these mapped
+  actions. Operational instructor status and contextual ownership remain
+  separate.
+- CMS global page view and edit use `cms.view_page` and `cms.change_page`.
+  Stored per-page role restrictions and explicit page-editor grants remain
+  contextual. Webmaster compatibility remains in separate webmaster-only
+  maintenance and other admin actions.
+- Safety-report interface access requires `members.access_safety_reports`;
+  the safety-officer flag alone is not sufficient.
+- Roster and duty-swap surfaces changed in this branch deny staff-only access
+  where the mapped seeded capabilities are required. Assigned-slot, requester,
+  target, and other ownership rules still apply.
+- Treasurer finance management uses its seeded group capability. Export is a
+  separate permission and remains independently grantable.
+
+Written-test administration uses explicit grants. Existing staff receive
+the former staff workflow grants in a one-time backfill. Role-source synchronization and capability backfill do not
+prove that actual tenant Group assignments or data-derived access match the
+intended policy. Tenant parity has not been established.
 
 ## Review scope for this branch
 
@@ -25,8 +59,8 @@ requests to `upstream/main` before calling a mapping equivalent.
 | Ground instruction | Recording requires active membership plus `instructors.can_manage_ground_instruction` or the active legacy instructor path. Inactive members and ordinary users are denied. | `members/authorization.py`, `instructors/decorators.py`, `instructors/views.py`; authorization tests |
 | Role preview | Only active superusers can start/control preview. A selected role projects its permissions for a request; write methods are denied outside DEBUG preview. GET-side effects and preview audit retention remain explicit release decisions. | `members/role_preview.py`; `members/tests/test_role_preview.py` |
 | Written-test administration | Four custom capabilities are explicitly created and granted to Instructor Admins in migration `0008`; the grant does not depend on post-migrate permission creation. Compatibility access additionally requires an active account and membership. Business-action parity remains unapproved. | `knowledgetest/migrations/0008_create_and_grant_written_test_capabilities.py`, `members/role_definitions.py`, `knowledgetest/permissions.py`; written-test migration tests |
-| Duty-swap visibility | Calendar filtering uses `duty_roster.view_all_swap_requests` for roles granted broad swap visibility and preserves the existing staff compatibility path; ordinary users retain requester/target visibility. | `duty_roster/views.py`, `duty_roster/permissions.py`; duty-swap tests |
-| Rostermeister administration | Rostermeister assignment forms require an active account and active membership; inactive flags no longer authorize read or mutation. | `duty_roster/permissions.py`; roster permission tests |
+| Duty-swap visibility | Calendar filtering uses `duty_roster.view_all_swap_requests` or `duty_roster.can_manage_any_swap`; staff status alone does not grant broad visibility. Requester/target visibility remains contextual. | `duty_roster/views.py`, `duty_roster/permissions.py`; duty-swap tests |
+| Roster administration and message | Generation, editing, delinquent report, and message editing require their respective seeded capability and active membership. Staff and role booleans alone do not grant access. Explicit legacy `duty_roster.edit_dutyroster_message` grants remain honored. | `duty_roster/permissions.py`, `duty_roster/views.py`, `members/context_processors.py`; duty permission and message tests |
 | Qualification permissions | Only approved custom actions from an opted-in bundle can be derived from a current qualification. No existing instructor/tow-pilot/duty qualification is mapped automatically. | `members/auth_backends.py`, `instructors/models.py`; `members/tests/test_qualification_permission_bundle.py` |
 | Mailing-list audiences | Role and tag selectors are additive to existing criteria; recipient parity against real tenant data is **not yet verified**. | `siteconfig/models.py`; `siteconfig/tests/test_mailing_list.py` |
 
@@ -65,6 +99,35 @@ boundaries; the server-side endpoint is the authorization source of truth.
 | Ownership/context | A user may act on their own profile, their own assigned work, or an object for which they have an explicit per-object grant without holding a broad role. | Member profile views; `cms.PageMemberPermission`; duty roster and knowledge-test workflows |
 
 ## Runtime authorization inventory
+
+### Legacy checks and role-seed coverage (repo-wide pass)
+
+This section records legacy authorization checks that remain outside (or alongside)
+the configurable permission resolver. Role booleans used for flight, duty,
+qualification, mailing-list, and workflow eligibility are operational/contextual
+inputs; they must not be converted into blanket permissions without action-level
+review.
+
+| Legacy check family | Representative runtime/template locations | Seeded equivalent / gap |
+| --- | --- | --- |
+| Staff and superuser shortcuts | `members/context_processors.py` (navigation flags); `duty_roster/views.py` roster-message and endpoint branches; `knowledgetest/views.py`; `analytics/views.py`; `logsheet/views.py` export ownership; `cms/views.py` kiosk/superuser paths | `members/role_definitions.py` registers capability-backed operational roles, but `is_staff` is not a role and no general staff-equivalent capability exists. Keep platform superuser override distinct. |
+| Member-management / webmaster booleans | `members/views.py`, `members/views_applications.py`, `members/context_processors.py`, `siteconfig/admin.py`, `cms/admin.py` | Member Manager, Webmaster, Director metadata and capability grants exist in `members/role_definitions.py` and `loaddata/groups_and_permissions.json`. Direct flag checks remain in several surfaces; reconcile per action. |
+| Instructor / training booleans | `instructors/decorators.py`, `instructors/views.py`, `members/authorization.py`, templates `templates/base.html`, `templates/shared/member_instruction_record.html`, `duty_roster/templates/duty_roster/calendar_day_modal.html` | Instructor and Instructor Admin role/capability seeds exist; training write/view, syllabus edit, ground instruction permissions are explicit. Flight instructor qualification and assignment checks are operational/contextual, not equivalent to global grants. |
+| Rostermeister / duty roles | `duty_roster/views.py`, `duty_roster/views_swap.py`, `duty_roster/permissions.py`; `duty_roster/templates/duty_roster/_calendar_agenda.html`, `_calendar_table.html`, `_calendar_body.html`, `calendar_day_modal.html` | Rostermeister and duty capabilities are seeded. Instructor-on-duty, volunteer eligibility, requester/target visibility, assigned-slot and day ownership remain contextual gaps; template `role_access` only hides controls. |
+| Treasurer / finance / stats flags | `billing/permissions.py`, `billing/views.py`, `logsheet/utils/permissions.py`, `logsheet/views.py`, `templates/base.html` finance/export links | Treasurer has billing and logsheet finance/export capabilities. `stats_monger` legacy source-aware backfill is incomplete by design; unprovenanced direct grants are preserved pending tenant review. Aircraft maintenance literal Webmaster group checks are a separate gap. |
+| Safety officer | `members/decorators.py`, `members/views_safety_reports.py`, `cms/context_processors.py` | Safety Officer boolean alone is no longer sufficient for officer interface; `members.access_safety_reports` is the registered permission. Submission/audience rules are contextual and separate. |
+| CMS page role strings and member grants | `cms/models.py`, `cms/views.py`, `cms/admin.py`; template navigation in `templates/base.html` | `cms.view_page` / `cms.change_page` are seeded, but stored per-page role names and member grants remain object-context rules. Role-value normalization/migration is not covered by the global role seed. |
+| Active-member and account gates | `members/decorators.py`, `members/authorization.py`, `members/auth_backends.py`, analytics and app views | Not role permissions. Active membership, kiosk authentication, ownership and account activity are policy inputs that permissions must not bypass unless the route explicitly says so. |
+
+The template scan found navigation/control visibility keyed mainly to `role_access.*`
+in `templates/base.html` and duty roster partials, plus active-member/superuser
+checks. These are presentation gates only; each linked endpoint must retain its
+server-side check. Seeded permission equivalence is partial: a matching capability
+exists for the business action only where listed above, and does not prove runtime
+parity. A repository-wide literal-field search also finds role booleans used for
+operational eligibility (for example `logsheet/eligibility.py` instructor status
+and duty assignment logic); leave those as domain rules unless a specific action
+is explicitly approved for conversion.
 
 | Subsystem / surface | Current allow policy | Current deny / contextual policy | Existing coverage / notes |
 | --- | --- | --- | --- |

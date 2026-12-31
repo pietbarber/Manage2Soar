@@ -39,18 +39,6 @@ def has_webmaster_compatibility_access(user):
     )
 
 
-def has_admin_model_permission(user, app_label, model_name, action):
-    """Check one admin model permission with legacy webmaster fallbacks."""
-    if not user or not getattr(user, "is_authenticated", False):
-        return False
-    if not getattr(user, "is_active", False):
-        return False
-    return bool(
-        user.has_perm(f"{app_label}.{action}_{model_name}")
-        or has_webmaster_compatibility_access(user)
-    )
-
-
 def has_role_admin_access(user):
     """Return whether an active account has a role-level admin entry grant.
 
