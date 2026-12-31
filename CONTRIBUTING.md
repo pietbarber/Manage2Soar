@@ -127,7 +127,7 @@ Prefer imports through shared `utils` and `siteconfig` interfaces, and avoid
 app-to-app dependencies where possible. Import-linter freezes the current
 direct app dependency directions, so a new app-level direction and resulting
 new app-level cycle fail. It does not inspect new module paths inside an
-already-permitted direction. The five known mutual pairs documented in
+already-permitted direction. The known mutual pairs documented in
 [AGENTS.md](AGENTS.md#app-imports-and-email) remain Phase 3 follow-ups. Ruff
 TID251 bans raw runtime `django.core.mail` imports; `utils/email.py` and the two
 logsheet outbox modules' timeout-specific `get_connection` imports are the

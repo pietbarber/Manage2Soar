@@ -9,11 +9,11 @@ separate workstream.
 Run from the application checkout with the deployment environment loaded:
 
 ```bash
-./.venv/bin/python manage.py check --settings=manage2soar.settings
-./.venv/bin/python manage.py check --settings=manage2soar.settings_single_host
-./.venv/bin/python manage.py makemigrations --check --dry-run \
+uv run python manage.py check --settings=manage2soar.settings
+uv run python manage.py check --settings=manage2soar.settings_single_host
+uv run python manage.py makemigrations --check --dry-run \
   --settings=manage2soar.settings
-./.venv/bin/python manage.py makemigrations --check --dry-run \
+uv run python manage.py makemigrations --check --dry-run \
   --settings=manage2soar.settings_single_host
 npm ci --no-audit --no-fund
 npm run vendor
@@ -22,25 +22,25 @@ npm run vendor
 Run the focused authorization suites and record the results:
 
 ```bash
-./.venv/bin/pytest -q members/tests/test_authorization.py
-./.venv/bin/pytest -q members/tests/test_role_definitions.py
-./.venv/bin/pytest -q members/tests/test_role_preview.py
-./.venv/bin/pytest -q cms/tests/test_editing_permissions.py
-./.venv/bin/pytest -q logsheet/tests/test_permissions.py
-./.venv/bin/pytest -q members/tests/test_membership_application_access_matrix.py
-./.venv/bin/pytest -q members/tests/test_capability_registry_migration.py
-./.venv/bin/pytest -q members/tests/test_role_assignments.py
-./.venv/bin/pytest -q members/tests/test_role_assignment_service.py
-./.venv/bin/pytest -q members/tests/test_role_assignment_audit.py
-./.venv/bin/pytest -q members/tests/test_group_permissions_migration.py
-./.venv/bin/pytest -q siteconfig/tests/test_mailing_list.py
-./.venv/bin/pytest -q members/tests/test_stats_monger_permissions.py
-./.venv/bin/pytest -q members/tests/test_admin_password_change_permissions.py
-./.venv/bin/pytest -q knowledgetest/tests/test_written_test_capability_migration.py
-./.venv/bin/pytest -q knowledgetest/tests/test_written_test_permissions.py
-./.venv/bin/pytest -q duty_roster/tests/test_permissions.py duty_roster/tests/test_duty_swap.py
-./.venv/bin/pytest -q members/tests/test_admin_member_import_permissions.py
-./.venv/bin/pytest -q members/tests/test_context_processors.py
+uv run pytest -q members/tests/test_authorization.py
+uv run pytest -q members/tests/test_role_definitions.py
+uv run pytest -q members/tests/test_role_preview.py
+uv run pytest -q cms/tests/test_editing_permissions.py
+uv run pytest -q logsheet/tests/test_permissions.py
+uv run pytest -q members/tests/test_membership_application_access_matrix.py
+uv run pytest -q members/tests/test_capability_registry_migration.py
+uv run pytest -q members/tests/test_role_assignments.py
+uv run pytest -q members/tests/test_role_assignment_service.py
+uv run pytest -q members/tests/test_role_assignment_audit.py
+uv run pytest -q members/tests/test_group_permissions_migration.py
+uv run pytest -q siteconfig/tests/test_mailing_list.py
+uv run pytest -q members/tests/test_stats_monger_permissions.py
+uv run pytest -q members/tests/test_admin_password_change_permissions.py
+uv run pytest -q knowledgetest/tests/test_written_test_capability_migration.py
+uv run pytest -q knowledgetest/tests/test_written_test_permissions.py
+uv run pytest -q duty_roster/tests/test_permissions.py duty_roster/tests/test_duty_swap.py
+uv run pytest -q members/tests/test_admin_member_import_permissions.py
+uv run pytest -q members/tests/test_context_processors.py
 ```
 
 These tests create and migrate **disposable test databases**; never run the
