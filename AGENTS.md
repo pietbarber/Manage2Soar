@@ -136,7 +136,7 @@ redirection applies. Its raw Django mail imports are the wrapper implementation.
 Import-linter and Ruff's TID251 rule ban raw `django.core.mail` imports in
 runtime code, except for `utils/email.py` and the two logsheet outbox modules'
 `get_connection` imports. The outbox modules still send through
-`utils.email.send_mail`. Direct
-mail imports in tests and email backend paths in settings are outside this
-runtime ban. Run `uv run lint-imports` and `uv run ruff check .` to check the
-architecture and mail contracts.
+`utils.email.send_mail`. Email backend paths in settings are outside the
+runtime ban. Import-linter exempts test packages, `tests.py` modules, and
+explicitly listed standalone test modules. Run `uv run lint-imports` and
+`uv run ruff check .` to check the architecture and mail contracts.

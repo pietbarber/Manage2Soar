@@ -235,7 +235,7 @@ class IntegrationTest(TransactionTestCase):
 ## Specific Test Requirements for Our Commands
 
 ### 1. Aging Logsheet Command Tests
-- Test detection of 7+ day old unfinalized logsheets
+- Test detection of unfinalized logsheets older than seven days by default
 - Test duty officer notification
 - Test dry run mode
 - Test empty result set

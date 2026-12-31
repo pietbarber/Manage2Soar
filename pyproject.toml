@@ -293,6 +293,9 @@ allowed_imports = [
     "utils.email -> django.core.mail",
     "logsheet.utils.finalization_email -> django.core.mail",
     "logsheet.utils.split_email -> django.core.mail",
+    # Import Linter wildcards match whole module segments only.
+    "analytics.test_year_params_and_leap_day -> django.core.mail",
+    "analytics.test_year_params_and_leap_day -> django.core.mail.**",
     "*.tests -> django.core.mail",
     "*.tests -> django.core.mail.**",
     "*.tests.** -> django.core.mail",
