@@ -35,6 +35,7 @@ Major apps:
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.14 (uv can install Python)
 - PostgreSQL 17+ (recommended baseline)
+- Node.js and npm for vendoring frontend assets
 - Git
 
 ### Option A: Automated Setup
@@ -47,9 +48,11 @@ cd Manage2Soar
 
 The script installs the locked dependencies and pre-commit hooks. Complete steps
 3 and 4 in Option B to configure `.env` and create the local PostgreSQL database
-and user. Then apply migrations and start local development on port 8001:
+and user. Then vendor frontend assets, apply migrations, and start local
+development on port 8001:
 
 ```bash
+npm ci && npm run vendor
 uv run python manage.py migrate
 uv run python manage.py createsuperuser
 uv run python manage.py runserver 127.0.0.1:8001
@@ -69,6 +72,7 @@ cd Manage2Soar
 ```bash
 uv sync
 uv run pre-commit install
+npm ci && npm run vendor
 ```
 
 3. Create a local environment file:

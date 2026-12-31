@@ -153,6 +153,8 @@ allowed_imports = [
     "cms.** -> instructors.**",
     "cms.** -> members",
     "cms.** -> members.**",
+    "cms.** -> newsletters",
+    "cms.** -> newsletters.**",
     "cms.** -> notifications",
     "cms.** -> notifications.**",
     "cms.** -> siteconfig",

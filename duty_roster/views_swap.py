@@ -1586,13 +1586,17 @@ def send_offer_made_notification(offer):
 
 def send_offer_accepted_notifications(offer):
     """Notify both parties when an offer is accepted."""
+    dev_mode, redirect_list = get_dev_mode_info()
+    if dev_mode and not redirect_list:
+        logger.error(
+            "Email dev mode has no redirect address. Skipping swap notifications."
+        )
+        return
+
     swap_request = offer.swap_request
 
     role_title = swap_request.get_role_title()
     is_swap = offer.offer_type == "swap"
-
-    # Check dev mode
-    dev_mode, redirect_list = get_dev_mode_info()
 
     for recipient in [swap_request.requester, offer.offered_by]:
         if not recipient.email:
@@ -1649,17 +1653,6 @@ def send_offer_accepted_notifications(offer):
         # Only attach ICS if there's actual content (e.g., requester in cover scenario gets no new duty)
         if ics_content:
             email.attach(ics_filename, ics_content, "text/calendar")
-
-        # Apply dev mode if enabled
-        if dev_mode:
-            if redirect_list:
-                email.subject = f"[DEV MODE] {subject} (TO: {recipient.email})"
-                email.to = redirect_list
-            else:
-                logger.error(
-                    "Dev mode is enabled but redirect_list is empty. Refusing to send real email."
-                )
-                return  # Don't send ANY emails if dev mode misconfigured
 
         email.send(fail_silently=True)
         logger.info(f"Sent acceptance notification to {recipient.email}")

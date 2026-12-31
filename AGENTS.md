@@ -6,12 +6,14 @@ only guidance unique to that tool.
 
 ## Local setup
 
-Requirements are uv and Python 3.14 (uv can install Python), plus PostgreSQL 17+
-for database-backed development and tests. From a fresh clone:
+Requirements are uv and Python 3.14 (uv can install Python), Node.js and npm for
+frontend assets, and PostgreSQL 17+ for database-backed development and tests.
+From a fresh clone:
 
 ```bash
 uv sync
 uv run pre-commit install
+npm ci && npm run vendor
 cp .env.example .env
 ```
 
@@ -126,7 +128,8 @@ directions; adding a new direction fails, which prevents new app-level cycles.
 It does not inspect new import paths inside an already-permitted app direction
 or claim existing cycles are gone. Known mutual app dependencies remain Phase 3
 follow-ups: `instructors` ↔ `knowledgetest`, `members` ↔ `instructors`,
-`members` ↔ `logsheet`, `billing` ↔ `logsheet`, and `logsheet` ↔ `duty_roster`.
+`members` ↔ `logsheet`, `billing` ↔ `logsheet`, `logsheet` ↔ `duty_roster`,
+and `cms` ↔ `newsletters`.
 
 Use `utils.email` for mail classes and send functions so `EMAIL_DEV_MODE`
 redirection applies. Its raw Django mail imports are the wrapper implementation.

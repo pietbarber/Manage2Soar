@@ -40,7 +40,7 @@ jobs:
             --env "POSTGRES_PASSWORD=$password" \
             postgres:17
           for attempt in {1..30}; do
-            if docker exec manage2soar-ci-postgres pg_isready -U postgres -d manage2soar; then
+            if docker exec manage2soar-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d manage2soar; then
               exit 0
             fi
             sleep 2
@@ -62,7 +62,12 @@ jobs:
           enable-cache: true
 
       - name: Install locked dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
+
+      - name: Verify generated deployment requirements
+        run: |
+          uv export --frozen --no-emit-project --no-dev --output-file requirements.txt
+          git diff --exit-code -- requirements.txt
 
       - name: Run pre-commit hooks
         run: uv run pre-commit run --all-files
@@ -84,6 +89,11 @@ jobs:
 
       - name: Run unit tests
         run: uv run pytest
+
+      - name: Verify single-host schedule parity with Ansible
+        run: >-
+          uv run --locked --with 'ansible-core>=2.20,<2.21' python -m pytest
+          infrastructure/ansible/tests/test_single_host_scheduled_jobs.py
 
       - name: Check import contracts
         run: uv run lint-imports

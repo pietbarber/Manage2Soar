@@ -34,7 +34,8 @@ Git history preserves retired documents. Avoid maintaining a second issue archiv
    uv run pre-commit install
    ```
 3. Follow the [local development guide](README.md#local-development) to
-   configure `.env`, create a PostgreSQL database, and run migrations.
+   vendor frontend assets, configure `.env`, create a PostgreSQL database,
+   and run migrations.
 
 See [AGENTS.md](AGENTS.md#command-reference) for the canonical command table
 and [testing policy](AGENTS.md#which-checks-to-run) for validation expectations.

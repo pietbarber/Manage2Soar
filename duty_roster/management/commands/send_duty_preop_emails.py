@@ -140,6 +140,15 @@ class Command(BaseCronJobCommand):
             )
             return
 
+        dev_mode, redirect_list = get_dev_mode_info()
+        if dev_mode and not redirect_list:
+            self.stderr.write(
+                self.style.ERROR(
+                    "Email dev mode has no redirect address. Skipping pre-op emails."
+                )
+            )
+            return
+
         # Render templates — two variants: crew (default) and participant.
         # Participant emails use the same template but with is_participant=True
         # so the greeting and reminder wording is appropriate for non-crew members.
@@ -166,9 +175,6 @@ class Command(BaseCronJobCommand):
 
         subject = f"Pre-Ops Report for {target_date}"
 
-        # Check dev mode
-        dev_mode, redirect_list = get_dev_mode_info()
-
         try:
             # Send individual emails to each crew member with personalized ICS attachment
             for member, role_title in crew_with_roles:
@@ -191,18 +197,6 @@ class Command(BaseCronJobCommand):
                 )
                 email.attach_alternative(html_message, "text/html")
                 email.attach(ics_filename, ics_content, "text/calendar")
-
-                # Apply dev mode if enabled
-                if dev_mode and redirect_list:
-                    email.subject = f"[DEV MODE] {subject} (TO: {member.email})"
-                    email.to = redirect_list
-                elif dev_mode and not redirect_list:
-                    self.stderr.write(
-                        self.style.ERROR(
-                            f"DEV MODE is enabled but redirect_list is empty. Skipping email to {member.email} ({role_title}) for safety."
-                        )
-                    )
-                    continue
 
                 email.send(fail_silently=False)
                 self.stdout.write(
@@ -229,19 +223,6 @@ class Command(BaseCronJobCommand):
                 participant_email_obj.attach(
                     ics_flying_filename, ics_flying_day, "text/calendar"
                 )
-
-                if dev_mode and redirect_list:
-                    participant_email_obj.subject = (
-                        f"[DEV MODE] {subject} (TO: {participant_email})"
-                    )
-                    participant_email_obj.to = redirect_list
-                elif dev_mode and not redirect_list:
-                    self.stderr.write(
-                        self.style.ERROR(
-                            f"DEV MODE is enabled but redirect_list is empty. Skipping participant email to {participant_email} for safety."
-                        )
-                    )
-                    continue
 
                 participant_email_obj.send(fail_silently=False)
                 self.stdout.write(

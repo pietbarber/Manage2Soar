@@ -1325,6 +1325,31 @@ class TestOfferAcceptDecline:
         assert swap_request.status == "fulfilled"
         assert swap_request.accepted_offer == swap_offer
 
+    def test_accept_offer_with_no_dev_email_redirect(
+        self,
+        client,
+        alice,
+        swap_request,
+        swap_offer,
+        site_config,
+        settings,
+        django_capture_on_commit_callbacks,
+        mailoutbox,
+    ):
+        settings.EMAIL_DEV_MODE = True
+        settings.EMAIL_DEV_MODE_REDIRECT_TO = ""
+        client.force_login(alice)
+
+        with django_capture_on_commit_callbacks(execute=True):
+            response = client.post(
+                reverse("duty_roster:accept_swap_offer", args=[swap_offer.id])
+            )
+
+        swap_request.refresh_from_db()
+        assert response.status_code == 302
+        assert swap_request.accepted_offer == swap_offer
+        assert not mailoutbox
+
     def test_decline_offer_updates_status(
         self, client, alice, swap_request, swap_offer, site_config
     ):
