@@ -141,3 +141,43 @@ class TestNewsletterStorageChecks:
         }
         settings.GS_BUCKET_NAME = None
         assert check_newsletter_storage(None) == []
+
+
+def test_storage_can_be_built_again_after_a_test_overrides_storages(settings):
+    """The alias must survive Django dropping its cached storages (issue #1418).
+
+    Overriding ``STORAGES`` empties that cache. A test that then renders
+    ``NewsletterIssue``, such as one that runs migrations, builds the
+    "newsletters" storage with ``DEBUG`` off, which needs a storage root.
+    The root ``conftest.py`` gives the test run one.
+    """
+    from django.core.files.storage import storages
+
+    from newsletters.models import newsletter_pdf_storage
+
+    assert settings.DEBUG is False
+    # The backend is named so that the test does not depend on whether the
+    # environment selects the Google Cloud Storage aliases.
+    settings.STORAGES = {
+        **settings.STORAGES,
+        "newsletters": {
+            "BACKEND": "manage2soar.storage_backends.NewsletterPrivateFileSystemStorage"
+        },
+    }
+    assert "newsletters" not in storages._storages
+
+    assert isinstance(newsletter_pdf_storage(), NewsletterPrivateFileSystemStorage)
+
+
+def test_alias_is_the_field_storage_after_a_test_overrode_storages():
+    """Runs after the test above, whose override left Django's storage cache
+    empty, so the alias would be built anew.
+
+    The root ``conftest.py`` puts the field's storage back before each test,
+    so a PDF saved through the field is found through the alias.
+    """
+    from django.core.files.storage import storages
+
+    from newsletters.models import NewsletterIssue
+
+    assert storages["newsletters"] is NewsletterIssue._meta.get_field("pdf").storage
