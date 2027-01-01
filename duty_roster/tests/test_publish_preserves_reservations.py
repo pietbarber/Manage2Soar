@@ -630,7 +630,7 @@ def test_a_failure_part_way_through_publishing_undoes_everything(
             confirm_cancel_bookings=booking_keys(DAY_TWO),
         )
 
-    assert response.status_code == 302
+    assert response.status_code == 200
     kept.refresh_from_db()
     assert kept.instructor == instructor
     assert DutyAssignment.objects.filter(pk=dropped.pk).exists()
@@ -655,7 +655,7 @@ def test_a_publish_that_is_undone_says_nothing_about_kept_reservations(
     ):
         response = publisher([(DAY_ONE, {})], range_start=PAST_DAY - timedelta(days=1))
 
-    assert response.status_code == 302
+    assert response.status_code == 200
     assert DutyAssignment.objects.filter(pk=past.pk).exists()
     assert not DutyAssignment.objects.filter(date=DAY_ONE).exists()
     reservation.refresh_from_db()
@@ -664,6 +664,60 @@ def test_a_publish_that_is_undone_says_nothing_about_kept_reservations(
     (shown,) = shown_messages(response)
     assert "Could not publish roster" in shown
     assert "kept" not in shown
+
+
+def test_a_failed_publish_shows_the_same_draft_again_and_it_can_be_retried(
+    publisher, client, airfield, instructor, other_instructor
+):
+    """A redirect to the page's GET would replace the draft with a new one (#1397)."""
+    new_day = DAY_ONE + timedelta(days=1)
+    entries = [
+        (DAY_ONE, {"instructor": str(other_instructor.pk)}),
+        (new_day, {"instructor": str(instructor.pk)}),
+    ]
+    stored = [
+        {"date": day.isoformat(), "slots": slots, "diagnostics": {}}
+        for day, slots in entries
+    ]
+
+    with (
+        patch.object(
+            DutyAssignment.objects, "create", side_effect=RuntimeError("insert failed")
+        ),
+        patch("duty_roster.views.generate_roster") as generate,
+    ):
+        response = publisher(entries)
+
+    assert response.status_code == 200
+    generate.assert_not_called()
+    assert [(entry["date"], entry["slots"]) for entry in response.context["draft"]] == (
+        entries
+    )
+    assert (response.context["start_date"], response.context["end_date"]) == (
+        RANGE_START,
+        RANGE_END,
+    )
+    assert "cancel_confirmation" not in response.context
+    assert client.session["proposed_roster"] == stored
+    (shown,) = shown_messages(response)
+    assert "Could not publish roster" in shown
+    assert "your draft is still below" in shown
+    assert not DutyAssignment.objects.exists()
+
+    # Publishing again, with nothing re-entered, publishes that draft.
+    with patch(
+        "duty_roster.utils.email.send_roster_published_notifications",
+        return_value={"sent_count": 0, "errors": []},
+    ):
+        retried = client.post(
+            reverse("duty_roster:propose_roster"), {"action": "publish"}
+        )
+
+    assert retried.status_code == 302
+    assert {
+        assignment.date: assignment.instructor
+        for assignment in DutyAssignment.objects.all()
+    } == {DAY_ONE: other_instructor, new_day: instructor}
 
 
 # ---------------------------------------------------------------------------
