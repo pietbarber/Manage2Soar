@@ -1424,7 +1424,6 @@ class Towplane(models.Model):
         return self.n_number.upper() in self.VIRTUAL_N_NUMBERS
 
     def __str__(self):
-        status = " (Inactive)" if not self.is_active else ""
         return f"{self.name} ({self.n_number})"
 
     @property
@@ -1715,6 +1714,13 @@ class Logsheet(models.Model):
             ("can_manage_logsheet_finances", "Can manage logsheet finances"),
             ("can_export_logsheet_finances", "Can export logsheet finances"),
             ("can_export_stats_dump", "Can export raw flight statistics"),
+            (
+                "can_manage_maintenance_deadlines",
+                "Can manage maintenance deadlines fleet-wide",
+            ),
+            ("can_manage_oil_changes", "Can manage towplane oil changes fleet-wide"),
+            ("can_issue_commercial_tickets", "Can issue and manage commercial tickets"),
+            ("can_view_tow_logbook", "Can view tow pilot logbooks"),
         )
         unique_together = ("log_date", "airfield")
 
@@ -1743,7 +1749,7 @@ class Logsheet(models.Model):
                 # Oil change logic
                 if towplane.next_oil_change_due:
                     due = towplane.next_oil_change_due
-                    interval = towplane.oil_change_interval or Decimal("50.0")
+                    towplane.oil_change_interval or Decimal("50.0")
                     if stop_tach is not None:
                         hours_to_due = due - stop_tach
                         if (

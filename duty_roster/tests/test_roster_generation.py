@@ -32,13 +32,22 @@ from members.models import Member
 from siteconfig.models import SiteConfiguration
 
 
+@pytest.fixture
+def roster_weekend():
+    """Use fixed roster dates with no season bounds cached by other tests."""
+    clear_operational_season_cache()
+    yield date(2026, 3, 7), date(2026, 3, 8)
+    clear_operational_season_cache()
+
+
 @pytest.mark.django_db
 class TestRosterGenerationDefaults:
     """Test that members without DutyPreference are treated as eligible."""
 
-    def test_member_without_preference_is_eligible(self):
+    def test_member_without_preference_is_eligible(self, roster_weekend):
         """Members with no DutyPreference should be eligible with default constraints."""
-        # Create only one member with role flag but no preference (deterministic test)
+        start, end = roster_weekend
+        # Create only one member with a role flag but no preference.
         Member.objects.create(
             username="nopref",
             email="nopref@test.com",
@@ -47,11 +56,10 @@ class TestRosterGenerationDefaults:
             instructor=True,
             is_active=True,
             membership_status="Full Member",
-            joined_club=date.today() - timedelta(days=365),
+            joined_club=start - timedelta(days=365),
         )
 
-        # Generate roster for current month with only instructor role
-        roster = generate_roster(roles=["instructor"])
+        roster = generate_roster(roles=["instructor"], start_date=start, end_date=end)
 
         # Verify roster was generated and member appears in assignments
         assert roster is not None
@@ -98,8 +106,14 @@ class TestRosterGenerationDefaults:
                 today_entry["slots"].get("towpilot") != member.id
             ), "Blacked-out member should not be assigned"
 
-    def test_legacy_generator_supports_dynamic_role_keys(self):
+    def test_legacy_generator_supports_dynamic_role_keys(self, monkeypatch):
         """Legacy path should schedule dynamic role keys via role-resolution mapping."""
+        monkeypatch.setattr(
+            roster_generator_module,
+            "is_within_operational_season",
+            lambda _check_date: True,
+        )
+
         config = SiteConfiguration.objects.create(
             club_name="Test Club",
             domain_name="example.org",
@@ -325,7 +339,7 @@ class TestDiagnostics:
 class TestRosterGeneration:
     """Test full roster generation with new features."""
 
-    def test_generate_roster_returns_diagnostics(self):
+    def test_generate_roster_returns_diagnostics(self, roster_weekend):
         """Generated roster should include diagnostics for each day."""
         # Create basic member with role
         Member.objects.create(
@@ -338,7 +352,10 @@ class TestRosterGeneration:
             is_active=True,
         )
 
-        roster = generate_roster(roles=["instructor", "towpilot"])
+        start, end = roster_weekend
+        roster = generate_roster(
+            roles=["instructor", "towpilot"], start_date=start, end_date=end
+        )
 
         assert roster is not None
         assert len(roster) > 0

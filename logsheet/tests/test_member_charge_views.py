@@ -124,7 +124,7 @@ class MemberChargeFormTestCase(TestCase):
 
     def test_form_groups_members_by_status(self):
         """Test that member choices are grouped by active/inactive."""
-        inactive_member = Member.objects.create_user(
+        Member.objects.create_user(
             username="inactive@test.com",
             email="inactive@test.com",
             first_name="Inactive",
@@ -899,7 +899,7 @@ class FinancesViewChargeDisplayTestCase(TestCase):
             club_owned=True,
             is_active=True,
         )
-        flight = Flight.objects.create(
+        Flight.objects.create(
             logsheet=self.logsheet,
             pilot=self.member,
             glider=glider,
@@ -1121,7 +1121,7 @@ class FinancesViewChargeDisplayTestCase(TestCase):
             club_owned=True,
             is_active=True,
         )
-        flight = Flight.objects.create(
+        Flight.objects.create(
             logsheet=self.logsheet,
             pilot=self.member,
             split_with=self.duty_officer,

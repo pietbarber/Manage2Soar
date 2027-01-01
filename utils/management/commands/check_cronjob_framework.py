@@ -4,7 +4,8 @@ from utils.management.commands.base_cronjob import BaseCronJobCommand
 
 
 class Command(BaseCronJobCommand):
-    help = "Test command to verify CronJob framework functionality"
+    help = "Run a smoke check of the CronJob framework"
+    # Keep the existing lock key so this command honors locks from older checkouts.
     job_name = "test_cronjob"
     max_execution_time = timedelta(minutes=5)
 

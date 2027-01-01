@@ -160,7 +160,6 @@ def send_student_signup_notification(slot):
     Args:
         slot: InstructionSlot instance that was just created
     """
-    from .models import InstructionSlot
 
     config = SiteConfiguration.objects.first()
     site_url = get_canonical_url()

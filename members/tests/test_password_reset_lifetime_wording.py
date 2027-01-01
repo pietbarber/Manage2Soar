@@ -4,7 +4,6 @@
 import pytest
 from django.conf import settings
 from django.core import mail
-from django.template.loader import render_to_string
 from django.test import override_settings
 from django.urls import reverse
 
@@ -44,16 +43,8 @@ def _html_email(client):
 
 
 def _text_email(client):
-    return render_to_string(
-        "registration/password_reset_email.txt",
-        {
-            "user": Member.objects.get(username="lifetime"),
-            "protocol": "https",
-            "domain": "example.com",
-            "uid": "MQ",
-            "token": "x-y",
-        },
-    )
+    client.post(reverse("password_reset"), {"email": "lifetime@example.com"})
+    return mail.outbox[-1].body
 
 
 PAGES = [_request_form, _done_page, _invalid_link_page, _html_email, _text_email]

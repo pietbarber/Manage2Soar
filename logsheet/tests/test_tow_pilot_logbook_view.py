@@ -4,6 +4,7 @@ from decimal import Decimal
 from io import StringIO
 
 import pytest
+from django.contrib.auth.models import Group, Permission
 from django.contrib.messages import get_messages
 from django.urls import reverse
 from django.utils import timezone
@@ -47,6 +48,9 @@ class TestTowPilotLogbookView:
             is_active=True,
             towpilot=False,
         )
+        tow_role = Group.objects.get(role_metadata__key="towpilots")
+        self.tow_pilot.groups.add(tow_role)
+        self.other_tow_pilot.groups.add(tow_role)
 
         self.airfield = Airfield.objects.create(name="Skyline", identifier="KSS1")
         self.towplane = Towplane.objects.create(name="Tow One", n_number="N1TP")
@@ -136,6 +140,41 @@ class TestTowPilotLogbookView:
 
         day_two_row = next(r for r in rows if r["tow_date"] == self.day_two)
         assert day_two_row["your_tows"] == 1
+
+    @pytest.mark.parametrize("route", ["tow_pilot_logbook", "tow_pilot_logbook_csv"])
+    def test_superuser_needs_logbook_grant(self, client, route):
+        user = self.non_tow_member
+        user.is_superuser = True
+        user.save()
+        client.force_login(user)
+        url = reverse(f"logsheet:{route}")
+        assert client.get(url).status_code == 302
+        user.groups.add(Group.objects.get(role_metadata__key="towpilots"))
+        assert client.get(url).status_code == 200
+
+    @pytest.mark.parametrize("route", ["tow_pilot_logbook", "tow_pilot_logbook_csv"])
+    def test_direct_logbook_permission_and_revocation(self, client, route):
+        user = self.non_tow_member
+        permission = Permission.objects.get(
+            content_type__app_label="logsheet", codename="can_view_tow_logbook"
+        )
+        client.force_login(user)
+        url = reverse(f"logsheet:{route}")
+        assert client.get(url).status_code == 302
+        user.user_permissions.add(permission)
+        assert client.get(url).status_code == 200
+        user.user_permissions.remove(permission)
+        assert client.get(url).status_code == 302
+
+    def test_towpilot_boolean_alone_does_not_grant_logbook_access(self, client):
+        self.non_tow_member.towpilot = True
+        self.non_tow_member.save(update_fields=["towpilot"])
+        client.force_login(self.non_tow_member)
+
+        response = client.get(reverse("logsheet:tow_pilot_logbook"))
+
+        assert response.status_code == 302
+        assert response.url == reverse("home")
 
     def test_day_hours_use_actual_when_solo_and_estimated_when_shared(self, client):
         client.force_login(self.tow_pilot)

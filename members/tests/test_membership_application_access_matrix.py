@@ -63,6 +63,23 @@ def actor(db):
         elif role == "kiosk_manager":
             options.update(membership_status="Role Account", member_manager=True)
         member = Member.objects.create_user(username=f"access-{role}", **options)
+        capability_grants = {
+            "director": ("view_membership_applications",),
+            "member_manager": (
+                "view_membership_applications",
+                "can_manage_membership_applications",
+            ),
+            "webmaster": (
+                "view_membership_applications",
+                "can_manage_membership_applications",
+            ),
+        }
+        for codename in capability_grants.get(role, ()):
+            member.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="members", codename=codename
+                )
+            )
         if role == "group_only":
             # An arbitrary group without registered capabilities must not grant
             # membership-application access merely through group membership.

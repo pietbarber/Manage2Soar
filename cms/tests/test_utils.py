@@ -2,8 +2,6 @@
 Unit tests for CMS utility functions.
 """
 
-import pytest
-
 from cms.utils import (
     REQUIRED_YOUTUBE_PERMISSIONS,
     YOUTUBE_ALLOW_ATTR,

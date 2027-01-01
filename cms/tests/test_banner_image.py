@@ -107,6 +107,7 @@ class CreatePageBannerFormTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
     def test_create_get_shows_banner_field(self):
         self.client.force_login(self.webmaster)
@@ -157,6 +158,7 @@ class EditPageBannerFormTests(TestCase):
         )
         self.director.director = True
         self.director.save()
+        self.director._sync_groups()
 
     def test_edit_get_shows_banner_field(self):
         self.client.force_login(self.director)

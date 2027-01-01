@@ -1,0 +1,32 @@
+---
+- name: Check the application Python virtual environment
+  ansible.builtin.command:
+    argv:
+      - "{{ m2s_venv_path }}/bin/python"
+      - -c
+      - |
+        import sys
+
+        expected = sys.argv[1]
+        actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+        if actual != expected or sys.prefix == sys.base_prefix:
+            raise SystemExit(
+                f"{sys.executable} uses Python {actual}; expected a Python {expected} "
+                "virtual environment. Point m2s_venv_path to a new versioned directory."
+            )
+      - "{{ m2s_python_version | regex_replace('^python', '') }}"
+  become: true
+  become_user: "{{ m2s_app_user }}"
+  changed_when: false
+  register: m2s_app_venv_check
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Require the configured application Python virtual environment
+  ansible.builtin.assert:
+    that: m2s_app_venv_check.rc | default(1) == 0
+    fail_msg: >-
+      Cannot use {{ m2s_venv_path }}/bin/python.
+      {{ m2s_app_venv_check.stderr | default(m2s_app_venv_check.msg | default(''), true) }}
+      Run the full application deployment before redeploying scheduled jobs.
+  when: not ansible_check_mode

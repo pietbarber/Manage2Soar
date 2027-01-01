@@ -2,13 +2,11 @@
 
 from datetime import date, timedelta
 
-import pytest
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from logsheet.models import Airfield
-from members.models import Member
 
 User = get_user_model()
 

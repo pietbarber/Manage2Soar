@@ -107,6 +107,8 @@ def test_membership_application_admin_permissions(
         options["is_superuser"] = True
 
     user = get_user_model().objects.create_user(**options)
+    if role in {"director", "member_manager", "webmaster"}:
+        user._sync_groups()
 
     # The default ModelAdmin permissions must not widen application access.
     # MembershipApplicationAdmin supplies the separate policy boundary below.

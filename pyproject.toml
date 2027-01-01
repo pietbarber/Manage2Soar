@@ -1,0 +1,271 @@
+[project]
+name = "manage2soar"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = [
+    "authlib>=1.9.1",
+    "bleach",
+    "certifi>=2026.10.19",
+    "crispy-bootstrap4",
+    "cryptography>=50.0.1",
+    "django>=5.2.17,<5.3",
+    "django-axes>=8.0,<9",
+    "django-crispy-forms",
+    "django-extensions",
+    "django-htmx",
+    "django-import-export",
+    "django-reversion",
+    "django-storages",
+    "django-tinymce",
+    "django-widget-tweaks",
+    "filelock>=4.3.0",
+    "google-api-python-client",
+    "google-cloud-storage",
+    "gunicorn",
+    "icalendar",
+    "msgpack>=1.2.3",
+    "opentelemetry-api>=1.45.2",
+    "ortools",
+    "pillow>=13.0.0",
+    "psycopg2-binary",
+    "pydenticon",
+    "python-dotenv",
+    "python-slugify",
+    "pytz",
+    "qrcode",
+    "requests>=2.34.2",
+    "social-auth-app-django",
+    "social-auth-core",
+    "tinycss2",
+]
+
+[dependency-groups]
+ci-deployment = ["ansible-core>=2.20,<2.21"]
+ci-unit = ["pytest-split==0.11.0"]
+dev = [
+    "bandit[toml]",
+    "black>=26.10.1",
+    "django-stubs",
+    "django-stubs-ext",
+    "identify",
+    "import-linter",
+    "isort",
+    "jinja2",
+    "pip-audit",
+    "playwright",
+    "pre-commit",
+    "pytest",
+    "pytest-cov",
+    "pytest-django",
+    "pytest-playwright",
+    "pyyaml",
+    "ruff",
+    # The single-host role installs WhiteNoise separately for its settings module.
+    "whitenoise",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+extend-exclude = [
+    "venv",
+    "env",
+    "build",
+    "dist",
+    "generated_avatars",
+    "node_modules",
+    ".eggs",
+    ".tox",
+]
+lint.select = ["E", "F"]
+# E501 is temporarily ignored while the existing baseline is cleaned up.
+lint.ignore = ["E203", "E501"]
+lint.extend-select = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"django.core.mail" = { msg = "Use utils.email so EMAIL_DEV_MODE is honored." }
+
+[tool.ruff.lint.per-file-ignores]
+"*/migrations/*" = ["E501", "F401", "F841"]
+"**/tests/**" = ["TID251"]
+"**/test_*.py" = ["TID251"]
+
+[tool.importlinter]
+root_packages = [
+    "analytics",
+    "billing",
+    "cms",
+    "django",
+    "duty_roster",
+    "instructors",
+    "knowledgetest",
+    "logsheet",
+    "manage2soar",
+    "members",
+    "newsletters",
+    "notifications",
+    "siteconfig",
+    "utils",
+]
+include_external_packages = true
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "No new cross-app dependency directions"
+type = "forbidden"
+source_modules = [
+    "analytics",
+    "billing",
+    "cms",
+    "duty_roster",
+    "instructors",
+    "knowledgetest",
+    "logsheet",
+    "members",
+    "newsletters",
+    "notifications",
+    "siteconfig",
+]
+forbidden_modules = [
+    "analytics",
+    "billing",
+    "cms",
+    "duty_roster",
+    "instructors",
+    "knowledgetest",
+    "logsheet",
+    "members",
+    "newsletters",
+    "notifications",
+    "siteconfig",
+]
+allow_indirect_imports = true
+allowed_imports = [
+    # Freeze existing directions between app roots and their submodules.
+    # See AGENTS.md for existing pairs tracked for Phase 3.
+    "analytics -> logsheet", "analytics -> logsheet.**",
+    "analytics.** -> logsheet", "analytics.** -> logsheet.**",
+    "analytics -> members", "analytics -> members.**",
+    "analytics.** -> members", "analytics.** -> members.**",
+    "billing -> logsheet", "billing -> logsheet.**",
+    "billing.** -> logsheet", "billing.** -> logsheet.**",
+    "billing -> members", "billing -> members.**",
+    "billing.** -> members", "billing.** -> members.**",
+    "billing -> notifications", "billing -> notifications.**",
+    "billing.** -> notifications", "billing.** -> notifications.**",
+    "billing -> siteconfig", "billing -> siteconfig.**",
+    "billing.** -> siteconfig", "billing.** -> siteconfig.**",
+    "cms -> instructors", "cms -> instructors.**",
+    "cms.** -> instructors", "cms.** -> instructors.**",
+    "cms -> members", "cms -> members.**",
+    "cms.** -> members", "cms.** -> members.**",
+    "cms -> newsletters", "cms -> newsletters.**",
+    "cms.** -> newsletters", "cms.** -> newsletters.**",
+    "cms -> notifications", "cms -> notifications.**",
+    "cms.** -> notifications", "cms.** -> notifications.**",
+    "cms -> siteconfig", "cms -> siteconfig.**",
+    "cms.** -> siteconfig", "cms.** -> siteconfig.**",
+    "duty_roster -> instructors", "duty_roster -> instructors.**",
+    "duty_roster.** -> instructors", "duty_roster.** -> instructors.**",
+    "duty_roster -> logsheet", "duty_roster -> logsheet.**",
+    "duty_roster.** -> logsheet", "duty_roster.** -> logsheet.**",
+    "duty_roster -> members", "duty_roster -> members.**",
+    "duty_roster.** -> members", "duty_roster.** -> members.**",
+    "duty_roster -> notifications", "duty_roster -> notifications.**",
+    "duty_roster.** -> notifications", "duty_roster.** -> notifications.**",
+    "duty_roster -> siteconfig", "duty_roster -> siteconfig.**",
+    "duty_roster.** -> siteconfig", "duty_roster.** -> siteconfig.**",
+    "instructors -> knowledgetest", "instructors -> knowledgetest.**",
+    "instructors.** -> knowledgetest", "instructors.** -> knowledgetest.**",
+    "instructors -> logsheet", "instructors -> logsheet.**",
+    "instructors.** -> logsheet", "instructors.** -> logsheet.**",
+    "instructors -> members", "instructors -> members.**",
+    "instructors.** -> members", "instructors.** -> members.**",
+    "instructors -> notifications", "instructors -> notifications.**",
+    "instructors.** -> notifications", "instructors.** -> notifications.**",
+    "instructors -> siteconfig", "instructors -> siteconfig.**",
+    "instructors.** -> siteconfig", "instructors.** -> siteconfig.**",
+    "knowledgetest -> instructors", "knowledgetest -> instructors.**",
+    "knowledgetest.** -> instructors", "knowledgetest.** -> instructors.**",
+    "knowledgetest -> members", "knowledgetest -> members.**",
+    "knowledgetest.** -> members", "knowledgetest.** -> members.**",
+    "knowledgetest -> notifications", "knowledgetest -> notifications.**",
+    "knowledgetest.** -> notifications", "knowledgetest.** -> notifications.**",
+    "knowledgetest -> siteconfig", "knowledgetest -> siteconfig.**",
+    "knowledgetest.** -> siteconfig", "knowledgetest.** -> siteconfig.**",
+    "logsheet -> billing", "logsheet -> billing.**",
+    "logsheet.** -> billing", "logsheet.** -> billing.**",
+    "logsheet -> duty_roster", "logsheet -> duty_roster.**",
+    "logsheet.** -> duty_roster", "logsheet.** -> duty_roster.**",
+    "logsheet -> members", "logsheet -> members.**",
+    "logsheet.** -> members", "logsheet.** -> members.**",
+    "logsheet -> notifications", "logsheet -> notifications.**",
+    "logsheet.** -> notifications", "logsheet.** -> notifications.**",
+    "logsheet -> siteconfig", "logsheet -> siteconfig.**",
+    "logsheet.** -> siteconfig", "logsheet.** -> siteconfig.**",
+    "members -> billing", "members -> billing.**",
+    "members.** -> billing", "members.** -> billing.**",
+    "members -> cms", "members -> cms.**",
+    "members.** -> cms", "members.** -> cms.**",
+    "members -> duty_roster", "members -> duty_roster.**",
+    "members.** -> duty_roster", "members.** -> duty_roster.**",
+    "members -> instructors", "members -> instructors.**",
+    "members.** -> instructors", "members.** -> instructors.**",
+    "members -> knowledgetest", "members -> knowledgetest.**",
+    "members.** -> knowledgetest", "members.** -> knowledgetest.**",
+    "members -> logsheet", "members -> logsheet.**",
+    "members.** -> logsheet", "members.** -> logsheet.**",
+    "members -> notifications", "members -> notifications.**",
+    "members.** -> notifications", "members.** -> notifications.**",
+    "members -> siteconfig", "members -> siteconfig.**",
+    "members.** -> siteconfig", "members.** -> siteconfig.**",
+    "newsletters -> cms", "newsletters -> cms.**",
+    "newsletters.** -> cms", "newsletters.** -> cms.**",
+    "newsletters -> members", "newsletters -> members.**",
+    "newsletters.** -> members", "newsletters.** -> members.**",
+    "newsletters -> siteconfig", "newsletters -> siteconfig.**",
+    "newsletters.** -> siteconfig", "newsletters.** -> siteconfig.**",
+    "notifications -> instructors", "notifications -> instructors.**",
+    "notifications.** -> instructors", "notifications.** -> instructors.**",
+    "notifications -> members", "notifications -> members.**",
+    "notifications.** -> members", "notifications.** -> members.**",
+    "siteconfig -> duty_roster", "siteconfig -> duty_roster.**",
+    "siteconfig.** -> duty_roster", "siteconfig.** -> duty_roster.**",
+    "siteconfig -> logsheet", "siteconfig -> logsheet.**",
+    "siteconfig.** -> logsheet", "siteconfig.** -> logsheet.**",
+    "siteconfig -> members", "siteconfig -> members.**",
+    "siteconfig.** -> members", "siteconfig.** -> members.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "Runtime email uses the shared wrapper"
+type = "forbidden"
+source_modules = [
+    "analytics",
+    "billing",
+    "cms",
+    "duty_roster",
+    "instructors",
+    "knowledgetest",
+    "logsheet",
+    "manage2soar",
+    "members",
+    "newsletters",
+    "notifications",
+    "siteconfig",
+    "utils",
+]
+forbidden_modules = ["django.core.mail"]
+allow_indirect_imports = true
+allowed_imports = [
+    "utils.email -> django.core.mail",
+    "logsheet.utils.finalization_email -> django.core.mail",
+    "logsheet.utils.split_email -> django.core.mail",
+    # Import Linter wildcards match whole module segments only.
+    "analytics.test_year_params_and_leap_day -> django.core.mail",
+    "analytics.test_year_params_and_leap_day -> django.core.mail.**",
+    "*.tests -> django.core.mail",
+    "*.tests -> django.core.mail.**",
+    "*.tests.** -> django.core.mail",
+    "*.tests.** -> django.core.mail.**",
+]

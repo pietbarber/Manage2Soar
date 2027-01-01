@@ -28,6 +28,7 @@ from members.utils.image_processing import (
     THUMBNAIL_MEDIUM,
     THUMBNAIL_SMALL,
     create_square_thumbnail,
+    upright,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,9 @@ class Command(BaseCommand):
                 with default_storage.open(photo_name, "rb") as photo_file:
                     img = Image.open(photo_file)
                     img.load()  # Force load before file closes
-                    img = img.convert("RGB")
+                    # A stored photo may still rely on its orientation tag;
+                    # the thumbnails are saved without one.
+                    img = upright(img).convert("RGB")
 
                 # Generate thumbnails
                 # Medium thumbnail

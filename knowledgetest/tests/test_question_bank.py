@@ -124,10 +124,10 @@ class QuestionBankAccessHelperTests(TestCase):
         member = self._member("bank-super", is_superuser=True)
         assert has_question_bank_management_access(member)
 
-    def test_webmaster_compat_grants_access(self):
+    def test_webmaster_flag_alone_does_not_grant_access(self):
         member = self._member("bank-webmaster")
         member.webmaster = True
-        assert has_question_bank_management_access(member)
+        assert not has_question_bank_management_access(member)
 
     def test_is_staff_without_capability_denied(self):
         member = self._member("bank-staff-only", is_staff=True)
@@ -142,7 +142,7 @@ class QuestionBankAccessHelperTests(TestCase):
         # deliberately excluded from question-bank management (read-only).
         member = self._member("bank-cfi-preview")
         member._role_preview_group_name = "Chief Flight Instructor"
-        assert has_written_test_admin_access(member)
+        assert not has_written_test_admin_access(member)
         assert not has_question_bank_management_access(member)
 
     def test_cfi_real_group_denied(self):
@@ -707,12 +707,18 @@ class QnumAllocationTests(TestCase):
             events.append("question_upsert")
             return real_question_get_or_create(*args, **kwargs)
 
-        with mock.patch(
-            "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
-        ) as fake_connect, mock.patch.object(
-            QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
-        ), mock.patch.object(
-            Question.objects, "get_or_create", side_effect=spy_question_get_or_create
+        with (
+            mock.patch(
+                "knowledgetest.management.commands.import_legacy_tests.psycopg2.connect"
+            ) as fake_connect,
+            mock.patch.object(
+                QuestionIdSequence.objects, "select_for_update", side_effect=spy_lock
+            ),
+            mock.patch.object(
+                Question.objects,
+                "get_or_create",
+                side_effect=spy_question_get_or_create,
+            ),
         ):
             cursor = (
                 fake_connect.return_value.cursor.return_value.__enter__.return_value
@@ -1019,8 +1025,9 @@ class TestBuilderFormRetirementTests(TestCase):
         assert form.fields["weight_TBR"].initial == 3
 
     def test_malformed_preset_weight_is_coerced_to_zero(self):
-        # category_weights is unvalidated admin-editable JSON; a non-integer
-        # value must not raise TypeError in the clamping min() (or render a
+        # category_weights is admin-editable JSON, checked only when a preset
+        # is validated (its admin form, full_clean()); a non-integer value in a stored row
+        # must not raise TypeError in the clamping min() (or render a
         # 500 on the create-test page).
         for bad in (None, "3", True):
             form = BuilderForm(data={}, preset={"TBR": bad})
@@ -1132,6 +1139,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
             membership_status="Full Member",
             instructor=True,
         )
+        cls.instructor._sync_groups()
 
     def _post_create(self, **overrides):
         data = {
@@ -1156,7 +1164,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
     def test_must_include_with_retired_qnum_is_dropped(self):
         # The instructor view adds pool questions on top of must_include, so
         # keep the pool weight at zero to isolate must-include handling.
-        response = self._post_create(must_include="9301, 9303", weight_ICW="0")
+        self._post_create(must_include="9301, 9303", weight_ICW="0")
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301}
@@ -1164,7 +1172,7 @@ class InstructorCreateWrittenTestRetirementTests(TestCase):
     def test_must_include_overlong_digit_run_does_not_crash(self):
         # Mirrors the knowledgetest view: over-long digit runs are dropped
         # instead of raising ValueError -> 500.
-        response = self._post_create(must_include="9" * 5000, weight_ICW="2")
+        self._post_create(must_include="9" * 5000, weight_ICW="2")
         tmpl = WrittenTestTemplate.objects.latest("pk")
         qnums = set(tmpl.questions.values_list("qnum", flat=True))
         assert qnums == {9301, 9302}

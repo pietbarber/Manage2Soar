@@ -12,7 +12,6 @@ from django.db.models.signals import m2m_changed, post_delete, post_save, pre_de
 from django.dispatch import receiver
 from django.template.loader import render_to_string
 from django.urls import reverse
-from django.utils import timezone
 
 from siteconfig.models import SiteConfiguration
 from utils.email import send_mail
@@ -320,13 +319,13 @@ def _notify_member_managers_of_visiting_pilot(member, returning=False):
                 safe_name = f"{member.first_name} {member.last_name}".replace(
                     "\r", ""
                 ).replace("\n", " ")
-                safe_email = member.email.replace("\r", "").replace("\n", " ")
-                safe_home_club = (
+                member.email.replace("\r", "").replace("\n", " ")
+                (
                     (member.home_club or "Unknown Club")
                     .replace("\r", "")
                     .replace("\n", " ")
                 )
-                safe_ssa = (
+                (
                     (member.SSA_member_number or "Not provided")
                     .replace("\r", "")
                     .replace("\n", " ")
@@ -484,15 +483,15 @@ def notify_membership_managers_of_new_application(application):
                 safe_name = f"{application.first_name} {application.last_name}".replace(
                     "\r", ""
                 ).replace("\n", " ")
-                safe_email = application.email.replace("\r", "").replace("\n", " ")
-                safe_phone = (
+                application.email.replace("\r", "").replace("\n", " ")
+                (
                     (application.phone or "Not provided")
                     .replace("\r", "")
                     .replace("\n", " ")
                 )
-                safe_city = f"{application.city}, {application.state}".replace(
-                    "\r", ""
-                ).replace("\n", " ")
+                f"{application.city}, {application.state}".replace("\r", "").replace(
+                    "\n", " "
+                )
 
                 subject = f"New Membership Application: {safe_name[:50]}"
 

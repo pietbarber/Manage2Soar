@@ -6,8 +6,14 @@ from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.test import RequestFactory
 from django.urls import reverse
 
-from cms.admin import PageAdmin
-from cms.models import Page, PageMemberPermission, PageRolePermission
+from cms.admin import ExternalPdfCacheAdmin, PageAdmin
+from cms.models import (
+    ExternalPdfCache,
+    HomePageContent,
+    Page,
+    PageMemberPermission,
+    PageRolePermission,
+)
 from cms.views import can_create_in_directory, can_edit_page
 from members.models import Member, RoleMetadata
 
@@ -22,7 +28,16 @@ def principals(db):
             **kwargs,
         )
 
+    director_viewer = make("baseline-director-viewer")
+    director_group = Group.objects.get(role_metadata__key="directors")
+    director_group.permissions.remove(
+        *director_group.permissions.filter(
+            content_type__app_label="cms", codename="change_page"
+        )
+    )
+    director_viewer.groups.add(director_group)
     return {
+        "director_viewer": director_viewer,
         "anonymous": AnonymousUser(),
         "inactive": make("baseline-inactive", membership_status="Non-Member"),
         "member": make("baseline-member"),
@@ -65,7 +80,7 @@ def kiosk_request(user):
         ("private", "inactive", False),
         ("private", "member", True),
         ("restricted", "member", False),
-        ("restricted", "director", True),
+        ("restricted", "director_viewer", True),
     ],
 )
 def test_page_view_baseline(pages, principals, page_name, principal, expected):
@@ -78,6 +93,8 @@ def test_private_page_role_rows_use_or_semantics(pages, principals):
     PageRolePermission.objects.create(page=page, role_name="treasurer")
     principals["member"].treasurer = True
     principals["member"].save(update_fields=["treasurer"])
+    assert not page.can_user_access(principals["member"])
+    principals["member"].groups.add(Group.objects.get(role_metadata__key="treasurer"))
 
     assert page.can_user_access(principals["member"]) is True
 
@@ -106,17 +123,37 @@ def test_global_cms_view_capability_does_not_bypass_page_role_restriction(
 
     principals["member"].director = True
     principals["member"].save(update_fields=["director"])
+    principals["member"].groups.add(Group.objects.get(role_metadata__key="directors"))
     assert pages["restricted"].can_user_access(principals["member"]) is True
 
 
 @pytest.mark.django_db
 def test_required_role_and_editor_context_still_grant_view(pages, principals):
-    assert pages["restricted"].can_user_access(principals["director"]) is True
+    assert not pages["restricted"].can_user_access(principals["director"])
+    group = Group.objects.get(role_metadata__key="directors")
+    principals["director"].groups.add(group)
+    assert pages["restricted"].can_user_access(principals["director"])
+    principals["director"].groups.remove(group)
+    director = Member.objects.get(pk=principals["director"].pk)
+    assert director.director
+    assert not pages["restricted"].can_user_access(director)
 
     PageMemberPermission.objects.create(
         page=pages["restricted"], member=principals["editor"]
     )
     assert pages["restricted"].can_user_access(principals["editor"]) is True
+
+
+@pytest.mark.django_db
+def test_homepage_editor_requires_configured_permission(client, principals):
+    webmaster = principals["webmaster"]
+    homepage = HomePageContent.objects.filter(audience="public").first()
+    assert homepage is not None
+    url = reverse("cms:edit_homepage", args=[homepage.pk])
+    client.force_login(webmaster)
+    assert client.get(url).status_code == 403
+    webmaster.groups.add(Group.objects.get(role_metadata__key="webmasters"))
+    assert client.get(url).status_code == 200
 
 
 @pytest.mark.django_db
@@ -150,7 +187,9 @@ def test_inactive_explicit_page_editor_retains_private_page_view(pages, principa
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("officer", ["director", "secretary", "webmaster"])
-def test_inactive_legacy_cms_officer_retains_page_edit(pages, principals, officer):
+def test_inactive_legacy_cms_officer_flag_does_not_grant_page_edit(
+    pages, principals, officer
+):
     user = principals[officer]
     setattr(user, officer, True)
     user.membership_status = "Non-Member"
@@ -163,10 +202,10 @@ def test_inactive_legacy_cms_officer_retains_page_edit(pages, principals, office
     request = RequestFactory().get("/admin/cms/page/")
     request.user = user
 
-    assert pages["private"].can_user_edit(user) is True
+    assert pages["private"].can_user_edit(user) is False
     assert (
         PageAdmin(Page, AdminSite()).has_change_permission(request, pages["private"])
-        is True
+        is False
     )
 
 
@@ -178,6 +217,42 @@ def test_member_editor_can_edit_public_page_without_changing_visibility(
     PageMemberPermission.objects.create(page=page, member=principals["editor"])
     assert page.is_public is True
     assert can_edit_page(principals["editor"], page) is True
+
+
+@pytest.mark.django_db
+def test_webmaster_flag_requires_page_capability_for_edit_endpoint(
+    client, pages, principals
+):
+    user = principals["webmaster"]
+    page = pages["private"]
+    url = reverse("cms:edit_page", kwargs={"page_id": page.pk})
+    list_url = reverse("admin:cms_page_changelist")
+    client.force_login(user)
+    assert client.get(url).status_code == 403
+    assert client.get(list_url).status_code == 403
+    permission = Permission.objects.get(
+        content_type__app_label="cms", codename="change_page"
+    )
+    user.user_permissions.add(permission)
+    user = Member.objects.get(pk=user.pk)
+    client.force_login(user)
+    assert client.get(url).status_code == 200
+    view_permission = Permission.objects.get(
+        content_type__app_label="cms", codename="view_page"
+    )
+    user.user_permissions.add(view_permission)
+    user = Member.objects.get(pk=user.pk)
+    client.force_login(user)
+    assert client.get(list_url).status_code == 200
+    user.user_permissions.remove(view_permission)
+    user = Member.objects.get(pk=user.pk)
+    client.force_login(user)
+    assert client.get(list_url).status_code == 200
+    user.user_permissions.remove(permission)
+    user = Member.objects.get(pk=user.pk)
+    client.force_login(user)
+    assert client.get(list_url).status_code == 403
+    assert client.get(url).status_code == 403
 
 
 @pytest.mark.django_db
@@ -194,12 +269,12 @@ def test_kiosk_request_bypasses_membership_only_for_page_view(pages, principals)
     [
         ("public", "anonymous", False),
         ("public", "member", False),
-        ("public", "director", True),
+        ("public", "director", False),
         ("private", "member", False),
-        ("private", "director", True),
-        ("restricted", "director", True),
+        ("private", "director", False),
+        ("restricted", "director", False),
         ("restricted", "editor", False),
-        ("public", "webmaster", True),
+        ("public", "webmaster", False),
         ("private", "superuser", True),
     ],
 )
@@ -212,9 +287,12 @@ def test_create_baseline_is_webmaster_only_at_root_and_parent_edit_under_directo
     pages, principals
 ):
     assert can_create_in_directory(principals["member"], None) is False
+    principals["webmaster"].groups.add(
+        Group.objects.get(role_metadata__key="webmasters")
+    )
     assert can_create_in_directory(principals["webmaster"], None) is True
     assert can_create_in_directory(principals["member"], pages["public"]) is False
-    assert can_create_in_directory(principals["director"], pages["public"]) is True
+    assert can_create_in_directory(principals["director"], pages["public"]) is False
 
 
 @pytest.mark.django_db
@@ -225,7 +303,7 @@ def test_create_baseline_is_webmaster_only_at_root_and_parent_edit_under_directo
         ("private", "anonymous", 302),
         ("private", "member", 200),
         ("restricted", "member", 302),
-        ("restricted", "director", 200),
+        ("restricted", "director_viewer", 200),
     ],
 )
 def test_page_route_statuses(
@@ -250,7 +328,13 @@ def test_kiosk_page_route_uses_session_membership_bypass(client, pages, principa
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "principal, expected_status",
-    [("anonymous", 302), ("member", 403), ("director", 200), ("editor", 200)],
+    [
+        ("anonymous", 302),
+        ("member", 403),
+        ("director", 403),
+        ("webmaster", 403),
+        ("editor", 200),
+    ],
 )
 def test_edit_route_statuses(client, pages, principals, principal, expected_status):
     if principal != "anonymous":
@@ -273,6 +357,7 @@ def test_private_ancestor_blocks_public_child_route(client, pages, principals):
     )
     client.force_login(principals["member"])
     assert client.get(child.get_absolute_url()).status_code == 302
+    principals["director"].groups.add(Group.objects.get(role_metadata__key="directors"))
     client.force_login(principals["director"])
     assert client.get(child.get_absolute_url()).status_code == 200
 
@@ -301,8 +386,199 @@ def test_page_admin_navbar_fields_are_readonly_except_webmaster_or_superuser(
         "navbar_rank",
     }
     request.user = principals["webmaster"]
+    request.user.groups.add(Group.objects.get(role_metadata__key="webmasters"))
     assert not set(admin.get_readonly_fields(request, pages["public"])) & {
         "promote_to_navbar",
         "navbar_title",
         "navbar_rank",
     }
+
+
+@pytest.mark.django_db
+def test_external_pdf_cache_admin_uses_model_permissions(principals):
+    cache_admin = ExternalPdfCacheAdmin(ExternalPdfCache, AdminSite())
+    request = RequestFactory().get("/admin/cms/externalpdfcache/")
+    request.user = principals["member"]
+    assert not cache_admin.has_module_permission(request)
+    assert not cache_admin.has_view_permission(request)
+    assert not cache_admin.has_delete_permission(request)
+
+    view = Permission.objects.get(
+        content_type__app_label="cms", codename="view_externalpdfcache"
+    )
+    delete = Permission.objects.get(
+        content_type__app_label="cms", codename="delete_externalpdfcache"
+    )
+    request.user.user_permissions.add(view)
+    request.user = Member.objects.get(pk=request.user.pk)
+    assert cache_admin.has_module_permission(request)
+    assert cache_admin.has_view_permission(request)
+    assert not cache_admin.has_delete_permission(request)
+    request.user.user_permissions.add(delete)
+    request.user = Member.objects.get(pk=request.user.pk)
+    assert cache_admin.has_delete_permission(request)
+    assert not cache_admin.has_add_permission(request)
+    assert not cache_admin.has_change_permission(request)
+
+
+@pytest.mark.django_db
+def test_admin_requires_root_permission_for_creation_and_move(principals, pages):
+    from django.core.exceptions import PermissionDenied
+
+    page_admin = PageAdmin(Page, AdminSite())
+    request = RequestFactory().post("/admin/cms/page/add/")
+    request.user = principals["webmaster"]
+    request.user.user_permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="cms", codename__in=["add_page", "change_page"]
+        )
+    )
+    page = Page(title="Child", slug="root-grant-test")
+    with pytest.raises(PermissionDenied):
+        page_admin.save_model(request, page, None, False)
+    page.parent = pages["public"]
+    page.save()
+    page.parent = None
+    with pytest.raises(PermissionDenied):
+        page_admin.save_model(request, page, None, True)
+    page.refresh_from_db()
+    assert page.parent_id == pages["public"].pk
+
+
+@pytest.mark.django_db
+def test_page_editor_cannot_move_child_to_root(client, principals, pages):
+    page = pages["private"]
+    page.parent = pages["public"]
+    page.save()
+    editor = principals["editor"]
+    PageMemberPermission.objects.create(page=page, member=editor)
+    PageMemberPermission.objects.create(page=pages["public"], member=editor)
+    client.force_login(editor)
+    response = client.post(
+        reverse("cms:edit_page", args=[page.pk]),
+        {
+            "title": page.title,
+            "slug": page.slug,
+            "content": "updated",
+            "parent": "",
+            "documents-TOTAL_FORMS": "0",
+            "documents-INITIAL_FORMS": "0",
+        },
+    )
+    assert response.status_code == 403
+    page.refresh_from_db()
+    assert page.parent_id == pages["public"].pk
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("missing", ["source", "destination"])
+def test_scoped_move_requires_both_directories(client, principals, pages, missing):
+    from django.core.exceptions import PermissionDenied
+
+    editor = principals["editor"]
+    source, destination = pages["restricted"], pages["public"]
+    child = Page.objects.create(title="Child", slug="nested-child", parent=source)
+    PageMemberPermission.objects.create(page=child, member=editor)
+    PageMemberPermission.objects.create(
+        page=destination if missing == "source" else source, member=editor
+    )
+    client.force_login(editor)
+    data = {
+        "title": child.title,
+        "slug": child.slug,
+        "parent": destination.pk,
+        "content": "updated",
+        "documents-TOTAL_FORMS": "0",
+        "documents-INITIAL_FORMS": "0",
+    }
+    url = reverse("cms:edit_page", args=[child.pk])
+    assert client.post(url, data).status_code == 403
+    request = RequestFactory().post("/admin/")
+    request.user = editor
+    child.parent = destination
+    with pytest.raises(PermissionDenied):
+        PageAdmin(Page, AdminSite()).save_model(request, child, None, True)
+    child.refresh_from_db()
+    assert child.parent == source
+    PageMemberPermission.objects.create(
+        page=source if missing == "source" else destination, member=editor
+    )
+    assert client.post(url, data).status_code == 302
+    child.refresh_from_db()
+    assert child.parent == destination
+
+
+@pytest.mark.django_db
+def test_active_staff_nonmember_can_browse_pages_with_model_grants(
+    client, principals, pages
+):
+    viewer = principals["inactive"]
+    Member.objects.filter(pk=viewer.pk).update(is_active=True, is_staff=True)
+    viewer.refresh_from_db()
+    viewer.user_permissions.add(
+        Permission.objects.get(content_type__app_label="cms", codename="change_page")
+    )
+    client.force_login(viewer)
+
+    assert client.get(reverse("admin:cms_page_changelist")).status_code == 200
+    detail = reverse("admin:cms_page_change", args=[pages["public"].pk])
+    assert client.get(detail).status_code == 200
+    assert client.post(detail, {"title": "Changed"}).status_code == 403
+
+
+@pytest.mark.django_db
+def test_canonical_page_audience_survives_group_rename(pages, principals):
+    Group.objects.filter(role_metadata__key="directors").update(name="Club Board")
+
+    assert pages["restricted"].can_user_access(principals["director_viewer"])
+
+
+@pytest.mark.django_db
+def test_admin_rejected_move_preserves_page_and_parent(client, principals):
+    user = principals["editor"]
+    Member.objects.filter(pk=user.pk).update(is_staff=True)
+    user.refresh_from_db()
+    user.user_permissions.add(
+        *Permission.objects.filter(
+            content_type__app_label="cms",
+            codename__in=["change_page", "change_pagememberpermission"],
+        )
+    )
+    parent = Page.objects.create(title="Source", slug="admin-move-source")
+    page = Page.objects.create(
+        title="Original", slug="admin-move-child", parent=parent, content="Original"
+    )
+    grant = PageMemberPermission.objects.create(page=page, member=user)
+    client.force_login(user)
+    url = reverse("admin:cms_page_change", args=[page.pk])
+    form_page = client.get(url)
+    assert form_page.status_code == 200
+    data = {
+        "title": "Changed",
+        "slug": page.slug,
+        "parent": "",
+        "content": "Changed",
+        "is_public": "on",
+        "_save": "Save",
+    }
+    for inline in form_page.context["inline_admin_formsets"]:
+        prefix = inline.formset.prefix
+        if inline.formset.model is PageMemberPermission:
+            data[f"{prefix}-TOTAL_FORMS"] = 1
+            data[f"{prefix}-INITIAL_FORMS"] = 1
+            data[f"{prefix}-0-id"] = grant.pk
+            data[f"{prefix}-0-page"] = page.pk
+            data[f"{prefix}-0-member"] = principals["member"].pk
+        else:
+            data[f"{prefix}-TOTAL_FORMS"] = 0
+            data[f"{prefix}-INITIAL_FORMS"] = 0
+
+    assert client.post(url, data).status_code == 403
+    page.refresh_from_db()
+    assert (page.parent_id, page.title, page.content) == (
+        parent.pk,
+        "Original",
+        "Original",
+    )
+    grant.refresh_from_db()
+    assert grant.member_id == user.pk

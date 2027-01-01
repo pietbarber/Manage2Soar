@@ -8,6 +8,7 @@ from django.urls import reverse
 
 from knowledgetest.models import Question, QuestionCategory, WrittenTestTemplate
 from members.models import Member
+from members.tests.role_fixtures import seed_operational_grant_roles
 from siteconfig.models import MembershipStatus
 
 WRITTEN_TEST_CAPABILITIES = {
@@ -33,6 +34,7 @@ def _instructor_admin_capabilities():
 @pytest.mark.django_db(transaction=True)
 def test_fresh_migration_creates_and_grants_all_written_test_capabilities():
     """0008 repairs the grant when 0007 ran before post_migrate permissions."""
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     before = ("knowledgetest", "0007_grant_written_test_capabilities")
@@ -61,6 +63,7 @@ def test_fresh_migration_creates_and_grants_all_written_test_capabilities():
 
 @pytest.mark.django_db(transaction=True)
 def test_written_test_migration_rollback_preserves_existing_grant():
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     permission = Permission.objects.get(
@@ -90,6 +93,7 @@ def test_sequence_migration_seeds_counter_from_existing_questions():
     """
     from knowledgetest.models import QuestionIdSequence
 
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     before = ("knowledgetest", "0013_create_and_grant_question_bank_capability")

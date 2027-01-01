@@ -1,8 +1,8 @@
 """Member ledger services: posting, reversing and reading ``LedgerEntry`` rows.
 
 ``post_entry`` is the common path for new entries, and the other ``post_*``
-functions validate their arguments and call it; ``reverse_entry`` builds the
-reversal row itself. In ``post_entry`` a repeat of a ``source_key`` returns
+functions validate their arguments and call it; ``reverse_entry`` builds
+reversal rows without it. In ``post_entry`` a repeat of a ``source_key`` returns
 the existing entry when the ledger, kind, effect, amount, effective date,
 flight, correction group, guest name, payment method and remitted entry all
 match, and raises ``ValidationError`` when any differs; description, notes
@@ -40,9 +40,10 @@ from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 
 from billing.exceptions import BillingDisabledError
-from billing.models import FlightChargeSnapshot, Ledger, LedgerEntry
+from billing.models import FlightChargeSnapshot, JournalEntry, Ledger, LedgerEntry
 from billing.periods import lock_period_for_correction
 from billing.permissions import require_audit_text, require_manual_transaction_access
 
@@ -755,6 +756,18 @@ def reverse_manual_entry(*, entry, actor, effective_date, reason):
     )
 
 
+def _transfer_partner(entry):
+    """The other member's half of a transfer, or None for any other entry."""
+    if entry.kind != LedgerEntry.Kind.MEMBER_TRANSFER:
+        return None
+    journal = JournalEntry.objects.select_related(
+        "member_entry", "counterpart_entry"
+    ).get(Q(member_entry=entry) | Q(counterpart_entry=entry))
+    if journal.member_entry_id == entry.pk:
+        return journal.counterpart_entry
+    return journal.member_entry
+
+
 @transaction.atomic
 def reverse_entry(
     *,
@@ -765,6 +778,11 @@ def reverse_entry(
     correction_group=None,
     allow_automatic_cutoff=False,
 ):
+    """Post the reversal of ``entry`` and return it.
+
+    Reversing either half of a member transfer reverses both, so the two
+    members' ledgers can't be left disagreeing.
+    """
     _require_billing_enabled()
     _lock_books()
     if actor is None:
@@ -773,7 +791,17 @@ def reverse_entry(
         raise ValidationError("Future effective dates are not allowed.")
     if not isinstance(reason, str) or not reason.strip():
         raise ValidationError("A reversal reason is required.")
-    original = LedgerEntry.objects.select_for_update().get(pk=entry.pk)
+    partner = _transfer_partner(entry)
+    # Lock both halves of a transfer in id order, so reversing it from both
+    # ledgers at once can't deadlock.
+    pks = [entry.pk, partner.pk] if partner else [entry.pk]
+    locked = {
+        half.pk: half
+        for half in LedgerEntry.objects.select_for_update()
+        .filter(pk__in=pks)
+        .order_by("pk")
+    }
+    original = locked[entry.pk]
     if original.kind not in REVERSIBLE_KINDS:
         raise ValidationError("A reversal cannot itself be reversed.")
     if (
@@ -789,6 +817,23 @@ def reverse_entry(
         )
     if hasattr(original, "reversal"):
         raise ValidationError("This entry has already been reversed.")
+    reversals = {
+        pk: _save_reversal(
+            half,
+            actor=actor,
+            effective_date=effective_date,
+            reason=reason,
+            correction_group=correction_group,
+        )
+        for pk, half in locked.items()
+    }
+    reversal = reversals[entry.pk]
+    # For a transfer this posts one journal entry covering both halves.
+    _post_to_books(reversal, actor=actor, allow_automatic_cutoff=allow_automatic_cutoff)
+    return reversal
+
+
+def _save_reversal(original, *, actor, effective_date, reason, correction_group):
     reversal = LedgerEntry(
         ledger=original.ledger,
         kind=LedgerEntry.Kind.REVERSAL,
@@ -799,7 +844,9 @@ def reverse_entry(
         ),
         amount=original.amount,
         effective_date=effective_date,
-        member_description=f"Reversal: {original.member_description}",
+        member_description=f"Reversal: {original.member_description}"[
+            : LedgerEntry._meta.get_field("member_description").max_length
+        ],
         internal_note=reason,
         created_by=actor,
         reverses=original,
@@ -807,7 +854,6 @@ def reverse_entry(
     )
     reversal._service_created = True
     reversal.save()
-    _post_to_books(reversal, actor=actor, allow_automatic_cutoff=allow_automatic_cutoff)
     return reversal
 
 

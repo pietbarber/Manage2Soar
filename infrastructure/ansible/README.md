@@ -140,7 +140,7 @@ m2s_gunicorn_workers: 9                   # (2 × 4 cores) + 1
 
 ### Prerequisites
 
-1. **Target Server**: Ubuntu 22.04 or 24.04 LTS with SSH access (see [System Requirements](#system-requirements) above)
+1. **Target Server**: Ubuntu with SSH access and APT repositories that provide `python3.14`, `python3.14-venv`, and `python3.14-dev`. See the [single-host deployment guide](../../docs/single-host-ansible-deployment.md#djangogunicorn-application) when upgrading an existing installation.
 2. **Control Machine**: Any machine with Ansible 2.10+ installed
 3. **Domain Name**: A domain pointing to your server (for SSL)
 

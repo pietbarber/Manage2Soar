@@ -121,6 +121,7 @@ Individual immutable financial transactions. Cannot be modified or deleted after
 - `guest_payment_pending` - Guest flight payment awaiting collection, held on the responsible member's ledger
 - `guest_remittance` - Remittance clearing a pending guest payment
 - `reimbursement` - Money the club paid out to a member from their account balance
+- `member_transfer` - Money moved between two members' accounts: a debit for the sender and a credit for the recipient
 - `reversal` - Correction of previous entries
 
 **Effect Choices**:
@@ -163,6 +164,17 @@ billing_period_close_week_number = 1  # 1st through 5th occurrence
 billing_period_close_weekday = 0      # Monday (0=Mon, 6=Sun)
 # Automatic closes always occur at 11:59 PM club time.
 ```
+
+#### Reopened periods
+
+A period the treasurer has reopened is not closed automatically again. Any
+reopen in the period's audit trail exempts it from `close_due_periods()` for
+good, and `is_period_closed()` reports it open after the automatic close time
+as well, so that the next scheduled run does not undo the reopen. The month
+stays open until somebody closes it by hand. Until then it is treated as
+open: members can still request splits on its flights, and postings that
+check the period are accepted for dates in it. The Billing Periods page tells
+the treasurer so.
 
 ### 4. Permission System
 

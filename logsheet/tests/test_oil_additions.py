@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import Group, Permission
 from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -59,6 +59,12 @@ class OilAdditionTestCase(TestCase):
             membership_status="Full Member",
         )
         group, _created = Group.objects.get_or_create(name="Webmasters")
+        group.permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="logsheet",
+                codename="can_manage_oil_changes",
+            )
+        )
         self.webmaster.groups.add(group)
 
         self.meister = Member.objects.create_user(

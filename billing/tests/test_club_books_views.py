@@ -26,6 +26,7 @@ GET_PAGES = (
     "billing:record_expense",
     "billing:record_member_expense",
     "billing:record_member_reimbursement",
+    "billing:record_member_transfer",
     "billing:record_income",
     "billing:cash_transfer",
     "billing:general_journal",
@@ -46,13 +47,15 @@ def member(db):
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="books-treasurer",
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 @pytest.fixture
@@ -396,6 +399,7 @@ def go_live_post(**extra):
         "billing:record_expense",
         "billing:record_member_expense",
         "billing:record_member_reimbursement",
+        "billing:record_member_transfer",
         "billing:record_income",
         "billing:cash_transfer",
         "billing:general_journal",
@@ -630,7 +634,7 @@ def test_balance_change_before_posting_warns_again(
     _start_books_today(client)
     # The form reads a stale credit; the service rereads under the lock.
     monkeypatch.setattr(
-        "billing.ledger_forms.member_balance_after_reimbursement",
+        "billing.ledger_forms.member_balance_after_debit",
         lambda member, amount: Decimal("-1.00"),
     )
     url = reverse("billing:record_member_reimbursement")
@@ -764,3 +768,102 @@ def test_former_member_with_credit_can_be_reimbursed(client, treasurer):
 
     assert response.status_code == 302
     assert get_balance(former.billing_ledger) == 0
+
+
+def test_member_transfer_warns_then_posts_and_shows_both_ledgers(
+    client, treasurer, member
+):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    other = Member.objects.create_user(
+        username="books-other", is_active=True, membership_status="Full Member"
+    )
+    url = reverse("billing:record_member_transfer")
+    data = {
+        "date": get_club_today().isoformat(),
+        "from_member": member.pk,
+        "to_member": member.pk,
+        "amount": "30.00",
+        "memo": "Shared tow",
+    }
+    response = client.post(url, data)
+    # Only the real problem: no warning about a debt the transfer can't cause.
+    assert response.context["form"].errors == {
+        "from_member": ["Choose two different members."]
+    }
+
+    data["to_member"] = other.pk
+    response = client.post(url, data)
+    assert _warned(response)
+    assert "Transferring $30.00" in response.content.decode()
+    assert not JournalEntry.objects.filter(member_entry__isnull=False).exists()
+
+    data["overdraw_token"] = response.context["form"].data["overdraw_token"]
+    data["confirm_overdraw"] = "on"
+    response = client.post(url, data, follow=True)
+
+    entry = JournalEntry.objects.get(counterpart_entry__isnull=False)
+    content = response.content.decode()
+    assert response.redirect_chain == [
+        (reverse("billing:journal_detail", args=[entry.pk]), 302)
+    ]
+    for person in (member, other):
+        assert reverse("billing:ledger_detail", args=[person.pk]) in content
+    assert "both sides are reversed together" in content
+
+
+def test_reimbursement_confirmation_is_not_valid_for_a_transfer(
+    client, treasurer, member
+):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    other = Member.objects.create_user(
+        username="books-other", is_active=True, membership_status="Full Member"
+    )
+    warned = client.post(
+        reverse("billing:record_member_reimbursement"),
+        _reimbursement_post(member, "30.00"),
+    )
+
+    response = client.post(
+        reverse("billing:record_member_transfer"),
+        {
+            "date": get_club_today().isoformat(),
+            "from_member": member.pk,
+            "to_member": other.pk,
+            "amount": "30.00",
+            "memo": "Shared tow",
+            "overdraw_token": warned.context["form"].data["overdraw_token"],
+            "confirm_overdraw": "on",
+        },
+    )
+
+    assert _warned(response)
+
+
+def test_transfer_offers_former_members_only_until_their_balance_is_settled(
+    client, treasurer, member
+):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    owing, settled = (
+        Member.objects.create_user(
+            username=f"books-{name}", is_active=False, membership_status="Inactive"
+        )
+        for name in ("owing", "settled")
+    )
+    post_manual_charge(
+        member=owing,
+        actor=treasurer,
+        amount="45",
+        effective_date=get_club_today(),
+        description="Last tow",
+        reason="Test",
+    )
+
+    form = client.get(reverse("billing:record_member_transfer")).context["form"]
+
+    for name in ("from_member", "to_member"):
+        offered = set(form.fields[name].queryset)
+        assert {member, owing} <= offered
+        assert settled not in offered

@@ -12,7 +12,7 @@ This directory contains a distributed CronJob system that runs scheduled tasks a
 - **Graceful Failures**: Commands handle database connectivity issues gracefully
 
 ### Base Command Framework
-Most scheduled commands inherit from `BaseCronJobCommand` (`send_duty_preop_emails` and `send_maintenance_digest` are plain `BaseCommand`s, not built on it), which provides:
+Scheduled application commands such as `send_duty_preop_emails` and `send_maintenance_digest` inherit from `BaseCronJobCommand`, which provides:
 - ✅ Distributed locking mechanism
 - ✅ Structured logging with emojis
 - ✅ Dry-run support for testing
@@ -22,7 +22,29 @@ Most scheduled commands inherit from `BaseCronJobCommand` (`send_duty_preop_emai
 
 ## Scheduled Commands
 
-The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ansible GKE template `infrastructure/ansible/roles/gke-deploy/templates/k8s-cronjobs.yml.j2`, and `m2s_scheduled_jobs` in `infrastructure/ansible/roles/m2s-app/defaults/main.yml` (single-host systemd timers). Unless noted otherwise, the commands below are scheduled in all three.
+The [schedule catalog](../infrastructure/ansible/scheduled-jobs.yml) supplies
+the GKE CronJobs, default single-host systemd calendars, and the generated
+standalone `k8s-cronjobs.yaml` manifest. Schedules use UTC across all targets.
+When changing a default, update both schedule expressions in the catalog and
+regenerate the standalone manifest from the repository root.
+
+```bash
+.venv/bin/python infrastructure/scripts/render-k8s-cronjobs.py > k8s-cronjobs.yaml
+```
+
+- GKE and single-host run Django's built-in `clearsessions` daily at 03:00 UTC.
+  It deletes expired sessions idempotently and runs without an application lock.
+  The standalone manifest retains its existing job set.
+- Single-host runs the hourly `cleanup_login_attempts` through a dedicated
+  systemd timer controlled by `m2s_cleanup_login_attempts_enabled`. Its calendar
+  and timeout come from the same catalog.
+- GKE uses deployment-prefixed names, tenant labels where applicable, and its
+  configured image, secrets, and suspend flag. The standalone manifest retains
+  its existing names, image, credential mounts, and cleanup retry limit.
+- Both Ansible deployments now include billing close every 15 minutes, pending
+  SPR notices at 07:00 daily, swap expiry at 03:10 daily, swap reminders at 03:20
+  daily, and the maintenance digest on Sundays at 09:00. These schedules come
+  from the previous standalone manifest.
 
 ### Daily Commands
 
@@ -45,7 +67,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Recipients**: Tomorrow's duty officers
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
-- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
 
 #### `notify_pending_sprs` (7:00 AM UTC)
 - **Purpose**: Send one consolidated reminder per instructor for missing Student Progress Reports from the most recent finalized flying day that still has an instructor to remind, scanning back up to `--max-days`
@@ -56,7 +77,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
 - **Note**: UTC-first schedule until tenant-specific timezone support exists; by default the command looks back only within its `--max-days` bound
-- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 #### `expire_ad_hoc_days` (every 15 minutes; retries during club-local 11 PM)
 - **Purpose**: Expire unconfirmed ad-hoc duty assignments for tomorrow at the night-before deadline
@@ -89,8 +109,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Recipients**: Maintenance team
 - **Frequency**: Weekly (Sunday)
 - **Timeout**: 10 minutes
-- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
-- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 ### Monthly Commands
 

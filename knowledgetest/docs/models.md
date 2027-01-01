@@ -254,6 +254,14 @@ after completion cannot change what a student saw or how an attempt scored.
 - **Fields:** `name` (unique), `description`, `category_weights` (JSONField
   mapping category codes to counts), `is_active`, `sort_order`, `created_at`,
   `updated_at`.
+- **Validation:** `clean_fields()` refuses `category_weights` that is not a
+  JSON object, or that holds a count that is not a whole number of 0 or
+  more. It runs from the admin's preset form and from `full_clean()`, not
+  from the preset list's inline edits, which do not include the field. The
+  readers (the test builder, `get_total_questions()`, the admin's question
+  distribution) read stored weights that are not an object as no questions,
+  and leave out only the affected category when a single count is not a
+  whole number of 0 or more.
 - **Meta permissions:** `can_manage_test_presets`, `can_delete_test_presets`
   — deliberately separate from question-bank management; granting one
   confers no access to the other.

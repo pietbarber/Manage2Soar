@@ -26,6 +26,7 @@ def rostermeister():
     )
     user.rostermeister = True
     user.save()
+    user._sync_groups()
     return user
 
 

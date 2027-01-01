@@ -8,7 +8,6 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from duty_roster.operational_calendar import (
-    find_weekend_for_week,
     get_operational_weekend,
     parse_operational_period,
 )

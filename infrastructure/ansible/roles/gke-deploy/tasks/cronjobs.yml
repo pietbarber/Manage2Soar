@@ -6,6 +6,8 @@
     src: k8s-cronjobs.yml.j2
     dest: "/tmp/k8s-cronjobs-{{ gke_namespace }}.yml"
     mode: "0644"
+  vars:
+    scheduled_jobs: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scheduled-jobs.yml') | from_yaml }}"
   delegate_to: localhost
   run_once: true
 

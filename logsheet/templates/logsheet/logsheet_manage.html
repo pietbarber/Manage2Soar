@@ -735,7 +735,7 @@
         </a>
       {% endif %}
 
-      {% if not logsheet.finalized and visiting_pilot_config and visiting_pilot_config.visiting_pilot_enabled %}
+      {% if role_access.visiting_pilot and not logsheet.finalized and visiting_pilot_config and visiting_pilot_config.visiting_pilot_enabled %}
         <button type="button"
                 class="action-card action-card-view online-only-btn text-start"
                 data-bs-toggle="modal"
@@ -1421,7 +1421,7 @@ document.addEventListener("click", async function(e) {
 </div>
 
 <!-- Visiting Pilot Registration Modal -->
-{% if visiting_pilot_config and visiting_pilot_config.visiting_pilot_enabled %}
+{% if role_access.visiting_pilot and visiting_pilot_config and visiting_pilot_config.visiting_pilot_enabled %}
 <div class="modal fade" id="visitingPilotModal" tabindex="-1" aria-labelledby="visitingPilotModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">

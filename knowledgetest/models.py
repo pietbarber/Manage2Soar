@@ -22,6 +22,7 @@ Custom permissions checked by ``knowledgetest.views`` and
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 from tinymce.models import HTMLField
@@ -475,6 +476,52 @@ class TestPreset(models.Model):
     def __str__(self):
         return self.name
 
+    def clean_fields(self, exclude=None):
+        """Also refuse weights that are not an object of whole, non-negative counts.
+
+        The field takes any JSON, and the test builder and the admin read it
+        as a mapping of category code to a number of questions. The check is
+        made here and not in ``clean()`` so that it is skipped when
+        ``category_weights`` is excluded: the admin's preset list saves
+        ``is_active`` and ``sort_order`` through a form without this field,
+        and an error keyed on a field the form does not have would be a
+        server error there. Rows saved before this check existed, or saved
+        without ``full_clean()``, may still hold something else, and the
+        readers allow for that.
+        """
+        errors = {}
+        try:
+            super().clean_fields(exclude=exclude)
+        except ValidationError as error:
+            errors = error.update_error_dict(errors)
+        checked = "category_weights" not in (exclude or ())
+        if checked and "category_weights" not in errors:
+            message = self._category_weights_error()
+            if message:
+                errors["category_weights"] = [ValidationError(message)]
+        if errors:
+            raise ValidationError(errors)
+
+    def _category_weights_error(self):
+        """Return what is wrong with ``category_weights``, or None."""
+        weights = self.category_weights
+        if not isinstance(weights, dict):
+            return (
+                "Enter a JSON object that maps category codes to numbers of "
+                'questions, for example {"GF": 5}.'
+            )
+        bad = sorted(
+            str(code)
+            for code, weight in weights.items()
+            if isinstance(weight, bool) or not isinstance(weight, int) or weight < 0
+        )
+        if bad:
+            return (
+                "The number of questions must be a whole number of 0 or more "
+                f"for: {', '.join(bad)}."
+            )
+        return None
+
     def delete(self, *args, **kwargs):
         """
         Override delete. No automatic protection; admins must manually verify
@@ -497,5 +544,18 @@ class TestPreset(models.Model):
         return presets
 
     def get_total_questions(self):
-        """Calculate the total number of questions in this preset."""
-        return sum(self.category_weights.values()) if self.category_weights else 0
+        """Calculate the total number of questions in this preset.
+
+        Weights that are not an object count as none, and a value that is
+        not a whole number of 0 or more as 0, so that a row holding such
+        data can still be listed in the admin and corrected there. The
+        admin's question distribution leaves out the same values.
+        """
+        weights = self.category_weights
+        if not isinstance(weights, dict):
+            return 0
+        return sum(
+            weight
+            for weight in weights.values()
+            if isinstance(weight, int) and not isinstance(weight, bool) and weight > 0
+        )

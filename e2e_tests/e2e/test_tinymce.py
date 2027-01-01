@@ -13,7 +13,6 @@ These tests verify TinyMCE editor functionality, particularly:
 import unittest
 from urllib.parse import quote
 
-import pytest
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 

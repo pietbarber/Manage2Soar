@@ -138,6 +138,7 @@ Displays a single member's full ledger with a form for posting manual charges/pa
 **Decorators**: `@billing_app_required`, `@treasurer_required`
 
 Creates a reversal entry for a given ledger entry using the `ReverseEntryForm`.
+Reversing either half of a member transfer reverses both.
 
 **Parameters**:
 | Parameter | Type | Required | Description |
@@ -183,7 +184,7 @@ Closes a billing period by year/month. Creates a `BillingPeriodEvent` audit reco
 **Method**: POST only (`@require_POST`)  
 **Decorators**: `@billing_app_required`, `@treasurer_required`
 
-Reopens a previously closed billing period for corrections.
+Reopens a previously closed billing period for corrections. A reopened period is not closed automatically again; the treasurer closes it by hand when the correction is done.
 
 **Parameters**:
 | Parameter | Type | Required | Description |

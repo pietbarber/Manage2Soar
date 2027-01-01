@@ -395,11 +395,14 @@ class TestClubBrandedPwaIcon:
         """When pwa-icon-club.png exists in storage the manifest should reference it."""
         club_icon_url = "/media/pwa-icon-club.png"
 
-        with patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.url",
-            return_value=club_icon_url,
+        with (
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.url",
+                return_value=club_icon_url,
+            ),
         ):
             response = client.get("/manifest.json")
             data = json.loads(response.content)
@@ -417,11 +420,14 @@ class TestClubBrandedPwaIcon:
         """When pwa-icon-club.png exists in storage the Apple touch icon should redirect to it."""
         club_icon_url = "/media/pwa-icon-club.png"
 
-        with patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.url",
-            return_value=club_icon_url,
+        with (
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.url",
+                return_value=club_icon_url,
+            ),
         ):
             response = client.get("/apple-touch-icon.png")
 

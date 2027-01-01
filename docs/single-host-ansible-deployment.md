@@ -189,6 +189,26 @@ graph TB
 
 The application role deploys Django with Gunicorn as the WSGI server.
 
+Before deploying, configure the host's APT repositories to provide
+`python3.14`, `python3.14-venv`, and `python3.14-dev`. The application role
+installs those packages from the configured repositories and installs the
+generated `requirements.txt` with pip. Ansible can continue to use the system
+`/usr/bin/python3` for its own modules.
+
+On an existing installation, check `group_vars/single_host/vars.yml` and any
+inventory, host variables, or extra variables passed to the playbook. Remove
+old `m2s_python_version: python3.12` and `m2s_venv_path` overrides to adopt the
+defaults, or set them to `python3.14` and a new virtualenv path. The default is
+`/opt/m2s/venv-python3.14`. Leave the old `/opt/m2s/venv` in place during the
+upgrade. The role checks the selected virtualenv's interpreter before running
+pip and reuses a matching environment on redeploy.
+
+After deployment, verify that `/opt/m2s/venv-python3.14/bin/python --version`
+reports Python 3.14 and `/opt/m2s/manage.sh check` passes. Use
+`systemctl cat gunicorn m2s-clearsessions.service m2s-cleanup-login-attempts.service`
+to check the virtualenv used by Gunicorn and the scheduled jobs, substituting
+your configured path or an enabled job if needed.
+
 ```mermaid
 graph TB
     subgraph "Application Deployment"
@@ -304,7 +324,7 @@ graph TB
 /opt/m2s/
 ├── app/                    # Django application code
 │   └── .env                # Environment configuration
-├── venv/                   # Python virtual environment
+├── venv-python3.14/        # Python virtual environment
 ├── manage.sh               # manage.py wrapper script
 └── gunicorn.conf.py       # Gunicorn configuration
 ```
@@ -404,12 +424,11 @@ The names match `name` entries in `m2s_scheduled_jobs`. Redeploy with the
 `scheduled_jobs` tag to stop and disable excluded timers. The separate
 `m2s_stats_dump_outbox_enabled` safety switch still takes precedence, and the
 separately managed django-axes cleanup timer is unaffected by these controls.
-To change a schedule, override `m2s_scheduled_jobs`; all default calendars use UTC.
+To change a schedule for one inventory, override `m2s_scheduled_jobs`.
+The [shared schedule catalog](../infrastructure/ansible/scheduled-jobs.yml)
+defines the UTC defaults for both Ansible targets and the standalone manifest.
 
-`send_maintenance_digest`, `cleanup_old_notifications`, and
-`cleanup_applications_cronjob` are not scheduled here because they are not active
-in the GKE Ansible deployment. The maintenance command exists in `duty_roster`;
-the GKE template's disabled example references an outdated location.
+`cleanup_old_notifications` and `cleanup_applications_cronjob` remain unscheduled.
 PostgreSQL backup cron and systemd-tmpfiles cleanup are separate from these timers.
 
 Before closing issue #437, validate on the test VM: deploy twice and confirm the

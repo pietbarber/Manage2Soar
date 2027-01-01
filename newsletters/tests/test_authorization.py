@@ -137,6 +137,7 @@ class TestCanAccessPublication:
         director = make_member("nl-dir2")
         director.director = True
         director.save()
+        director._sync_groups()
         assert can_access_publication(director, None, pub)
 
     def test_editor_retains_view_access(self, users, make_member, publication):

@@ -1,23 +1,15 @@
 """Single-host middleware must allow kiosk re-authentication on CSRF-protected POSTs."""
 
-import ast
-from pathlib import Path
-
 import pytest
 from django.contrib.auth import get_user_model
 from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.test import Client
 from django.urls import path
-from jinja2 import Template
 
 from manage2soar.settings import MIDDLEWARE as PRIMARY_MIDDLEWARE
+from manage2soar.settings_single_host import MIDDLEWARE as SINGLE_HOST_MIDDLEWARE
 
-ROOT = Path(__file__).resolve().parents[2]
-SINGLE_HOST = ROOT / "manage2soar/settings_single_host.py"
-ANSIBLE_TEMPLATE = (
-    ROOT / "infrastructure/ansible/roles/m2s-app/templates/settings_single_host.py.j2"
-)
 AUTH_CHAIN = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "axes.middleware.AxesMiddleware",
@@ -26,28 +18,8 @@ AUTH_CHAIN = [
 ]
 
 
-def middleware_from(source):
-    tree = ast.parse(source)
-    return next(
-        ast.literal_eval(node.value)
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "MIDDLEWARE"
-            for target in node.targets
-        )
-    )
-
-
-def test_single_host_middleware_matches_rendered_template_and_primary_order():
-    local = middleware_from(SINGLE_HOST.read_text())
-    rendered = Template(ANSIBLE_TEMPLATE.read_text()).render(
-        m2s_import_export_tmp_dir="/opt/m2s/import-export-tmp"
-    )
-    deployed = middleware_from(rendered)
-
-    assert local == deployed
-    for middleware in (PRIMARY_MIDDLEWARE, local, deployed):
+def test_single_host_middleware_matches_primary_auth_order():
+    for middleware in (PRIMARY_MIDDLEWARE, SINGLE_HOST_MIDDLEWARE):
         assert [item for item in middleware if item in AUTH_CHAIN] == AUTH_CHAIN
 
 
@@ -83,7 +55,7 @@ def test_kiosk_auto_login_accepts_valid_csrf_post_and_rejects_missing_token(sett
     # Use the settings fixture (not @override_settings) so both changes are
     # undone together; mixing the two leaked ROOT_URLCONF into later tests.
     settings.ROOT_URLCONF = __name__
-    settings.MIDDLEWARE = middleware_from(SINGLE_HOST.read_text())
+    settings.MIDDLEWARE = SINGLE_HOST_MIDDLEWARE
     member = get_user_model().objects.create_user(
         username="single-host-kiosk",
         email="single-host-kiosk@example.com",

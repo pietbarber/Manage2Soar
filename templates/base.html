@@ -249,8 +249,10 @@
               <li><hr class="dropdown-divider"></li>
               <li><a class="dropdown-item" href="{% url 'billing:record_expense' %}"><i class="bi bi-box-arrow-up-right me-1"></i> Record Expense Paid by Club</a></li>
               <li><a class="dropdown-item" href="{% url 'billing:record_member_expense' %}"><i class="bi bi-person-check me-1"></i> Record Expense Paid by Member</a></li>
+              <li><a class="dropdown-item" href="{% url 'billing:record_member_reimbursement' %}"><i class="bi bi-cash-coin me-1"></i> Reimburse a Member</a></li>
               <li><a class="dropdown-item" href="{% url 'billing:record_income' %}"><i class="bi bi-box-arrow-in-down-left me-1"></i> Record Income</a></li>
               <li><a class="dropdown-item" href="{% url 'billing:cash_transfer' %}"><i class="bi bi-arrow-left-right me-1"></i> Transfer Between Accounts</a></li>
+              <li><a class="dropdown-item" href="{% url 'billing:record_member_transfer' %}"><i class="bi bi-people me-1"></i> Transfer Between Members</a></li>
               <li><a class="dropdown-item" href="{% url 'billing:general_journal' %}"><i class="bi bi-pencil-square me-1"></i> General Journal Entry</a></li>
               <li><hr class="dropdown-divider"></li>
               <li><a class="dropdown-item" href="{% url 'billing:chart_of_accounts' %}"><i class="bi bi-list-columns me-1"></i> Chart of Accounts</a></li>
@@ -266,7 +268,7 @@
           {# managers without training access still need the dropdown to #}
           {# reach Question Bank; training-only links below stay gated. #}
           {# (anonymous users get an empty role_access dict, so both keys are false) #}
-          {% if user.is_authenticated and role_access.training_view or role_access.knowledge_test_manage %}
+          {% if role_access.training_view or role_access.training_write or role_access.knowledge_test_manage or role_access.recent_written_tests or role_access.syllabus_edit or user.instructor %}
           <li class="nav-item dropdown">
             <a class="nav-link dropdown-toggle" href="#" id="instructorDropdown" role="button" data-bs-toggle="dropdown"
               aria-expanded="false">
@@ -276,7 +278,7 @@
               {% endif %}
             </a>
             <ul class="dropdown-menu" aria-labelledby="instructorDropdown">
-              {% if role_access.training_write %}
+              {% if user.instructor %}
               <li class="nav-item">
                 <a class="dropdown-item" href="{% url 'duty_roster:instructor_requests' %}">
                   <i class="fas fa-chalkboard-teacher me-1"></i>Student Requests
@@ -292,7 +294,7 @@
                 <a class="dropdown-item" href="{% url 'instructors:instructors-dashboard' %}">🏠 Instructor Home</a>
               </li>
               {% endif %}
-              {% if role_access.syllabus_edit %}
+              {% if role_access.training_view or role_access.syllabus_edit %}
               <li class="nav-item">
                 <a class="dropdown-item" href="{% url 'instructors:syllabus_overview' %}">📚 Syllabus Overview</a>
               </li>
@@ -394,7 +396,7 @@
                 <i class="fas fa-book me-1"></i> View Training Syllabus
               </a></li>
               <li><a class="dropdown-item" href="{% url 'instructors:member_logbook' %}">🗒️ My Logbook</a></li>
-              {% if user.towpilot %}
+              {% if role_access.tow_logbook %}
               <li><a class="dropdown-item" href="{% url 'logsheet:tow_pilot_logbook' %}">🛩️ My Tow Logbook</a></li>
               {% endif %}
               <li><a class="dropdown-item" href="{% url 'logsheet:personal_charges' %}">

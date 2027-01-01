@@ -1,5 +1,5 @@
 """
-Tests for test_ortools_vs_legacy management command.
+Tests for compare_ortools_vs_legacy management command.
 
 Tests the side-by-side scheduler comparison functionality.
 """
@@ -17,7 +17,7 @@ from siteconfig.models import SiteConfiguration
 
 
 class TestORToolsVsLegacyCommandTests(TestCase):
-    """Test test_ortools_vs_legacy management command."""
+    """Test compare_ortools_vs_legacy management command."""
 
     def setUp(self):
         """Create test members and configuration."""
@@ -54,7 +54,9 @@ class TestORToolsVsLegacyCommandTests(TestCase):
     def test_command_runs_successfully(self):
         """Test that command runs without errors."""
         out = StringIO()
-        call_command("test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out)
+        call_command(
+            "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("Scheduler Comparison Report", output)
@@ -65,7 +67,7 @@ class TestORToolsVsLegacyCommandTests(TestCase):
         """Test command with custom role list."""
         out = StringIO()
         call_command(
-            "test_ortools_vs_legacy",
+            "compare_ortools_vs_legacy",
             "--year=2026",
             "--month=3",
             "--roles=instructor,towpilot",
@@ -79,7 +81,11 @@ class TestORToolsVsLegacyCommandTests(TestCase):
         """Test that JSON output is valid and contains expected fields."""
         out = StringIO()
         call_command(
-            "test_ortools_vs_legacy", "--year=2026", "--month=3", "--json", stdout=out
+            "compare_ortools_vs_legacy",
+            "--year=2026",
+            "--month=3",
+            "--json",
+            stdout=out,
         )
 
         # Extract JSON from output (skip the "Comparing..." lines)
@@ -119,7 +125,9 @@ class TestORToolsVsLegacyCommandTests(TestCase):
     def test_command_shows_solve_times(self):
         """Test that command reports solve times for both schedulers."""
         out = StringIO()
-        call_command("test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out)
+        call_command(
+            "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("Solve time:", output)
@@ -128,7 +136,9 @@ class TestORToolsVsLegacyCommandTests(TestCase):
     def test_command_shows_slot_fill_rates(self):
         """Test that command reports slot fill rates."""
         out = StringIO()
-        call_command("test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out)
+        call_command(
+            "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("Slot fill:", output)
@@ -137,7 +147,9 @@ class TestORToolsVsLegacyCommandTests(TestCase):
     def test_command_shows_fairness_metrics(self):
         """Test that command reports fairness variance."""
         out = StringIO()
-        call_command("test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out)
+        call_command(
+            "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("Fairness (variance):", output)
@@ -145,7 +157,9 @@ class TestORToolsVsLegacyCommandTests(TestCase):
     def test_command_shows_differences(self):
         """Test that command reports differences between schedulers."""
         out = StringIO()
-        call_command("test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out)
+        call_command(
+            "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("DIFFERENCES:", output)
@@ -155,13 +169,13 @@ class TestORToolsVsLegacyCommandTests(TestCase):
         """Test that command handles scheduler failures without crashing."""
         # Mock OR-Tools scheduler to raise an exception
         with patch(
-            "duty_roster.management.commands.test_ortools_vs_legacy.generate_roster_ortools"
+            "duty_roster.management.commands.compare_ortools_vs_legacy.generate_roster_ortools"
         ) as mock_ortools:
             mock_ortools.side_effect = RuntimeError("Test failure")
 
             out = StringIO()
             call_command(
-                "test_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
+                "compare_ortools_vs_legacy", "--year=2026", "--month=3", stdout=out
             )
 
             output = out.getvalue()
@@ -173,7 +187,7 @@ class TestORToolsVsLegacyCommandTests(TestCase):
         """Test that command defaults to current year/month when not specified."""
         out = StringIO()
         # Should not raise an error
-        call_command("test_ortools_vs_legacy", stdout=out)
+        call_command("compare_ortools_vs_legacy", stdout=out)
 
         output = out.getvalue()
         self.assertIn("Scheduler Comparison Report", output)
@@ -182,7 +196,7 @@ class TestORToolsVsLegacyCommandTests(TestCase):
         """Test that verbose mode shows slot-by-slot differences."""
         out = StringIO()
         call_command(
-            "test_ortools_vs_legacy",
+            "compare_ortools_vs_legacy",
             "--year=2026",
             "--month=3",
             "--verbose",

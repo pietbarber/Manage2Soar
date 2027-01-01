@@ -23,11 +23,10 @@ from django.contrib.auth.forms import PasswordResetForm
 from django.contrib.auth.forms import SetPasswordForm as AuthSetPasswordForm
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
-from django.core.mail import EmailMultiAlternatives
 from django.template import loader
 from tinymce.widgets import TinyMCE
 
-from utils.email import enforce_noreply_from_email
+from utils.email import EmailMultiAlternatives, enforce_noreply_from_email
 
 from .email_identity import email_matches, normalize_email
 from .models import Biography, EmergencyContact, Member, SafetyReport
@@ -271,6 +270,7 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
             body=body,
             from_email=normalized_from_email,
             to=[normalize_email(to_email)],
+            apply_dev_mode=False,
         )
 
         if html_email_template_name is not None:

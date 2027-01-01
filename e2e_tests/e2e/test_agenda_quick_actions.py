@@ -80,7 +80,7 @@ class TestAgendaQuickActions(DjangoPlaywrightTestCase):
         )
 
     def test_agenda_quick_actions_auto_expand_modal_panels(self):
-        member = self.create_test_member(
+        self.create_test_member(
             username="agenda_panel_user",
             membership_status="Full Member",
         )

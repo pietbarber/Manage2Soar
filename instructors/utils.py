@@ -707,8 +707,8 @@ def _update_locked_student_progress_snapshot(student):
 
     # 2. Identify required lesson IDs
     lessons = list(TrainingLesson.objects.all())
-    solo_ids = [l.id for l in lessons if l.far_requirement]
-    rating_ids = [l.id for l in lessons if l.is_required_for_private()]
+    solo_ids = [lesson.id for lesson in lessons if lesson.far_requirement]
+    rating_ids = [lesson.id for lesson in lessons if lesson.is_required_for_private()]
 
     solo_total = len(solo_ids)
     rating_total = len(rating_ids)

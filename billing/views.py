@@ -66,7 +66,9 @@ def treasurer_required(view_func):
         if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path())
         if not has_billing_access(request.user):
-            return HttpResponseForbidden("Treasurer access is required.")
+            return HttpResponseForbidden(
+                "Billing management permission (billing.can_manage_billing) is required."
+            )
         return view_func(request, *args, **kwargs)
 
     return wrapper

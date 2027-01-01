@@ -126,6 +126,7 @@ class TestPublicationLanding:
         director = make_member("nlv-director")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(url).status_code == 200
 
@@ -197,7 +198,7 @@ class TestPublicationLanding:
     def test_landing_keeps_current_issue_viewer(self, client, publication, make_issue):
         # The embedded PDF viewer is a hard requirement (issue #1374):
         # presentation changes must not remove it.
-        current = make_issue(headline="Holiday special")
+        make_issue(headline="Holiday special")
         response = client.get(
             reverse("newsletters:publication_landing", args=[publication.pk])
         )
@@ -379,7 +380,10 @@ class TestPublicationLanding:
         # years never do.
         assert "2 issues" in content
         assert "Hidden draft" not in content
-        assert "2027" not in content
+        assert (
+            reverse("newsletters:archive_year", args=[publication.pk, 2027])
+            not in content
+        )
         # Tiles link straight to the year archive pages.
         assert (
             reverse("newsletters:archive_year", args=[publication.pk, 2025]) in content
@@ -594,6 +598,7 @@ class TestIssueDetail:
         director = make_member("nlv-dir2")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(detail).status_code == 200
         assert client.get(pdf_url).status_code == 200

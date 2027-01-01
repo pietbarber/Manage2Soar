@@ -34,6 +34,8 @@ class ParentChainAccessControlTests(TestCase):
             director=True,
         )
 
+        self.director._sync_groups()
+
         # Private parent (directors only)
         self.private_parent = Page.objects.create(
             title="Private Parent",

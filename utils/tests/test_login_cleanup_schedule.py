@@ -14,6 +14,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 ROOT = Path(__file__).resolve().parents[2]
 K8S_TEMPLATE = "infrastructure/ansible/roles/gke-deploy/templates/k8s-cronjobs.yml.j2"
+SCHEDULE_CATALOG = ROOT / "infrastructure/ansible/scheduled-jobs.yml"
 SYSTEMD_TEMPLATES = "infrastructure/ansible/roles/m2s-app/templates"
 MODELS = (AccessAttempt, AccessFailureLog, AccessLog)
 FROZEN_NOW = datetime(2026, 4, 1, 12, 0, tzinfo=timezone.utc)
@@ -99,6 +100,8 @@ def _assert_cleanup_cronjob(job, secret_name):
     assert spec["concurrencyPolicy"] == "Forbid"
     template = spec["jobTemplate"]["spec"]
     assert template["activeDeadlineSeconds"] == 300
+    assert template["backoffLimit"] == 1
+    assert "volumes" not in template["template"]["spec"]
     container = template["template"]["spec"]["containers"][0]
     assert container["command"] == [
         "python",
@@ -106,6 +109,7 @@ def _assert_cleanup_cronjob(job, secret_name):
         "cleanup_login_attempts",
         "--verbosity=1",
     ]
+    assert "volumeMounts" not in container
     assert container["envFrom"] == [{"secretRef": {"name": secret_name}}]
 
 
@@ -123,10 +127,8 @@ def test_rendered_ansible_kubernetes_cleanup_schedule(multi_tenant):
     )
     # Ansible's bool filter is used for the suspend flag in every CronJob.
     environment.filters["bool"] = bool
-    # Jinja evaluates default() arguments eagerly; avoid the pipe/date lookup.
-    environment.globals["lookup"] = lambda *_args: "2026-04-01T12:00:00Z"
     rendered = environment.get_template(K8S_TEMPLATE).render(
-        ansible_date_time={"iso8601": "2026-04-01T12:00:00Z"},
+        scheduled_jobs=yaml.safe_load(SCHEDULE_CATALOG.read_text()),
         gke_club_prefix="testclub",
         gke_deployment_name="test-app",
         gke_namespace="test-ns",
@@ -155,6 +157,11 @@ def _render_systemd(name):
         autoescape=False,
     )
     rendered = environment.get_template(name).render(
+        m2s_cleanup_login_attempts_job=next(
+            job
+            for job in yaml.safe_load(SCHEDULE_CATALOG.read_text())
+            if job["name"] == "cleanup-login-attempts"
+        ),
         m2s_app_user="manage2soar",
         m2s_app_group="manage2soar",
         m2s_app_home="/srv/manage2soar",

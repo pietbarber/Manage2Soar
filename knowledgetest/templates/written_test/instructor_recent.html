@@ -117,7 +117,7 @@
                        title="View student's instruction record">
                       📘 Record
                     </a>
-                    {% if not assignment.attempt %}
+                    {% if assignment.can_delete and not assignment.attempt %}
                     <a href="{% url 'knowledgetest:assignment-delete' assignment.pk %}"
                        class="btn btn-outline-danger btn-sm ms-1"
                        title="Delete pending test assignment"

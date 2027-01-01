@@ -219,11 +219,15 @@ class TestBuilderForm(forms.Form):
         # available count still fails max_value validation.
         for cat in QuestionCategory.objects.all():
             available = cat.question_set.filter(is_retired=False).count()
-            # category_weights is unvalidated admin-editable JSON: coerce
-            # non-integer values to 0 (the pre-clamp rendering behaviour)
-            # rather than raising TypeError in min().
-            weight = (preset or {}).get(cat.code, 0)
-            if not isinstance(weight, int) or isinstance(weight, bool):
+            # category_weights is admin-editable JSON, and rows saved before
+            # TestPreset.clean_fields() checked it may hold anything: a value that
+            # is not an object counts as no weights (issue #1399), and
+            # a value inside one that is not a whole number of 0 or more is
+            # coerced to 0 rather than raising TypeError in min() or leaving
+            # the select with no option chosen.
+            weights = preset if isinstance(preset, dict) else {}
+            weight = weights.get(cat.code, 0)
+            if not isinstance(weight, int) or isinstance(weight, bool) or weight < 0:
                 weight = 0
             self.fields[f"weight_{cat.code}"] = forms.IntegerField(
                 label=f"{cat.code} ({cat.description})",

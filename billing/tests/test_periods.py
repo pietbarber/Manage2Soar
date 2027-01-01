@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from billing.models import BillingPeriod, BillingPeriodEvent
 from billing.periods import (
     automatic_close_at,
+    close_due_periods,
     close_period,
     is_period_closed,
     reopen_period,
@@ -16,12 +17,14 @@ from siteconfig.models import BillingPeriodClosePolicy
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="period-treasurer",
         treasurer=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 def test_manual_policy_does_not_automatically_close_period(enable_billing_app):
@@ -114,15 +117,59 @@ def test_treasurer_can_close_and_reopen_a_period(treasurer):
     ]
 
 
+def test_reopened_period_stays_open_until_closed_by_hand(enable_billing_app, treasurer):
+    """The automatic close leaves a reopened period alone, also after its time."""
+    from logsheet.models import Airfield, Logsheet
+
+    enable_billing_app.club_timezone = "UTC"
+    enable_billing_app.billing_period_close_policy = (
+        BillingPeriodClosePolicy.NTH_WEEKDAY
+    )
+    enable_billing_app.save(
+        update_fields=["club_timezone", "billing_period_close_policy"]
+    )
+    airfield = Airfield.objects.create(identifier="KFRR", name="Front Royal")
+    Logsheet.objects.create(
+        log_date=date(2026, 7, 4), airfield=airfield, created_by=treasurer
+    )
+    close_at = automatic_close_at(2026, 7)
+    assert close_at is not None
+    later = close_at + timedelta(days=7)
+
+    period = close_period(year=2026, month=7, actor=treasurer, reason="Month end")
+    reopen_period(period=period, actor=treasurer, reason="Late correction")
+
+    assert not is_period_closed(date(2026, 7, 1), now=later)
+    assert close_due_periods(now=later) == []
+    period.refresh_from_db()
+    assert not period.is_closed
+
+    close_period(year=2026, month=7, actor=treasurer, reason="Correction made")
+    assert is_period_closed(date(2026, 7, 1), now=later)
+
+
+def test_period_page_tells_the_treasurer_a_reopened_period_stays_open(
+    client, enable_billing_app, treasurer
+):
+    client.force_login(treasurer)
+
+    response = client.get("/billing/periods/")
+
+    assert response.status_code == 200
+    assert "A period you have reopened is not closed automatically again" in (
+        response.content.decode()
+    )
+
+
 def test_period_actions_require_a_treasurer(treasurer):
     member = Member.objects.create_user(username="period-member")
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         close_period(year=2026, month=7, actor=member, reason="Not authorized")
 
     period = close_period(
         year=2026, month=7, actor=treasurer, reason="Month reconciled"
     )
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         reopen_period(period=period, actor=member, reason="Not authorized")
 
 

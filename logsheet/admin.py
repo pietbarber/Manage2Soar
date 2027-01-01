@@ -52,7 +52,10 @@ class RecentLogsheetFilter(admin.SimpleListFilter):
         from .models import Logsheet
 
         qs = Logsheet.objects.filter(log_date__gte=two_years_ago).order_by("-log_date")
-        return [(str(l.id), l.log_date.strftime("%Y-%m-%d")) for l in qs]
+        return [
+            (str(logsheet.id), logsheet.log_date.strftime("%Y-%m-%d"))
+            for logsheet in qs
+        ]
 
     def queryset(self, request, queryset):
         value = self.value()
@@ -790,17 +793,6 @@ class MemberChargeAdmin(AdminHelperMixin, admin.ModelAdmin):
     def is_locked(self, obj):
         """Display lock status as a boolean icon."""
         return obj.is_locked
-
-    def has_add_permission(self, request):
-        """Allow duty officers and staff to add charges."""
-        if request.user.is_superuser:
-            return True
-        # Check if user is a duty officer or has standard add permission
-        return (
-            hasattr(request.user, "duty_officer")
-            and request.user.duty_officer
-            or super().has_add_permission(request)
-        )
 
     def has_delete_permission(self, request, obj=None):
         """Prevent deletion of charges linked to finalized logsheets."""

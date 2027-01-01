@@ -368,7 +368,7 @@ def parse_money(val):
         return None
     try:
         return Decimal(str(val).replace("$", "").replace(",", ""))
-    except:
+    except Exception:
         return None
 
 

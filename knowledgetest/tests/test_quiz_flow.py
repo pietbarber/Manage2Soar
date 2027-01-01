@@ -356,6 +356,12 @@ class QuizFlowTests(TestCase):
         )
         staff_user.membership_status = "Full Member"
         staff_user.save()
+        staff_user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="knowledgetest",
+                codename="start_unassigned_written_test",
+            )
+        )
 
         self.client.logout()
         self.client.login(username="staff-submit", password="pass")
@@ -485,12 +491,18 @@ class WrittenTestDeleteTests(TestCase):
         )
         self.instructor.membership_status = "Full Member"
         self.instructor.save()
+        self.instructor._sync_groups()
 
         self.staff_user = User.objects.create_user(
             username="staff", password="pass", is_staff=True
         )
         self.staff_user.membership_status = "Full Member"
         self.staff_user.save()
+        from django.contrib.auth.models import Group
+
+        self.staff_user.groups.add(
+            Group.objects.get(name="Written Test Administrators")
+        )
 
         self.other_user = User.objects.create_user(username="other", password="pass")
         self.other_user.membership_status = "Full Member"

@@ -9,7 +9,7 @@
     <div><p class="text-uppercase text-muted small mb-1">Treasurer workspace</p><h1 class="h3 mb-0">Billing Periods</h1></div>
     <a class="btn btn-outline-secondary" href="{% url 'billing:ledger_list' %}">Member billing</a>
   </div>
-  <p class="text-muted">Automatic policies close periods at 11:59 PM in the configured club timezone once split requests are resolved.</p>
+  <p class="text-muted">Automatic policies close periods at 11:59 PM in the configured club timezone once split requests are resolved. A period you have reopened is not closed automatically again: close it here when the correction is done.</p>
   {% if can_review_split_requests and split_requests %}
   <div class="card border-warning mb-4">
     <div class="card-header bg-warning-subtle"><h2 class="h5 mb-0">Split requests to resolve before closing</h2></div>

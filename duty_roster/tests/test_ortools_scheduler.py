@@ -1783,12 +1783,12 @@ class ORToolsSoftConstraintsTests(ORToolsSchedulerTestBase):
         old_date = date(2025, 1, 1)
         recent_date = date(2026, 2, 28)
 
-        pref1 = DutyPreference.objects.create(
+        DutyPreference.objects.create(
             member=self.member1,
             last_duty_date=old_date,
             max_assignments_per_month=8,
         )
-        pref2 = DutyPreference.objects.create(
+        DutyPreference.objects.create(
             member=self.member2,
             last_duty_date=recent_date,
             max_assignments_per_month=8,
@@ -1926,7 +1926,7 @@ class ORToolsEdgeCasesTests(TestCase):
     def test_no_eligible_members_for_role(self):
         """Test handling when no members qualify for a role."""
         # Create member without any role flags
-        member = Member.objects.create(
+        Member.objects.create(
             username="member",
             email="m@test.com",
             first_name="Member",
@@ -1969,7 +1969,7 @@ class ORToolsEdgeCasesTests(TestCase):
 
         # Solver should fail (infeasible)
         with self.assertRaises(RuntimeError):
-            result = generate_roster_ortools(
+            generate_roster_ortools(
                 year=2026, month=3, roles=["instructor"], timeout_seconds=2.0
             )
 

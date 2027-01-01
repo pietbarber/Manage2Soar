@@ -1022,6 +1022,73 @@ class TestGliderReservationViews:
         reservation.refresh_from_db()
         assert reservation.status == "cancelled"
 
+    @pytest.mark.parametrize("method", ["get", "post"])
+    def test_reservation_cancel_refuses_a_past_reservation(
+        self, client, site_config, member, glider, method
+    ):
+        """A reservation dated before today cannot be cancelled (issue #1391)."""
+        reservation = GliderReservation.objects.create(
+            member=member,
+            glider=glider,
+            date=timezone.now().date() - timedelta(days=1),
+            reservation_type="solo",
+            time_preference="morning",
+        )
+        client.force_login(member)
+        url = reverse("duty_roster:reservation_cancel", args=[reservation.pk])
+
+        response = getattr(client, method)(url, {"cancellation_reason": "Flown"})
+
+        assert response.status_code == 404
+        reservation.refresh_from_db()
+        assert reservation.status == "confirmed"
+        assert reservation.cancelled_at is None
+        assert reservation.cancellation_reason == ""
+
+    def test_reservation_cancel_allows_todays_reservation(
+        self, client, site_config, member, glider
+    ):
+        """Today is not past: the member can still cancel."""
+        reservation = GliderReservation.objects.create(
+            member=member,
+            glider=glider,
+            date=timezone.now().date(),
+            reservation_type="solo",
+            time_preference="morning",
+        )
+        client.force_login(member)
+        url = reverse("duty_roster:reservation_cancel", args=[reservation.pk])
+
+        assert client.get(url).status_code == 200
+        response = client.post(url, {"cancellation_reason": "Weather"})
+
+        assert response.status_code == 302
+        reservation.refresh_from_db()
+        assert reservation.status == "cancelled"
+
+    def test_past_reservation_still_counts_after_a_refused_cancel(
+        self, client, site_config, member, glider
+    ):
+        """The refused cancel leaves the member's count for the year as it was."""
+        yesterday = timezone.now().date() - timedelta(days=1)
+        reservation = GliderReservation.objects.create(
+            member=member,
+            glider=glider,
+            date=yesterday,
+            reservation_type="solo",
+            time_preference="morning",
+        )
+        before = GliderReservation.get_member_yearly_count(member, yesterday.year)
+        client.force_login(member)
+
+        client.post(
+            reverse("duty_roster:reservation_cancel", args=[reservation.pk]),
+            {"cancellation_reason": "Flown"},
+        )
+
+        assert before == 1
+        assert GliderReservation.get_member_yearly_count(member, yesterday.year) == 1
+
     def test_reservation_create_disabled(self, client, site_config, member):
         """Test that reservation create redirects when disabled."""
         site_config.allow_glider_reservations = False
@@ -1780,7 +1847,6 @@ class TestConcurrentReservations:
         self, site_config, member, glider, future_date
     ):
         """Test that yearly limit check uses database locking to prevent race conditions."""
-        from django.db import transaction
 
         # Create reservations up to one below the limit (use different days to avoid conflicts)
         for i in range(site_config.max_reservations_per_year - 1):

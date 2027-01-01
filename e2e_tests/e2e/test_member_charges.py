@@ -141,7 +141,7 @@ class TestAddMemberChargeE2E(DjangoPlaywrightTestCase):
         self.page.click("button:has-text('Add Charge')")
 
         # Should redirect to finances page
-        self.page.wait_for_url(f"**/finances/")
+        self.page.wait_for_url("**/finances/")
 
         # Verify the charge was created in the database
         charge = MemberCharge.objects.get(logsheet=self.logsheet, member=self.pilot)
@@ -164,7 +164,7 @@ class TestAddMemberChargeE2E(DjangoPlaywrightTestCase):
         self.page.click("button:has-text('Add Charge')")
 
         # After redirect, verify the charge appears
-        self.page.wait_for_url(f"**/finances/")
+        self.page.wait_for_url("**/finances/")
         content = self.page.text_content("body") or ""
         assert "T-Shirt Large" in content
         assert "Miscellaneous Charges" in content
@@ -177,7 +177,7 @@ class TestAddMemberChargeE2E(DjangoPlaywrightTestCase):
         )
 
         self.page.click("a:has-text('Cancel')")
-        self.page.wait_for_url(f"**/finances/")
+        self.page.wait_for_url("**/finances/")
 
     def test_add_charge_hidden_on_finalized_logsheet(self):
         """Test that the Add Charge button is hidden when logsheet is finalized."""
@@ -219,7 +219,7 @@ class TestAddMemberChargeE2E(DjangoPlaywrightTestCase):
         delete_button.click()
 
         # Should redirect back to finances
-        self.page.wait_for_url(f"**/finances/")
+        self.page.wait_for_url("**/finances/")
 
         # Verify charge was deleted
         assert MemberCharge.objects.count() == 0

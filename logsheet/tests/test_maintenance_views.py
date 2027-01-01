@@ -384,7 +384,7 @@ def test_add_maintenance_issue_ignores_unknown_same_origin_referer(
     response = client.post(
         reverse("logsheet:add_maintenance_issue", args=[logsheet.pk]),
         {"description": "Wing crack", "glider": glider.pk},
-        HTTP_REFERER=f"http://testserver/some/other/page",
+        HTTP_REFERER="http://testserver/some/other/page",
     )
     assert response.status_code == 302
     assert response.url == reverse("logsheet:manage", args=[logsheet.pk])

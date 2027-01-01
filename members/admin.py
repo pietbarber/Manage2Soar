@@ -894,6 +894,7 @@ class MemberAdmin(  # pyright: ignore[reportIncompatibleMethodOverride, reportIn
                     "email",
                     "first_name",
                     "last_name",
+                    "glider_rating",
                     "password1",
                     "password2",
                     "send_account_setup_email",

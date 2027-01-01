@@ -228,7 +228,11 @@ urlpatterns = [
     path("newsletters/", include("newsletters.urls")),
     path(
         "password-reset/",
+        # The plain-text part has to be named: Django's default for it is
+        # registration/password_reset_email.html, which here is the HTML
+        # message (issue #1393). send_password_reset names the same three.
         members_views.CustomPasswordResetView.as_view(
+            email_template_name="registration/password_reset_email.txt",
             html_email_template_name="registration/password_reset_email.html",
             subject_template_name="registration/password_reset_subject.txt",
         ),

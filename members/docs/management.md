@@ -30,7 +30,7 @@ This document describes the management commands for the `members` app, especiall
 
   The message is built by the code behind the "Forgot your password?" page: the same templates and the same link, built from the canonical site URL. (The site name in the subject and footer is always the canonical host, with its port if any; the web page uses the host the member was browsing.) No password is changed unless the member follows the link and sets a new one. Members with no local password (for example OAuth-only accounts) receive a link too, which lets them set one.
 
-  The message is worded as if the member asked for it ("If you didn't request this password reset, you can safely ignore this email"), so tell members to expect it before sending. It also says the link expires in 24 hours; the link actually lasts for `PASSWORD_RESET_TIMEOUT`, which is Django's default of 3 days unless the setting is changed.
+  The message is worded as if the member asked for it ("If you didn't request this password reset, you can safely ignore this email"), so tell members to expect it before sending. It also says how long the link lasts. That wording is taken from `PASSWORD_RESET_TIMEOUT`, the setting Django enforces: 3 days, Django's default, unless the setting is changed.
 
   Before sending, the command prints the address the links will point to and the e-mail backend in use, then runs these checks. (Before any of them, in every mode, it stops if the site address is not an `http://` or `https://` URL with a host.)
 

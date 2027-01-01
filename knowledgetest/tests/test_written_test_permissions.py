@@ -37,7 +37,7 @@ def test_inactive_membership_cannot_use_written_test_compatibility(grant):
 
 
 @pytest.mark.django_db
-def test_active_member_webmaster_keeps_written_test_access():
+def test_active_member_webmaster_flag_alone_does_not_grant_written_test_access():
     MembershipStatus.objects.get_or_create(
         name="Full Member", defaults={"is_active": True}
     )
@@ -45,7 +45,7 @@ def test_active_member_webmaster_keeps_written_test_access():
         username="active-written-webmaster", membership_status="Full Member"
     )
     member.webmaster = True
-    assert has_written_test_admin_access(member)
+    assert not has_written_test_admin_access(member)
 
 
 @pytest.mark.django_db

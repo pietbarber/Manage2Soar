@@ -20,12 +20,14 @@ from members.models import Member
 
 @pytest.fixture
 def instructor(db):
-    return Member.objects.create_user(
+    user = Member.objects.create_user(
         username="instructor_1344",
         password="x",
         membership_status="Full Member",
         instructor=True,
     )
+    user._sync_groups()
+    return user
 
 
 @pytest.fixture
@@ -199,6 +201,7 @@ def test_button_is_refused_without_qualification_assignment_access(
     monkeypatch.setattr(
         "instructors.views.has_qualification_assignment_access", lambda user: False
     )
+    filer._sync_groups()
     client.force_login(filer)
 
     # The page offers neither the card nor the button ...
