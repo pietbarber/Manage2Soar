@@ -58,13 +58,10 @@ from utils.url_helpers import _is_loopback_host, get_canonical_url
 
 logger = logging.getLogger(__name__)
 
-# The templates the "password_reset" URL in manage2soar/urls.py ends up using,
-# so the command and the web page send the same message. That URL sets the
-# subject and HTML templates and leaves the plain-text body on Django's
-# default, which is also the .html template. (password_reset_email.txt exists
-# but that URL does not use it; if that changes, change TEXT_TEMPLATE too.)
+# The templates the "password_reset" URL in manage2soar/urls.py names, so the
+# command and the web page send the same message. Keep the two in step.
 SUBJECT_TEMPLATE = "registration/password_reset_subject.txt"
-TEXT_TEMPLATE = "registration/password_reset_email.html"
+TEXT_TEMPLATE = "registration/password_reset_email.txt"
 HTML_TEMPLATE = "registration/password_reset_email.html"
 
 # Django backends that accept a message without delivering it to anyone.
