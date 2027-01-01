@@ -15,7 +15,8 @@ delete model permissions.
 
 from django.contrib import admin
 from django.db import models
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
+from django.utils.safestring import mark_safe
 from tinymce.widgets import TinyMCE
 
 from knowledgetest.permissions import (
@@ -216,6 +217,8 @@ class TestPresetAdmin(AdminHelperMixin, admin.ModelAdmin):
         """Display category weights in a readable format."""
         if not obj.category_weights:
             return "No questions configured"
+        if not isinstance(obj.category_weights, dict):
+            return "Not a JSON object: no questions configured"
 
         # Get categories for context
         from .models import QuestionCategory
@@ -226,12 +229,14 @@ class TestPresetAdmin(AdminHelperMixin, admin.ModelAdmin):
 
         formatted_items = []
         for code, weight in obj.category_weights.items():
-            if weight > 0:
-                desc = categories.get(code, code)
-                formatted_items.append(f"{desc} ({code}): {weight}")
+            if isinstance(weight, int) and not isinstance(weight, bool) and weight > 0:
+                formatted_items.append((categories.get(code, code), code, weight))
 
+        # The codes and descriptions are data, not markup or a format
+        # string: a code such as "{x}" or "<b>" must be shown as typed, so
+        # that the row can still be opened and corrected.
         return (
-            format_html("<br>".join(formatted_items))
+            format_html_join(mark_safe("<br>"), "{} ({}): {}", formatted_items)
             if formatted_items
             else "No questions configured"
         )

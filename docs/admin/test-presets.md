@@ -109,6 +109,8 @@ When a preset is selected, the form fields are automatically populated with the 
 - Validate JSON syntax using an online JSON validator
 - Ensure all category codes exist in the system
 - Use integer values for question counts
+- The preset form refuses a value that is not a JSON object (a list, a string or a number), and a count that is not a whole number of 0 or more; it names the category codes at fault
+- A preset saved before that check may still hold such a value. It can be opened and corrected; until then the test builder reads it as having no questions for the affected categories
 
 ## Technical Details
 
