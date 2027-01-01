@@ -787,7 +787,10 @@ def test_member_transfer_warns_then_posts_and_shows_both_ledgers(
         "memo": "Shared tow",
     }
     response = client.post(url, data)
-    assert "to_member" in response.context["form"].errors
+    # Only the real problem: no warning about a debt the transfer can't cause.
+    assert response.context["form"].errors == {
+        "from_member": ["Choose two different members."]
+    }
 
     data["to_member"] = other.pk
     response = client.post(url, data)
@@ -836,3 +839,31 @@ def test_reimbursement_confirmation_is_not_valid_for_a_transfer(
     )
 
     assert _warned(response)
+
+
+def test_transfer_offers_former_members_only_until_their_balance_is_settled(
+    client, treasurer, member
+):
+    client.force_login(treasurer)
+    _start_books_today(client)
+    owing, settled = (
+        Member.objects.create_user(
+            username=f"books-{name}", is_active=False, membership_status="Inactive"
+        )
+        for name in ("owing", "settled")
+    )
+    post_manual_charge(
+        member=owing,
+        actor=treasurer,
+        amount="45",
+        effective_date=get_club_today(),
+        description="Last tow",
+        reason="Test",
+    )
+
+    form = client.get(reverse("billing:record_member_transfer")).context["form"]
+
+    for name in ("from_member", "to_member"):
+        offered = set(form.fields[name].queryset)
+        assert {member, owing} <= offered
+        assert settled not in offered

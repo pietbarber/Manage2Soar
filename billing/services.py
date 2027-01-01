@@ -1,8 +1,8 @@
 """Member ledger services: posting, reversing and reading ``LedgerEntry`` rows.
 
 ``post_entry`` is the common path for new entries, and the other ``post_*``
-functions validate their arguments and call it; ``reverse_entry`` builds the
-reversal row itself. In ``post_entry`` a repeat of a ``source_key`` returns
+functions validate their arguments and call it; ``reverse_entry`` builds
+reversal rows without it. In ``post_entry`` a repeat of a ``source_key`` returns
 the existing entry when the ledger, kind, effect, amount, effective date,
 flight, correction group, guest name, payment method and remitted entry all
 match, and raises ``ValidationError`` when any differs; description, notes
@@ -844,7 +844,9 @@ def _save_reversal(original, *, actor, effective_date, reason, correction_group)
         ),
         amount=original.amount,
         effective_date=effective_date,
-        member_description=f"Reversal: {original.member_description}",
+        member_description=f"Reversal: {original.member_description}"[
+            : LedgerEntry._meta.get_field("member_description").max_length
+        ],
         internal_note=reason,
         created_by=actor,
         reverses=original,

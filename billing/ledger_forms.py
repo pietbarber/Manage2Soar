@@ -389,6 +389,13 @@ class MemberTransferForm(_OverdrawConfirmForm):
         queryset=Member.objects.none(),
         help_text="Their member account is credited for this amount.",
     )
+    # Shorter than other entries' descriptions, to leave room for "Transfer
+    # from <name>: " on the statements.
+    memo = forms.CharField(
+        max_length=200,
+        label="Description",
+        help_text="Shown on both members' statements.",
+    )
     reference = None  # No check or invoice: the money never leaves the club.
 
     field_order = (
@@ -403,7 +410,9 @@ class MemberTransferForm(_OverdrawConfirmForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["memo"].help_text = "Shown on both members' statements."
+        self.fields["confirm_overdraw"].label = (
+            "Post it anyway; the sending member will owe the club"
+        )
         members = Member.objects.filter(
             Q(membership_status__in=get_active_membership_statuses())
             | Q(pk__in=members_with_balance())
@@ -412,11 +421,12 @@ class MemberTransferForm(_OverdrawConfirmForm):
         self.fields["to_member"].queryset = members
 
     def clean(self):
-        cleaned = super().clean()
-        sender = cleaned.get("from_member")
-        if sender is not None and sender == cleaned.get("to_member"):
-            self.add_error("to_member", "Choose two different members.")
-        return cleaned
+        sender = self.cleaned_data.get("from_member")
+        if sender is not None and sender == self.cleaned_data.get("to_member"):
+            # Checked first: the error drops from_member from cleaned_data, so
+            # no overdraw warning appears for a transfer that can't happen.
+            self.add_error("from_member", "Choose two different members.")
+        return super().clean()
 
 
 class IncomeForm(_EntryDetailsForm):

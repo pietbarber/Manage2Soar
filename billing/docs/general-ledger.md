@@ -61,7 +61,8 @@ account. Every entry balances: total debits equal total credits.
 - `member_entry`: one-to-one link to the member `LedgerEntry` that produced
   this entry (used by member-ledger integration).
 - `counterpart_entry`: one-to-one link to the receiving member's `LedgerEntry`
-  when this entry posts a member transfer; `member_entry` is then the sender's.
+  when this entry posts a member transfer, or to its reversal when this entry
+  reverses one; `member_entry` is then the sender's.
 - `reverses`: one-to-one link from a reversal to the entry it cancels.
 - `source_key`: unique idempotency key, like `LedgerEntry.source_key`.
 - `JournalLine.member`: required on Member Receivables lines and forbidden on
@@ -81,7 +82,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_member_paid_expense(actor, date, member, expense_account, amount, memo, ...)` | A member paid a club bill out of pocket: credits their member ledger and posts Dr expense, Cr Member Receivables (that member) in one transaction. Requires Finances Setup. |
 | `post_member_reimbursement(actor, date, member, paid_from, amount, memo, ...)` | The club paid a member out of their balance: debits their member ledger and posts Dr Member Receivables (that member), Cr the cash account in one transaction. Paying more than their credit is allowed only with `confirmed_balance_after` equal to the balance it would leave, checked under the books lock; otherwise it raises `OverdrawNotConfirmed` so the form can warn with fresh figures. Requires Finances Setup. |
 | `post_member_transfer(actor, date, from_member, to_member, amount, memo, ...)` | Moves money between two members' accounts: debits the sender's ledger, credits the recipient's, and posts one journal entry, Dr Member Receivables (sender), Cr Member Receivables (recipient). Leaving the sender owing the club needs `confirmed_balance_after`, as above. Requires Finances Setup. |
-| `post_member_entry(entry, actor, account=None, reference="")` | Posts the books side of one member ledger entry. `billing/services.py` calls it for every new entry; see [Member ledger postings](#member-ledger-postings). |
+| `post_member_entry(entry, actor, account=None, reference="", counterpart=None)` | Posts the books side of one member ledger entry, or of both halves of a member transfer (`counterpart` is the recipient's). `billing/services.py` calls it for new entries and reversals, and `post_member_transfer` for transfers; see [Member ledger postings](#member-ledger-postings). |
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
 | `go_live(actor, start_date, rows)` | Sets the start date and posts the opening entry for bank and member balances. |
@@ -169,7 +170,7 @@ refuses, and opening balances are corrected with a general journal entry.
 ### Member ledger postings
 
 Once Finances Setup has posted the opening entry, every new member ledger entry
-posts its journal entry in the same transaction, so Member Receivables always
+posts to the books in the same transaction, so Member Receivables always
 equals the sum of the member ledgers. If either side fails, neither posts.
 
 | Member ledger entry | Club books |
@@ -228,12 +229,9 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 
 These phases are planned but not yet built:
 
-1. **Member ledger follow-ups.** Member ledger entries already post to the
-   books (see [Member ledger postings](#member-ledger-postings)). Still to come:
-   member-to-member transfers and refunds paid out of a bank account.
-2. **Reports.** Balance sheet (with member credit balances shown as a
+1. **Reports.** Balance sheet (with member credit balances shown as a
    liability), income statement, trial balance, and a treasurer dashboard.
-3. **Later.** A bills/payables workflow, recurring transactions, reserve funds,
+2. **Later.** A bills/payables workflow, recurring transactions, reserve funds,
    and bank reconciliation.
 
 ## Appendix: Double-Entry Bookkeeping Info

@@ -579,7 +579,8 @@ class JournalEntry(models.Model):
         null=True,
         related_name="journal_entry",
     )
-    # The receiving member's entry, when this posts a transfer between members.
+    # The receiving member's entry, when this posts a transfer between members
+    # or reverses one. ``member_entry`` is then the sending member's.
     counterpart_entry = models.OneToOneField(
         LedgerEntry,
         on_delete=models.PROTECT,

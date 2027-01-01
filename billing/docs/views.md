@@ -138,6 +138,7 @@ Displays a single member's full ledger with a form for posting manual charges/pa
 **Decorators**: `@billing_app_required`, `@treasurer_required`
 
 Creates a reversal entry for a given ledger entry using the `ReverseEntryForm`.
+Reversing either half of a member transfer reverses both.
 
 **Parameters**:
 | Parameter | Type | Required | Description |

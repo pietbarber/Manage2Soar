@@ -643,7 +643,7 @@ def transfer(sender, recipient, treasurer, amount="60", **kwargs):
         from_member=sender,
         to_member=recipient,
         amount=amount,
-        memo="Shared tow",
+        memo=kwargs.pop("memo", "Shared tow"),
         **kwargs,
     )
 
@@ -675,6 +675,9 @@ def test_transfer_moves_credit_between_members_only(
     sent, received = journal.member_entry, journal.counterpart_entry
     assert sent.member_description == "Transfer to mb-other: Shared tow"
     assert received.member_description == "Transfer from mb-member: Shared tow"
+    # The club ledger search reads the memo and payee, so both names are there.
+    assert journal.memo == sent.member_description
+    assert journal.payee == "mb-member"
     assert not member_entries_missing_from_books().exists()
     assert verify_books() == []
 
@@ -740,6 +743,36 @@ def test_reversing_either_half_of_a_transfer_reverses_both(
         )
 
 
+def test_entry_with_a_full_length_description_can_be_reversed(
+    treasurer, member, other_member, live
+):
+    """ "Reversal: " used to push a long description past the field's limit."""
+    entry = post_manual_charge(
+        member=member,
+        actor=treasurer,
+        amount="10",
+        effective_date=TODAY(),
+        description="x" * 255,
+        reason="Test",
+    )
+    halves = transfer(
+        member,
+        other_member,
+        treasurer,
+        "10",
+        memo="y" * 255,
+        confirmed_balance_after=D("20.00"),
+    )
+
+    for original in (entry, halves.member_entry):
+        reversal = reverse_manual_entry(
+            entry=original, actor=treasurer, effective_date=TODAY(), reason="Oops"
+        )
+        assert reversal.member_description.startswith("Reversal: ")
+        assert len(reversal.member_description) == 255
+    assert verify_books() == []
+
+
 def test_transfer_reversed_while_books_are_off_is_synced_once(
     treasurer, member, other_member, live, club_books
 ):
@@ -760,6 +793,34 @@ def test_transfer_reversed_while_books_are_off_is_synced_once(
     call_command("sync_member_books", "--post", "--actor", treasurer.username)
 
     assert JournalEntry.objects.filter(reverses=journal).count() == 1
+    assert verify_books() == []
+
+
+def test_closed_month_refuses_a_transfer_or_its_reversal_whole(
+    treasurer, member, other_member, live
+):
+    def close(is_closed):
+        BillingPeriod.objects.update_or_create(
+            year=TODAY().year, month=TODAY().month, defaults={"is_closed": is_closed}
+        )
+
+    confirmed = {"confirmed_balance_after": D("60.00")}
+    close(True)
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        transfer(member, other_member, treasurer, **confirmed)
+    assert not LedgerEntry.objects.exists()
+
+    close(False)
+    journal = transfer(member, other_member, treasurer, **confirmed)
+    close(True)
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        reverse_manual_entry(
+            entry=journal.counterpart_entry,
+            actor=treasurer,
+            effective_date=TODAY(),
+            reason="Wrong member",
+        )
+    assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REVERSAL).exists()
     assert verify_books() == []
 
 

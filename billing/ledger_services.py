@@ -529,12 +529,16 @@ def post_member_transfer(
 
     _require_club_accounting()
     require_manual_transaction_access(actor)
+    # Lock before checking: with Club Finances switched off in between, both
+    # halves would save with no journal entry to link them.
+    lock_books()
     if not member_books_live():
-        raise ValidationError("Finish Finances Setup before recording transfers.")
+        raise ValidationError(
+            "Finish Finances Setup before recording member transfers."
+        )
     if from_member.pk == to_member.pk:
         raise ValidationError("Choose two different members.")
     memo = require_audit_text(memo, "memo")
-    lock_books()
     amount = _money(amount)
     _require_confirmed_overdraw(from_member, amount, confirmed_balance_after)
     from_label, to_label = member_label(from_member), member_label(to_member)
@@ -573,7 +577,8 @@ def member_books_live():
 
 
 # Where each kind of member entry lands when the treasurer doesn't choose.
-# Flight charges split across tow, rental and instruction revenue instead.
+# Flight charges split across tow, rental and instruction revenue instead, and
+# a member transfer has no other side: both its lines are Member Receivables.
 DEFAULT_OFFSET_ROLES = {
     LedgerEntry.Kind.MISC_CHARGE: Account.Role.DEFAULT_CHARGE_REVENUE,
     LedgerEntry.Kind.MANUAL_CHARGE: Account.Role.DEFAULT_CHARGE_REVENUE,
@@ -739,13 +744,14 @@ def post_member_entry(
         if account is not None:
             check_member_offset_account(entry.kind, account)
         lines = member_entry_lines(entry, account, counterpart)
-    payee = (counterpart or entry).ledger.member
     return post_journal_entry(
         actor=actor,
         date=date,
         lines=lines,
         memo=entry.member_description[:255],
-        payee=member_label(payee)[: JournalEntry._meta.get_field("payee").max_length],
+        payee=member_label(entry.ledger.member)[
+            : JournalEntry._meta.get_field("payee").max_length
+        ],
         reference=reference,
         internal_note=note,
         source=JournalEntry.Source.MEMBER_POSTING,
@@ -765,7 +771,8 @@ def member_entries_missing_from_books():
     """Member entries the books don't account for yet, oldest first.
 
     Entries dated before the start date that existed at setup live in the
-    opening entry; everything else should have its own journal entry.
+    opening entry; everything else should be linked to a journal entry. The
+    two halves of a member transfer share one.
     """
     opening = active_opening_entry()
     if opening is None:
