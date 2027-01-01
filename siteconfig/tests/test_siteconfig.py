@@ -77,9 +77,9 @@ def test_siteconfig_admin_requires_configured_permissions():
 
 @pytest.mark.django_db
 def test_siteconfig_legacy_role_admin_checks_use_stable_metadata_keys():
+    from members.models import RoleMetadata
     from siteconfig.admin import EmailAliasAdmin, MembershipStatusAdmin
     from siteconfig.models import EmailAlias
-    from members.models import RoleMetadata
 
     member_manager_group = Group.objects.get(name="Member Managers")
     webmaster_group = Group.objects.get(name="Webmasters")

@@ -126,6 +126,7 @@ class TestPublicationLanding:
         director = make_member("nlv-director")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(url).status_code == 200
 
@@ -594,6 +595,7 @@ class TestIssueDetail:
         director = make_member("nlv-dir2")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(detail).status_code == 200
         assert client.get(pdf_url).status_code == 200

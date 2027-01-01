@@ -208,9 +208,11 @@ class TestProposeRosterSessionTracking:
         from django.contrib.auth.models import Permission
 
         rostermeister.groups.clear()
-        rostermeister.user_permissions.add(Permission.objects.get(
-            content_type__app_label="duty_roster", codename="can_generate_roster"
-        ))
+        rostermeister.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="duty_roster", codename="can_generate_roster"
+            )
+        )
         client.force_login(rostermeister)
         url = reverse("duty_roster:propose_roster")
         session = client.session

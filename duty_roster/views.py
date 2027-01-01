@@ -3422,7 +3422,9 @@ def propose_roster(request):
 
         elif action == "publish":
             if not has_roster_edit_access(request.user):
-                return HttpResponseForbidden("Publishing requires roster edit permission.")
+                return HttpResponseForbidden(
+                    "Publishing requires roster edit permission."
+                )
             from .utils.email import send_roster_published_notifications
 
             # Use the first active airfield rather than a fixed pk, which

@@ -18,6 +18,7 @@ from members.email_identity import email_matches
 from members.forms import DirectRecipientPasswordResetForm
 from members.models import Member
 from members.resources import MemberResource
+from members.tests.role_fixtures import seed_operational_grant_roles
 from siteconfig.forms import VisitingPilotSignupForm
 
 
@@ -127,6 +128,7 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
     client, mailoutbox, caplog
 ):
     """Exercise real duplicate rows in the pre-constraint schema, then restore it."""
+    seed_operational_grant_roles()
     before = [("members", "0059_backfill_missing_role_assignment_events")]
     after = [("members", "0060_unique_member_emails")]
     executor = MigrationExecutor(connection)

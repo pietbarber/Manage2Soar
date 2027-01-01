@@ -28,8 +28,8 @@ from django.contrib import admin, messages
 from django.utils.html import format_html
 
 from duty_roster.models import DutyRoleDefinition
-from members.role_definitions import CANONICAL_ROLES, mailing_list_role_label
 from members.models import RoleMetadata
+from members.role_definitions import CANONICAL_ROLES, mailing_list_role_label
 from utils.admin_helpers import AdminHelperMixin
 
 from .models import (

@@ -1228,8 +1228,10 @@ class InstructorRecentTestsView(ListView):
         today = timezone.localdate()
 
         for assignment in pending_assignments:
-            assignment.can_delete = WrittenTestAssignmentDeleteView.can_delete_assignment(
-                self.request.user, assignment
+            assignment.can_delete = (
+                WrittenTestAssignmentDeleteView.can_delete_assignment(
+                    self.request.user, assignment
+                )
             )
             assigned_date = timezone.localtime(assignment.assigned_at).date()
             assignment.days_pending = max((today - assigned_date).days, 0)

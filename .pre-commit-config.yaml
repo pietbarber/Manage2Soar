@@ -69,6 +69,7 @@ repos:
       - id: debug-statements
       - id: name-tests-test
         args: ["--pytest-test-first"]
+        exclude: ^members/tests/role_fixtures\.py$
 
   # Django-specific security checks
   - repo: https://github.com/adamchainz/django-upgrade
