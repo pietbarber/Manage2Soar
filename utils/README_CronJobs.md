@@ -12,7 +12,7 @@ This directory contains a distributed CronJob system that runs scheduled tasks a
 - **Graceful Failures**: Commands handle database connectivity issues gracefully
 
 ### Base Command Framework
-Most scheduled commands inherit from `BaseCronJobCommand` (`send_duty_preop_emails` and `send_maintenance_digest` are plain `BaseCommand`s, not built on it), which provides:
+Scheduled application commands such as `send_duty_preop_emails` and `send_maintenance_digest` inherit from `BaseCronJobCommand`, which provides:
 - ✅ Distributed locking mechanism
 - ✅ Structured logging with emojis
 - ✅ Dry-run support for testing
@@ -22,7 +22,29 @@ Most scheduled commands inherit from `BaseCronJobCommand` (`send_duty_preop_emai
 
 ## Scheduled Commands
 
-The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ansible GKE template `infrastructure/ansible/roles/gke-deploy/templates/k8s-cronjobs.yml.j2`, and `m2s_scheduled_jobs` in `infrastructure/ansible/roles/m2s-app/defaults/main.yml` (single-host systemd timers). Unless noted otherwise, the commands below are scheduled in all three.
+The [schedule catalog](../infrastructure/ansible/scheduled-jobs.yml) supplies
+the GKE CronJobs, default single-host systemd calendars, and the generated
+standalone `k8s-cronjobs.yaml` manifest. Schedules use UTC across all targets.
+When changing a default, update both schedule expressions in the catalog and
+regenerate the standalone manifest from the repository root.
+
+```bash
+.venv/bin/python infrastructure/scripts/render-k8s-cronjobs.py > k8s-cronjobs.yaml
+```
+
+- GKE and single-host run Django's built-in `clearsessions` daily at 03:00 UTC.
+  It deletes expired sessions idempotently and runs without an application lock.
+  The standalone manifest retains its existing job set.
+- Single-host runs the hourly `cleanup_login_attempts` through a dedicated
+  systemd timer controlled by `m2s_cleanup_login_attempts_enabled`. Its calendar
+  and timeout come from the same catalog.
+- GKE uses deployment-prefixed names, tenant labels where applicable, and its
+  configured image, secrets, and suspend flag. The standalone manifest retains
+  its existing names, image, credential mounts, and cleanup retry limit.
+- Both Ansible deployments now include billing close every 15 minutes, pending
+  SPR notices at 07:00 daily, swap expiry at 03:10 daily, swap reminders at 03:20
+  daily, and the maintenance digest on Sundays at 09:00. These schedules come
+  from the previous standalone manifest.
 
 ### Daily Commands
 
@@ -45,7 +67,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Recipients**: Tomorrow's duty officers
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
-- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
 
 #### `notify_pending_sprs` (7:00 AM UTC)
 - **Purpose**: Send one consolidated reminder per instructor for missing Student Progress Reports from the most recent finalized flying day that still has an instructor to remind, scanning back up to `--max-days`
@@ -56,7 +77,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Frequency**: Daily
 - **Timeout**: 10 minutes
 - **Note**: UTC-first schedule until tenant-specific timezone support exists; by default the command looks back only within its `--max-days` bound
-- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 #### `expire_ad_hoc_days` (every 15 minutes; retries during club-local 11 PM)
 - **Purpose**: Expire unconfirmed ad-hoc duty assignments for tomorrow at the night-before deadline
@@ -69,14 +89,15 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 
 #### `notify_late_sprs` (Monday 10:00 AM UTC)
 - **Purpose**: Escalating notifications for overdue Student Progress Reports
-- **Which reports**: Instruction flights on finalized logsheets, from 7 to `--max-days` (default 30) days old on the day of the run, with no report filed. A flight older than `--max-days` is no longer included
-- **Escalation Levels** (by the flight's age on the day of the run; one message per instructor, labelled with the highest level among their reports):
+- **Which reports**: Instruction flights on finalized logsheets, from 7 to `--max-days` (default 30) days old on the day of the run, with no report filed. The day of the run is the club's local date (`SiteConfiguration.club_timezone`), not the server's. A flight older than `--max-days` is no longer included
+- **Escalation Levels** (by how long the report has been outstanding, counted in days from the flight to the day of the run; one message per instructor, labelled with the highest level among their reports). With the default `--max-days 30`:
   - 7-13 days: NOTICE
   - 14-20 days: REMINDER
-  - 21-24 days: WARNING
-  - 25-29 days: URGENT (subject prefixed `URGENT:`)
-  - 30 days and older: FINAL (subject prefixed `FINAL NOTICE:`)
-- **FINAL and the look-back**: With the default `--max-days 30` a flight is FINAL only on the one day it is exactly 30 days old. On the weekly Monday schedule that day is a run day only for flights flown on a Saturday; a Sunday flight is URGENT at 29 days on its last run and is never FINAL. More generally, a weekly run sees each flight at only three or four ages between 7 and 30 days, so a flight does not pass through every level: a Saturday flight is seen at 9, 16, 23 and 30 days and goes from WARNING to FINAL with no URGENT reminder, and a Tuesday flight is seen at 13, 20 and 27 days only (NOTICE, REMINDER, URGENT). These weekdays assume the run's local date is the Monday of the schedule. A larger `--max-days` keeps a report FINAL until that age
+  - 21-23 days: WARNING
+  - 24-30 days: FINAL (subject prefixed `FINAL NOTICE:`)
+- **FINAL and the look-back**: A report is FINAL when a run 7 days later (the interval of the weekly schedule, `SPR_REMINDER_INTERVAL_DAYS`) would no longer include it, that is in the last 7 days of the look-back, `--max-days` minus 6 up to `--max-days` (24 to 30 with the default). On the weekly schedule, with a look-back of 13 or more, every flight is therefore FINAL on exactly one run, the last one that includes it, whichever weekday it was flown on. With the Monday job and the default look-back, flights flown Saturday to Monday are reminded four times (NOTICE, REMINDER, WARNING, FINAL) and flights flown Tuesday to Friday three times (NOTICE, REMINDER, FINAL), because a weekly run sees each flight at only three or four ages. These weekdays assume the club's local date at the time of the run is the Monday of the schedule
+- **URGENT**: The level from 25 days (subject prefixed `URGENT:`) applies only below the FINAL age, so it does not occur with the default look-back, where FINAL starts at 24 days. It occurs with `--max-days` of 32 or more: with `--max-days 45`, 25-38 days is URGENT and 39-45 days FINAL
+- **Other look-backs and other run days**: The lower levels keep their thresholds and FINAL always covers the last 7 days, so with `--max-days` of 13 or less every reminder is FINAL, and below 13 flights from some weekdays are never 7 to `--max-days` days old on a weekly run day and get no reminder. `--max-days` below 7 is refused with an error, since no report younger than 7 days is overdue. The rule looks at ages, not at runs: a run by hand on another day, or a job scheduled more often than weekly, labels a report FINAL on every run in its last 7 days, and a report whose last weekly run is missed gets no FINAL reminder
 - **Recipients**: The instructor only (an in-app notification, plus an email when the instructor has an email address); nobody is CC'd
 - **Repeat runs**: A run reminds every instructor who still has an overdue report, except that within 12 hours of a reminder a run does not repeat it unless the instructor's overdue reports or their levels have changed; this covers retries and reruns by hand. One weekly run never holds back the next, but a run by hand (or with `--resend`) less than 12 hours before a scheduled run holds that scheduled run's reminder back for an instructor whose reports and levels are unchanged. `--resend` overrides the hold
 - **Failed sends**: An email that raises an error while sending, or that the mail backend does not accept, leaves no notification for that instructor; the other instructors are still tried and the job then exits non-zero, naming the failures. A rerun within the 12 hours retries them and does not repeat reminders already sent, unless that instructor's overdue reports or levels have changed. A run after the 12 hours, such as the next weekly run, reminds everybody again
@@ -88,8 +109,6 @@ The schedules are defined in three places: the root `k8s-cronjobs.yaml`, the Ans
 - **Recipients**: Maintenance team
 - **Frequency**: Weekly (Sunday)
 - **Timeout**: 10 minutes
-- **Note**: Plain `BaseCommand`; not built on `BaseCronJobCommand`
-- **Scheduled in**: root `k8s-cronjobs.yaml` only; not in the Ansible GKE template or the single-host timers
 
 ### Monthly Commands
 

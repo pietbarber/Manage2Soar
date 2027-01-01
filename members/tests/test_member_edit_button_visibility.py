@@ -44,6 +44,7 @@ def test_member_manager_sees_edit_member_button(client):
     _ensure_full_member_status()
     subject = _make_member("subject_mm_view")
     member_manager = _make_member("viewer_member_manager", member_manager=True)
+    member_manager._sync_groups()
 
     client.force_login(member_manager)
     response = client.get(reverse("members:member_view", args=[subject.id]))

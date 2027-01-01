@@ -377,12 +377,6 @@ class FlightForm(forms.ModelForm):
             "free_rental",
         ]
         widgets = {
-            "launch_time": forms.TimeInput(
-                attrs={"type": "time", "class": "form-control timeinput"}
-            ),
-            "landing_time": forms.TimeInput(
-                attrs={"type": "time", "class": "form-control timeinput"}
-            ),
             "pilot": forms.Select(attrs={"class": "form-select"}),
             "instructor": forms.Select(attrs={"class": "form-select"}),
             "glider": forms.Select(attrs={"class": "form-select"}),

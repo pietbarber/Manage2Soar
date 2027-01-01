@@ -15,10 +15,12 @@
     {# Masthead-lite: identity only -- no intro on interior pages. #}
     {% include "newsletters/_partials/masthead.html" with heading_level="h1" %}
 
-    {# Link-only listing: archive pages never embed PDF viewers (issue #1235).
-       Decade tiles replace the old per-decade lists (issue #1374); the
-       masthead above carries the page's h1, and each decade is an h2
-       section inside the partial. #}
+    {% comment %}
+    Link-only listing: archive pages never embed PDF viewers (issue #1235).
+    Decade tiles replace the old per-decade lists (issue #1374); the
+    masthead above carries the page's h1, and each decade is an h2
+    section inside the partial.
+    {% endcomment %}
     <p class="text-muted">Browse the archive by decade.</p>
     {% include "newsletters/_partials/decade_nav.html" %}
 </div>

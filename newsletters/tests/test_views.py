@@ -126,6 +126,7 @@ class TestPublicationLanding:
         director = make_member("nlv-director")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(url).status_code == 200
 
@@ -197,12 +198,42 @@ class TestPublicationLanding:
     def test_landing_keeps_current_issue_viewer(self, client, publication, make_issue):
         # The embedded PDF viewer is a hard requirement (issue #1374):
         # presentation changes must not remove it.
-        current = make_issue(headline="Holiday special")
+        make_issue(headline="Holiday special")
         response = client.get(
             reverse("newsletters:publication_landing", args=[publication.pk])
         )
         content = response.content.decode()
         assert "newsletterCurrentViewer" in content
+
+    def test_landing_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: multiline {# ... #} comments rendered into the page
+        # because Django's inline comment syntax does not span newlines.
+        # The template now uses {% comment %} blocks; pin that none of the
+        # developer-comment markers reach the response, on the richest
+        # landing-page branch (current issue with summary and PDF).
+        make_issue(
+            headline="December flying",
+            summary="<p>Month in review</p>",
+        )
+        response = client.get(
+            reverse("newsletters:publication_landing", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        content = response.content
+        # Positive controls: the populated current-issue card and its summary
+        # branch really rendered, so the absence assertions below cannot pass
+        # on an empty page or a page missing the summary branch.
+        assert b"December flying" in content
+        assert b"Month in review" in content
+        for marker in (
+            b"visual centerpiece",
+            b"Sanitized-on-save",
+            b"Viewer shown expanded",
+            b"Decade-grouped",
+        ):
+            assert marker not in content
 
     def test_landing_current_summary_precedes_viewer(
         self, client, publication, make_issue
@@ -349,7 +380,10 @@ class TestPublicationLanding:
         # years never do.
         assert "2 issues" in content
         assert "Hidden draft" not in content
-        assert "2027" not in content
+        assert (
+            reverse("newsletters:archive_year", args=[publication.pk, 2027])
+            not in content
+        )
         # Tiles link straight to the year archive pages.
         assert (
             reverse("newsletters:archive_year", args=[publication.pk, 2025]) in content
@@ -372,6 +406,20 @@ class TestIssueDetail:
         issue = make_issue()
         response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
         assert "newsletterIssueViewer" in response.content.decode()
+
+    def test_issue_detail_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: the two converted multiline inline comments on this
+        # page must not render into the response.
+        issue = make_issue(headline="December flying")
+        response = client.get(reverse("newsletters:issue_detail", args=[issue.pk]))
+        assert response.status_code == 200
+        content = response.content
+        # Positive control: the issue page really rendered its headline.
+        assert b"December flying" in content
+        for marker in (b"Masthead-lite", b"access-controlled PDF"):
+            assert marker not in content
 
     def test_masthead_renders_h2_on_issue_detail(self, client, publication, make_issue):
         # The issue page already carries its own h1, so the masthead
@@ -550,6 +598,7 @@ class TestIssueDetail:
         director = make_member("nlv-dir2")
         director.director = True
         director.save()
+        director._sync_groups()
         client.force_login(director)
         assert client.get(detail).status_code == 200
         assert client.get(pdf_url).status_code == 200
@@ -770,6 +819,22 @@ class TestArchives:
             reverse("newsletters:archive_decade", args=[publication.pk, 2020]),
         ):
             assert issue_url in client.get(url).content.decode()
+
+    def test_archive_index_does_not_leak_developer_comments(
+        self, client, publication, make_issue
+    ):
+        # Issue #1409: the converted multiline inline comment on the archive
+        # index must not render into the response.
+        make_issue()
+        response = client.get(
+            reverse("newsletters:archive_index", args=[publication.pk])
+        )
+        assert response.status_code == 200
+        content = response.content
+        # Positive control: the archive index template really rendered.
+        assert b"Browse the archive by decade" in content
+        for marker in (b"Link-only listing", b"Decade tiles replace"):
+            assert marker not in content
 
     def test_archive_year_orders_latest_edition_first(
         self, client, publication, make_issue

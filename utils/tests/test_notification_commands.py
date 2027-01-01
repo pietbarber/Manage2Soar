@@ -5,9 +5,10 @@ Tests the actual production commands: aging logsheets, late SPRs, and duty delin
 These are the commands running in production Kubernetes CronJobs.
 """
 
-from datetime import datetime, time, timedelta
+import re
+from datetime import time, timedelta
 from io import StringIO
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -22,7 +23,6 @@ from duty_roster.management.commands.notify_aging_logsheets import (
 from duty_roster.management.commands.report_duty_delinquents import (
     Command as DutyDelinquentsCommand,
 )
-from duty_roster.models import DutyAssignment
 from instructors.management.commands.notify_late_sprs import Command as LateSPRsCommand
 from instructors.models import InstructionReport
 from logsheet.models import Airfield, Flight, Logsheet
@@ -131,7 +131,7 @@ class TestAgingLogsheetsCommand(TransactionTestCase):
         # Check email content (using keyword arguments)
         subject = kwargs["subject"]
         message = kwargs["message"]
-        from_email = kwargs["from_email"]
+        kwargs["from_email"]
         recipient_list = kwargs["recipient_list"]
 
         assert "Aging Logsheet" in subject
@@ -211,8 +211,8 @@ class TestLateSPRsCommand(TransactionTestCase):
         assert spr_data[0]["escalation_level"] == "NOTICE"  # 7 days = NOTICE level
 
     def test_escalation_levels(self):
-        """Test different escalation levels based on days overdue."""
-        # Test 15-day overdue flight (should be level 2)
+        """Test different escalation levels based on days outstanding."""
+        # A flight 15 days old with no report (should be REMINDER)
         old_date = timezone.now().date() - timedelta(days=15)
         old_airfield = Airfield.objects.create(identifier="KXYZ", name="Old Field")
         old_logsheet = Logsheet.objects.create(
@@ -222,7 +222,7 @@ class TestLateSPRsCommand(TransactionTestCase):
             finalized=True,
         )
 
-        old_flight = Flight.objects.create(
+        Flight.objects.create(
             logsheet=old_logsheet,
             pilot=self.student,
             instructor=self.instructor,
@@ -580,6 +580,10 @@ class TestDutyDelinquentsCommand(TestCase):
         assert emeritus not in delinquent_members
 
 
+# The completion line of ``cleanup_old_notifications`` with nothing after it.
+COMPLETED_LAST = r"Completed cleanup_old_notifications in [\d.]+s\s*$"
+
+
 class TestCleanupNotificationsCommand(TransactionTestCase):
     """Test the old notifications cleanup command."""
 
@@ -648,7 +652,9 @@ class TestCleanupNotificationsCommand(TransactionTestCase):
         # Should identify 2 old notifications (both dismissed and undismissed)
         assert "Found 2 old notification(s)" in output
         assert "1 dismissed, 1 undismissed" in output
-        assert result == 2
+        assert "Would purge 2 notification(s)" in output
+        # The count is reported in the output; nothing is returned (#1394).
+        assert result is None
 
     def test_purges_old_notifications_only(self):
         """Test that only old notifications are deleted, recent ones preserved."""
@@ -680,20 +686,23 @@ class TestCleanupNotificationsCommand(TransactionTestCase):
         with StringIO() as mock_stdout:
             command1.stdout = mock_stdout
             # Use 40 days cutoff - should delete 65-day old notifications
-            result = command1.handle(days=40, dry_run=True, verbosity=1)
+            command1.handle(days=40, dry_run=True, verbosity=1)
+            output = mock_stdout.getvalue()
 
         # Should still find 2 old notifications (65 > 40)
-        assert result == 2
+        assert "Would purge 2 notification(s) older than 40 days" in output
 
         command2 = CleanupNotificationsCommand()
 
         with StringIO() as mock_stdout:
             command2.stdout = mock_stdout
             # Use 70 days cutoff - should delete nothing
-            result = command2.handle(days=70, dry_run=True, verbosity=1)
+            command2.handle(days=70, dry_run=True, verbosity=1)
+            output = mock_stdout.getvalue()
 
         # Should find no notifications to delete (65 < 70)
-        assert result == 0
+        assert "No old notifications found to purge" in output
+        assert "Would purge" not in output
 
     def test_handles_no_old_notifications(self):
         """Test behavior when no old notifications exist."""
@@ -711,7 +720,7 @@ class TestCleanupNotificationsCommand(TransactionTestCase):
             output = mock_stdout.getvalue()
 
         assert "No old notifications found to purge" in output
-        assert result == 0
+        assert result is None
 
     def test_dry_run_does_not_delete(self):
         """Test that dry run mode does not actually delete notifications."""
@@ -737,6 +746,60 @@ class TestCleanupNotificationsCommand(TransactionTestCase):
         # Both old notifications should be gone regardless of dismissed status
         assert not Notification.objects.filter(pk=self.old_dismissed.pk).exists()
         assert not Notification.objects.filter(pk=self.old_undismissed.pk).exists()
+
+    def test_purge_through_call_command_exits_cleanly(self):
+        """A run that purges something finishes without an error (#1394).
+
+        Django writes whatever ``handle`` returns to stdout, so this has to
+        go through ``call_command``; calling ``handle`` directly skips that.
+        """
+        out = StringIO()
+
+        result = call_command("cleanup_old_notifications", stdout=out)
+
+        assert result is None
+        assert Notification.objects.count() == 2
+        output = out.getvalue()
+        assert "Successfully purged 2 notification(s)" in output
+        assert "Completed cleanup_old_notifications" in output
+        # The last thing written is the completion line, not a bare count.
+        assert re.search(COMPLETED_LAST, output)
+
+    def test_purge_from_the_command_line_exits_cleanly(self):
+        """The same with Django's own output wrapper, as ``manage.py`` uses.
+
+        With no ``stdout`` option the return value goes to Django's
+        ``OutputWrapper``, which failed differently on a count
+        (``AttributeError``, not the ``TypeError`` a ``StringIO`` gives).
+        """
+        with patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+            result = call_command("cleanup_old_notifications")
+
+        assert result is None
+        assert Notification.objects.count() == 2
+        assert re.search(COMPLETED_LAST, mock_stdout.getvalue())
+
+    def test_dry_run_through_call_command_exits_cleanly(self):
+        """A dry run with something to purge finishes without an error (#1394)."""
+        out = StringIO()
+
+        result = call_command("cleanup_old_notifications", dry_run=True, stdout=out)
+
+        assert result is None
+        assert Notification.objects.count() == 4
+        output = out.getvalue()
+        assert "Would purge 2 notification(s)" in output
+        assert re.search(COMPLETED_LAST, output)
+
+    def test_nothing_to_purge_through_call_command_exits_cleanly(self):
+        """A run with nothing old enough finishes without an error."""
+        out = StringIO()
+
+        result = call_command("cleanup_old_notifications", days=70, stdout=out)
+
+        assert result is None
+        assert Notification.objects.count() == 4
+        assert "No old notifications found to purge" in out.getvalue()
 
 
 class TestCronJobIntegration(TransactionTestCase):
@@ -772,7 +835,7 @@ class TestCronJobIntegration(TransactionTestCase):
     def test_distributed_locking_prevents_overlap(self):
         """Test that distributed locking prevents overlapping executions."""
         # Create lock for aging logsheets command
-        lock = CronJobLock.objects.create(
+        CronJobLock.objects.create(
             job_name="notify_aging_logsheets",
             locked_by="test-pod-123",
             locked_at=timezone.now(),
@@ -838,7 +901,7 @@ class TestNotificationDedupe(TransactionTestCase):
         Notification.objects.create(
             user=member, message="Other important notice", url="/other/"
         )
-        count_before = Notification.objects.filter(user=member).count()
+        Notification.objects.filter(user=member).count()
 
         # Also create aging notifications to dedupe
         self._create_aging_notifications(member, count=2)

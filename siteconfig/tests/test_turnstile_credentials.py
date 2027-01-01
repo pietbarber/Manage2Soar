@@ -308,6 +308,7 @@ def test_legacy_secret_migration_encrypts_without_storing_plaintext(capfd):
         (TEST_SECRET, ""),
         (TEST_SECRET, "not-a-valid-fernet-key"),
     ],
+    ids=["missing-secret", "missing-key", "invalid-key"],
 )
 def test_legacy_secret_migration_leaves_credential_untouched_when_unavailable(
     legacy_secret, encryption_key
@@ -513,8 +514,9 @@ def test_system_check_passes_when_the_key_is_unset():
     # flow fails closed at runtime with a safe message.
     from siteconfig.checks import check_turnstile_encryption_key
 
-    with _crypto_settings(key=""), override_settings(
-        CLOUDFLARE_TURNSTILE_SECRET_KEY=""
+    with (
+        _crypto_settings(key=""),
+        override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=""),
     ):
         assert check_turnstile_encryption_key(None) == []
 
@@ -531,8 +533,9 @@ def test_system_check_warns_when_legacy_secret_has_no_encryption_key():
         check_turnstile_encryption_key,
     )
 
-    with _crypto_settings(key=""), override_settings(
-        CLOUDFLARE_TURNSTILE_SECRET_KEY=TEST_SECRET
+    with (
+        _crypto_settings(key=""),
+        override_settings(CLOUDFLARE_TURNSTILE_SECRET_KEY=TEST_SECRET),
     ):
         results = check_turnstile_encryption_key(None)
 

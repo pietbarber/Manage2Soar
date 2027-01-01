@@ -17,7 +17,9 @@ from unittest.mock import patch
 import pytest
 from django.core import mail
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import override_settings
+from django.utils import timezone
 
 from duty_roster.models import (
     DutyAssignment,
@@ -28,6 +30,7 @@ from duty_roster.models import (
 from logsheet.models import Glider, MaintenanceDeadline, MaintenanceIssue, Towplane
 from members.models import Member
 from siteconfig.models import SiteConfiguration
+from utils.models import CronJobLock
 
 
 @pytest.fixture
@@ -128,6 +131,31 @@ def towplane(db):
         n_number="N54321",
         name="Test Towplane",
     )
+
+
+@pytest.mark.django_db
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    EMAIL_DEV_MODE=False,
+    DEFAULT_FROM_EMAIL="noreply@example.com",
+)
+def test_preop_does_not_send_while_locked_or_in_dry_run(
+    site_config, duty_assignment, tomorrow
+):
+    CronJobLock.objects.create(
+        job_name="send_duty_preop_emails",
+        locked_by="another-worker",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    with pytest.raises(CommandError, match="lock is held by another-worker"):
+        call_command("send_duty_preop_emails", date=tomorrow.isoformat())
+
+    out = StringIO()
+    call_command(
+        "send_duty_preop_emails", date=tomorrow.isoformat(), dry_run=True, stdout=out
+    )
+    assert "Would send" in out.getvalue()
+    assert not mail.outbox
 
 
 @pytest.mark.django_db
@@ -555,7 +583,20 @@ class TestSendDutyPreopEmails:
         # In dev mode, email goes to dev address
         assert email.to == ["dev@example.com"]
         # Subject includes dev mode indicator
-        assert "[DEV MODE]" in email.subject
+        assert email.subject.count("[DEV MODE]") == 1
+        assert any(
+            "(TO: john@example.com)" in message.subject for message in mail.outbox
+        )
+
+    @override_settings(EMAIL_DEV_MODE=True, EMAIL_DEV_MODE_REDIRECT_TO="")
+    def test_dev_mode_without_redirect_skips_delivery(
+        self, site_config, duty_assignment, tomorrow, mailoutbox
+    ):
+        errors = StringIO()
+        call_command("send_duty_preop_emails", date=tomorrow.isoformat(), stderr=errors)
+
+        assert not mailoutbox
+        assert "Skipping pre-op emails" in errors.getvalue()
 
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",

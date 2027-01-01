@@ -304,7 +304,8 @@ def test_sign_view_allows_webmaster_only_for_allowlisted_host(
     )
     user.webmaster = True
     user.set_password("password")
-    user.save(update_fields=["password"])
+    user.save(update_fields=["password", "webmaster"])
+    user._sync_groups()
     allowed_request = RequestFactory().get(
         reverse("cms:external_pdf_sign"), {"url": ALLOWED_URL}
     )

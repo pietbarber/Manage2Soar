@@ -4,10 +4,12 @@ from decimal import Decimal
 from io import StringIO
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.contrib.messages import get_messages
 from django.urls import reverse
 
 from billing.models import LedgerEntry
+from billing.permissions import has_billing_access
 from billing.services import (
     get_balance,
     post_guest_payment_pending,
@@ -26,13 +28,31 @@ def member(db):
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="billing-view-treasurer",
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
+
+
+def test_billing_access_grant_and_revocation_with_legacy_flag(db):
+    treasurer = Member.objects.create_user(
+        username="billing-grant-revoke",
+        treasurer=True,
+        membership_status="Full Member",
+    )
+    permission = Permission.objects.get(
+        content_type__app_label="billing", codename="can_manage_billing"
+    )
+    treasurer.user_permissions.add(permission)
+    assert has_billing_access(treasurer)
+    treasurer.user_permissions.remove(permission)
+    treasurer = Member.objects.get(pk=treasurer.pk)
+    assert not has_billing_access(treasurer)
 
 
 def test_ledger_list_requires_treasurer(client, member, treasurer):

@@ -31,6 +31,8 @@ from billing.ledger_forms import (
     JournalHeaderForm,
     JournalLineFormSet,
     MemberPaidExpenseForm,
+    MemberReimbursementForm,
+    MemberTransferForm,
     ReverseJournalForm,
     TransferForm,
 )
@@ -50,11 +52,14 @@ from billing.ledger_services import (
     post_income,
     post_journal_entry,
     post_member_paid_expense,
+    post_member_reimbursement,
+    post_member_transfer,
     reverse_journal_entry,
     verify_books,
 )
-from billing.models import Account, JournalEntry, JournalLine
-from billing.services import member_label
+from billing.models import Account, JournalEntry, JournalLine, Ledger
+from billing.services import get_balance, member_label
+from members.models import Member
 from siteconfig.timezone_utils import get_club_today
 from utils.csv import sanitize_csv_cell
 
@@ -329,6 +334,40 @@ def account_edit(request, account_id=None):
     )
 
 
+# Largest BigAutoField primary key: a bigger number can't be a member, so
+# skip the lookup rather than rely on the database to find nothing.
+MAX_PK = 2**63 - 1
+
+
+def _reimbursement_initial(request):
+    """Prefill the member, and their credit as the amount, from ``?member=``.
+
+    The member ledger page links here this way.
+    """
+    try:
+        member_id = int(request.GET.get("member", ""))
+    except ValueError:  # Not a number, including digit-like "²".
+        return {}
+    if not 0 < member_id <= MAX_PK:
+        return {}
+    member = Member.objects.filter(pk=member_id).first()
+    if member is None:
+        return {}
+    initial = {"member": member.pk}
+    ledger = Ledger.objects.filter(member=member).first()
+    balance = get_balance(ledger) if ledger else Decimal("0")
+    if balance < 0:
+        initial["amount"] = -balance
+    return initial
+
+
+def _without_confirmation(data):
+    """Form data minus the overdraw warning's own fields."""
+    return {
+        k: v for k, v in data.items() if k not in {"confirm_overdraw", "overdraw_token"}
+    }
+
+
 ENTRY_FORMS = {
     "expense": {
         "form": ExpenseForm,
@@ -344,6 +383,28 @@ ENTRY_FORMS = {
             "behalf of the Club"
         ),
         "post": lambda actor, data: post_member_paid_expense(actor=actor, **data),
+    },
+    "member_reimbursement": {
+        "form": MemberReimbursementForm,
+        "title": "Reimburse a member",
+        "help": (
+            "Cash paid back directly to a club member from their account balance."
+        ),
+        "initial": _reimbursement_initial,
+        "post": lambda actor, data: post_member_reimbursement(
+            actor=actor, **_without_confirmation(data)
+        ),
+    },
+    "member_transfer": {
+        "form": MemberTransferForm,
+        "title": "Transfer between members",
+        "help": (
+            "Move money from one member's account balance to another's. No cash "
+            "moves, and the club's income and expenses don't change."
+        ),
+        "post": lambda actor, data: post_member_transfer(
+            actor=actor, **_without_confirmation(data)
+        ),
     },
     "income": {
         "form": IncomeForm,
@@ -362,12 +423,13 @@ ENTRY_FORMS = {
 
 def _record_entry(request, kind):
     config = ENTRY_FORMS[kind]
-    form = config["form"](request.POST or None)
+    initial = config["initial"](request) if "initial" in config else {}
+    form = config["form"](request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         try:
             entry = config["post"](request.user, form.cleaned_data)
         except ValidationError as exc:
-            form.add_error(None, exc.messages)
+            form.add_post_error(exc)
         else:
             messages.success(request, f"Posted journal entry #{entry.pk}.")
             return redirect("billing:journal_detail", entry_id=entry.pk)
@@ -395,6 +457,18 @@ def record_expense(request):
 @books_started_required
 def record_member_expense(request):
     return _record_entry(request, "member_expense")
+
+
+@club_books_view
+@books_started_required
+def record_member_reimbursement(request):
+    return _record_entry(request, "member_reimbursement")
+
+
+@club_books_view
+@books_started_required
+def record_member_transfer(request):
+    return _record_entry(request, "member_transfer")
 
 
 @club_books_view
@@ -501,7 +575,10 @@ def go_live_setup(request):
 def journal_detail(request, entry_id):
     entry = get_object_or_404(
         JournalEntry.objects.select_related(
-            "created_by", "reverses", "member_entry__ledger__member"
+            "created_by",
+            "reverses",
+            "member_entry__ledger__member",
+            "counterpart_entry__ledger__member",
         ),
         pk=entry_id,
     )

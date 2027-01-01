@@ -57,12 +57,7 @@ class DutyRosterMessageAdmin(AdminHelperMixin, admin.ModelAdmin):
 
     def has_add_permission(self, request):
         """Prevent creating multiple instances (singleton pattern)."""
-        # Only allow add if no instance exists
-        return not self.model.objects.exists()
-
-    def has_delete_permission(self, request, obj=None):
-        """Allow deletion to reset the message."""
-        return True
+        return super().has_add_permission(request) and not self.model.objects.exists()
 
 
 @admin.register(MemberBlackout)

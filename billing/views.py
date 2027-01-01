@@ -34,6 +34,7 @@ from billing.forms import (
     OpeningBalanceOverrideForm,
     ReverseEntryForm,
 )
+from billing.ledger_forms import MemberReimbursementForm
 from billing.ledger_services import member_books_live
 from billing.models import BillingPeriod, Ledger, LedgerEntry
 from billing.periods import (
@@ -65,7 +66,9 @@ def treasurer_required(view_func):
         if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path())
         if not has_billing_access(request.user):
-            return HttpResponseForbidden("Treasurer access is required.")
+            return HttpResponseForbidden(
+                "Billing management permission (billing.can_manage_billing) is required."
+            )
         return view_func(request, *args, **kwargs)
 
     return wrapper
@@ -271,6 +274,12 @@ def billing_period_detail(request, period_id):
     )
 
 
+def _reimbursable(member):
+    """True if the reimbursement form would accept this member."""
+    choices = MemberReimbursementForm().fields["member"].queryset
+    return choices.filter(pk=member.pk).exists()
+
+
 @billing_app_required
 @treasurer_required
 def ledger_detail(request, member_id):
@@ -298,6 +307,7 @@ def ledger_detail(request, member_id):
         "override_form": OpeningBalanceOverrideForm(),
         "balance": get_balance(ledger) if ledger else 0,
         "remittance_form": GuestRemittanceForm() if club_books else None,
+        "can_reimburse": club_books and _reimbursable(member),
     }
 
     if request.method == "POST":

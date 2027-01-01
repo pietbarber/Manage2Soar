@@ -142,6 +142,7 @@ def test_can_issue_ticket_context_allows_superuser_with_non_active_membership(
         is_staff=True,
         treasurer=True,
     )
+    super_treasurer._sync_groups()
 
     client.force_login(super_treasurer)
     response = client.get(reverse("logsheet:index"))

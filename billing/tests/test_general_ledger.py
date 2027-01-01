@@ -39,13 +39,15 @@ def club_books(enable_club_accounting):
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="gl-treasurer",
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 @pytest.fixture
@@ -200,7 +202,7 @@ def test_only_receivables_lines_name_a_member(treasurer, member, checking):
 
 
 def test_non_treasurer_cannot_post(member, checking):
-    with pytest.raises(ValidationError, match="treasurers and superusers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         post_expense(
             actor=member,
             date=today(),
@@ -396,13 +398,16 @@ def test_journal_entries_cannot_be_created_outside_the_service(treasurer):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_database_triggers_block_journal_updates_and_deletes(books_started):
+def test_database_triggers_block_journal_updates_and_deletes(
+    books_started, seeded_treasurer_group
+):
     treasurer = Member.objects.create_user(
         username="gl-trigger-treasurer",
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
     )
+    treasurer.groups.add(seeded_treasurer_group)
     checking = Account.objects.create(
         code="105", name="Trigger Checking", type=Account.Type.ASSET, is_cash=True
     )
@@ -758,7 +763,7 @@ def test_entries_wait_for_finances_setup(treasurer, checking):
 
 
 def test_go_live_requires_treasurer(member):
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         go_live(actor=member, start_date=today(), rows=[bank(amount="10")])
 
 
@@ -864,5 +869,5 @@ def test_member_paid_expense_requires_expense_and_treasurer(
             amount="10",
             memo="Wrong category",
         )
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         member_paid_rent(member, member)

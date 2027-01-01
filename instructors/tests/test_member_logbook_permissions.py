@@ -26,7 +26,7 @@ def _ensure_full_member_status():
 
 
 def _make_member(username, instructor=False, glider_rating="student"):
-    return Member.objects.create_user(
+    member = Member.objects.create_user(
         username=username,
         password="password",
         membership_status="Full Member",
@@ -34,6 +34,9 @@ def _make_member(username, instructor=False, glider_rating="student"):
         glider_rating=glider_rating,
         email=f"{username}@example.com",
     )
+    if instructor:
+        member._sync_groups()
+    return member
 
 
 def _parse_foreflight_flights_rows(csv_text):

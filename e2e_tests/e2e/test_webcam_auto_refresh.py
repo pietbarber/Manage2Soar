@@ -189,7 +189,7 @@ class TestWebcamNavLink(DjangoPlaywrightTestCase):
     def test_nav_link_visible_when_configured(self):
         """📷 Webcam nav link appears for authenticated members when URL is set."""
         _make_siteconfig(webcam_url=_INVALID_URL)
-        member = self.create_test_member(username="nav_test_user")
+        self.create_test_member(username="nav_test_user")
         self.login(username="nav_test_user")
 
         # Navigate to any member page so the nav is rendered.
@@ -201,7 +201,7 @@ class TestWebcamNavLink(DjangoPlaywrightTestCase):
     def test_nav_link_hidden_when_not_configured(self):
         """📷 Webcam nav link is absent when webcam_snapshot_url is blank."""
         _make_siteconfig(webcam_url="")
-        member = self.create_test_member(username="nav_blank_user")
+        self.create_test_member(username="nav_blank_user")
         self.login(username="nav_blank_user")
 
         self.page.goto(f"{self.live_server_url}/")

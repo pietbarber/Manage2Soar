@@ -20,7 +20,7 @@
         {% endif %}
         {% if entry.payee %}<dt class="col-sm-3">Payee</dt><dd class="col-sm-9">{{ entry.payee }}</dd>{% endif %}
         {% if entry.reference %}<dt class="col-sm-3">Reference</dt><dd class="col-sm-9">{{ entry.reference }}</dd>{% endif %}
-        {% if entry.member_entry %}<dt class="col-sm-3">Member ledger</dt><dd class="col-sm-9"><a href="{% url 'billing:ledger_detail' entry.member_entry.ledger.member_id %}">{{ entry.member_entry.ledger.member }}</a></dd>{% endif %}
+        {% if entry.member_entry %}<dt class="col-sm-3">Member ledger</dt><dd class="col-sm-9"><a href="{% url 'billing:ledger_detail' entry.member_entry.ledger.member_id %}">{{ entry.member_entry.ledger.member }}</a>{% if entry.counterpart_entry %} and <a href="{% url 'billing:ledger_detail' entry.counterpart_entry.ledger.member_id %}">{{ entry.counterpart_entry.ledger.member }}</a>{% endif %}</dd>{% endif %}
         {% if entry.internal_note %}<dt class="col-sm-3">Internal note</dt><dd class="col-sm-9">{{ entry.internal_note|linebreaksbr }}</dd>{% endif %}
         <dt class="col-sm-3">Posted by</dt><dd class="col-sm-9">{{ entry.created_by|member_name }} on {{ entry.created_at|date:"Y-m-d H:i" }}</dd>
         {% if entry.reverses %}<dt class="col-sm-3">Reverses</dt><dd class="col-sm-9"><a href="{% url 'billing:journal_detail' entry.reverses.pk %}">#{{ entry.reverses.pk }} {{ entry.reverses.memo }}</a></dd>{% endif %}
@@ -45,7 +45,11 @@
     </table>
   </div>
 
-  {% if entry.member_entry and not reversal %}
+  {% if entry.counterpart_entry %}
+  {% if not reversal and not entry.reverses %}
+  <p class="small text-muted">This entry mirrors a transfer between two member ledgers. To undo it, reverse it from either member's ledger; both sides are reversed together.</p>
+  {% endif %}
+  {% elif entry.member_entry and not reversal %}
   <p class="small text-muted">This entry mirrors a member ledger entry. To undo it, reverse it from <a href="{% url 'billing:ledger_detail' entry.member_entry.ledger.member_id %}">{{ entry.member_entry.ledger.member }}'s ledger</a>.</p>
   {% endif %}
   {% if can_reverse %}

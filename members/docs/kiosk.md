@@ -113,4 +113,4 @@ Combined and SHA-256 hashed for storage.
 
 ## See Also
 
-- [Issue #364 Resolution](../../docs/resolved-issues/issue-364-kiosk-authentication.md)
+- [Issue #364](https://github.com/pietbarber/Manage2Soar/issues/364)

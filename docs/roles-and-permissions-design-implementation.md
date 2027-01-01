@@ -1,7 +1,6 @@
-# Roles, Permissions, and Qualifications: Design and Implementation Handoff
+# Roles, Permissions, and Qualifications: Design and Implementation
 
-This document is the detailed design/context handoff for future sessions working
-on the proposed authorization changes. The shorter maintainer-facing overview is
+This document describes the proposed authorization model. A shorter overview is
 in [`roles-and-permissions-proposal.md`](roles-and-permissions-proposal.md).
 
 For the current branch's implementation status and remaining gaps, see
@@ -496,7 +495,7 @@ These do not reopen the agreed semantics; resolve them before or during Phase 1:
 5. Any protected permissions or prohibited combinations for custom roles.
 6. Final admin navigation/layout after the workflow design is reviewed.
 
-## 12. Codebase entry points for a new session
+## 12. Codebase entry points
 
 - `members/models.py`: Member flags, `is_staff` derivation, Group synchronization.
 - `members/migrations/0021_setup_all_group_permissions.py`: canonical Group

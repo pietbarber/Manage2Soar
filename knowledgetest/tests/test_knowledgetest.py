@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core import mail
 from django.shortcuts import resolve_url
 from django.test import Client, TestCase, override_settings
@@ -336,8 +337,13 @@ class WrittenTestDeleteTests(TestCase):
             username="staff", password="pass", membership_status="Full Member"
         )
         staff_user.is_staff = True
-        staff_user.is_superuser = True  # This ensures active_member_required passes
         staff_user.save()
+        staff_user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="knowledgetest",
+                codename="delete_any_written_test_attempt",
+            )
+        )
 
         self.client.login(username="staff", password="pass")
         url = reverse("knowledgetest:quiz-attempt-delete", args=[self.attempt.pk])
@@ -393,7 +399,7 @@ class WrittenTestDeleteTests(TestCase):
         new_student.membership_status = "Student Member"
         new_student.save()
 
-        assignment = WrittenTestAssignment.objects.create(
+        WrittenTestAssignment.objects.create(
             template=self.tmpl,
             student=new_student,
             instructor=self.instructor,
@@ -415,7 +421,7 @@ class WrittenTestDeleteTests(TestCase):
             "answers": json.dumps({"1": "A"}),
             "attempt_pk": attempt.pk,
         }
-        response = self.client.post(submit_url, payload)
+        self.client.post(submit_url, payload)
 
         # Check that attempt was created
         attempt = WrittenTestAttempt.objects.get(student=new_student)
@@ -952,6 +958,25 @@ class InstructorRecentTestsViewTests(TestCase):
 
         self.client.login(username="recent-instructor", password="pass")
 
+    def test_recent_viewer_cannot_delete_unrelated_pending_assignment(self):
+        viewer = User.objects.create_user(
+            username="recent-viewer", membership_status="Full Member"
+        )
+        viewer.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="knowledgetest",
+                codename="view_recent_written_tests",
+            )
+        )
+        self.client.force_login(viewer)
+        response = self.client.get(reverse("knowledgetest:instructor-recent-tests"))
+        self.assertNotContains(
+            response,
+            reverse(
+                "knowledgetest:assignment-delete", args=[self.pending_assignment.pk]
+            ),
+        )
+
     def test_instructor_recent_context_includes_pending_assignment_metrics(self):
         response = self.client.get(reverse("knowledgetest:instructor-recent-tests"))
         self.assertEqual(response.status_code, 200)
@@ -1182,8 +1207,13 @@ class WrittenTestAssignmentDeleteTests(TestCase):
             username="staff-test",
             password="pass",
             is_staff=True,
-            is_superuser=True,
             membership_status="Full Member",
+        )
+        self.staff_user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="knowledgetest",
+                codename="delete_any_pending_written_test_assignment",
+            )
         )
         self.student = User.objects.create_user(
             username="student-delete", password="pass"

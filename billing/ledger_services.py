@@ -16,7 +16,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 
-from billing.exceptions import ClubAccountingDisabledError
+from billing.exceptions import ClubAccountingDisabledError, OverdrawNotConfirmed
 from billing.models import (
     Account,
     BillingPeriod,
@@ -239,6 +239,7 @@ def post_journal_entry(
     source=JournalEntry.Source.MANUAL,
     source_key=None,
     member_entry=None,
+    counterpart_entry=None,
     reverses=None,
     allow_receivables=False,
     allow_automatic_cutoff=False,
@@ -290,6 +291,7 @@ def post_journal_entry(
         source=source,
         source_key=source_key,
         member_entry=member_entry,
+        counterpart_entry=counterpart_entry,
         reverses=reverses,
         created_by=actor,
     )
@@ -394,6 +396,177 @@ def post_member_paid_expense(
     return JournalEntry.objects.get(member_entry=member_entry)
 
 
+def member_balance_after_debit(member, amount):
+    """The member's balance once ``amount`` is taken out of their account.
+
+    Positive means the member owes the club; negative means the club still
+    owes the member. Forms use it for an early warning; the binding check is
+    the one ``_require_confirmed_overdraw`` makes under the books lock.
+    """
+    from billing.models import Ledger
+    from billing.services import get_balance
+
+    ledger = Ledger.objects.filter(member=member).first()
+    balance = get_balance(ledger) if ledger else ZERO
+    return balance + _money(amount)
+
+
+def _require_confirmed_overdraw(member, amount, confirmed_balance_after):
+    """Refuse to leave the member owing the club unless that was confirmed.
+
+    Call it with the books lock held, so the balance can't change before the
+    entry posts.
+    """
+    after = member_balance_after_debit(member, amount)
+    if after > 0 and after != confirmed_balance_after:
+        raise OverdrawNotConfirmed(
+            member=member,
+            amount=amount,
+            balance_before=after - amount,
+            balance_after=after,
+        )
+
+
+@transaction.atomic
+def post_member_reimbursement(
+    *,
+    actor,
+    date,
+    member,
+    paid_from,
+    amount,
+    memo,
+    reference="",
+    internal_note="",
+    confirmed_balance_after=None,
+):
+    """Record cash the club paid a member out of their account balance.
+
+    The member's ledger is debited (the club owes them less, or they owe
+    more) and the books debit Member Receivables for that member against the
+    bank or cash account the money left. Both post together; reverse it from
+    the member's ledger.
+
+    Paying out more than the member's credit is allowed only when
+    ``confirmed_balance_after`` equals the balance the payout would leave.
+    That balance is read after taking the books lock, which ``post_entry``
+    and the other ``billing.services`` writers take first (see
+    ``_lock_books``), so a charge or another payout can't slip in between
+    the check and the posting.
+
+    Raises:
+        OverdrawNotConfirmed: The member would owe the club and the treasurer
+            did not confirm this exact balance, including when the balance
+            changed after they confirmed.
+        ValidationError: Club accounting is off
+            (``ClubAccountingDisabledError``), Finances Setup isn't done,
+            ``paid_from`` isn't a cash or bank account, the memo is blank,
+            the actor lacks billing access, or the date is in the future.
+    """
+    from billing.services import post_entry
+
+    _require_club_accounting()
+    require_manual_transaction_access(actor)
+    if not member_books_live():
+        raise ValidationError(
+            "Finish Finances Setup before recording member reimbursements."
+        )
+    if not paid_from.is_cash:
+        raise ValidationError(
+            "Reimbursements must be paid from a cash or bank account."
+        )
+    memo = require_audit_text(memo, "memo")
+    lock_books()
+    amount = _money(amount)
+    _require_confirmed_overdraw(member, amount, confirmed_balance_after)
+    member_entry = post_entry(
+        member=member,
+        actor=actor,
+        kind=LedgerEntry.Kind.REIMBURSEMENT,
+        effect=LedgerEntry.Effect.DEBIT,
+        amount=amount,
+        effective_date=date,
+        description=memo,
+        internal_note=(internal_note or "").strip()
+        or f"Reimbursed from {paid_from.name}.",
+        book_account=paid_from,
+        book_reference=reference,
+    )
+    return JournalEntry.objects.get(member_entry=member_entry)
+
+
+@transaction.atomic
+def post_member_transfer(
+    *,
+    actor,
+    date,
+    from_member,
+    to_member,
+    amount,
+    memo,
+    internal_note="",
+    confirmed_balance_after=None,
+):
+    """Move money from one member's account balance to another's.
+
+    The first member's ledger is debited and the second's credited. The books
+    get one journal entry, debiting Member Receivables for the first member
+    and crediting it for the second, so no other account changes. All of it
+    posts together; reversing either member's entry reverses both.
+
+    Leaving ``from_member`` owing the club needs ``confirmed_balance_after``,
+    as in ``post_member_reimbursement``.
+
+    Raises:
+        OverdrawNotConfirmed: ``from_member`` would owe the club and the
+            treasurer did not confirm this exact balance.
+        ValidationError: Club accounting is off
+            (``ClubAccountingDisabledError``), Finances Setup isn't done, both
+            members are the same, the memo is blank, the actor lacks billing
+            access, or the date is in the future.
+    """
+    from billing.services import post_entry
+
+    _require_club_accounting()
+    require_manual_transaction_access(actor)
+    # Lock before checking: with Club Finances switched off in between, both
+    # halves would save with no journal entry to link them.
+    lock_books()
+    if not member_books_live():
+        raise ValidationError(
+            "Finish Finances Setup before recording member transfers."
+        )
+    if from_member.pk == to_member.pk:
+        raise ValidationError("Choose two different members.")
+    memo = require_audit_text(memo, "memo")
+    amount = _money(amount)
+    _require_confirmed_overdraw(from_member, amount, confirmed_balance_after)
+    from_label, to_label = member_label(from_member), member_label(to_member)
+    shared = {
+        "actor": actor,
+        "kind": LedgerEntry.Kind.MEMBER_TRANSFER,
+        "amount": amount,
+        "effective_date": date,
+        "internal_note": (internal_note or "").strip()
+        or f"Transferred from {from_label} to {to_label}.",
+        "post_to_books": False,
+    }
+    max_length = LedgerEntry._meta.get_field("member_description").max_length
+    sent = post_entry(
+        member=from_member,
+        effect=LedgerEntry.Effect.DEBIT,
+        description=f"Transfer to {to_label}: {memo}"[:max_length],
+        **shared,
+    )
+    received = post_entry(
+        member=to_member,
+        effect=LedgerEntry.Effect.CREDIT,
+        description=f"Transfer from {from_label}: {memo}"[:max_length],
+        **shared,
+    )
+    return post_member_entry(sent, actor=actor, counterpart=received)
+
+
 def member_books_live():
     """True once member-ledger entries post to the books.
 
@@ -404,13 +577,17 @@ def member_books_live():
 
 
 # Where each kind of member entry lands when the treasurer doesn't choose.
-# Flight charges split across tow, rental and instruction revenue instead.
+# Flight charges split across tow, rental and instruction revenue instead, and
+# a member transfer has no other side: both its lines are Member Receivables.
 DEFAULT_OFFSET_ROLES = {
     LedgerEntry.Kind.MISC_CHARGE: Account.Role.DEFAULT_CHARGE_REVENUE,
     LedgerEntry.Kind.MANUAL_CHARGE: Account.Role.DEFAULT_CHARGE_REVENUE,
     LedgerEntry.Kind.GUEST_PAYMENT_PENDING: Account.Role.GUEST_FLIGHT_REVENUE,
     LedgerEntry.Kind.PAYMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.GUEST_REMITTANCE: Account.Role.UNDEPOSITED_FUNDS,
+    # Reimbursements always name the account paid from; this default only
+    # applies if the books re-post one without it (sync_member_books).
+    LedgerEntry.Kind.REIMBURSEMENT: Account.Role.UNDEPOSITED_FUNDS,
     LedgerEntry.Kind.CREDIT: Account.Role.MEMBER_CREDITS,
     LedgerEntry.Kind.OPENING_BALANCE: Account.Role.GENERAL_FUND,
 }
@@ -419,7 +596,11 @@ FLIGHT_REVENUE_ROLES = (
     ("rental_amount", Account.Role.RENTAL_REVENUE),
     ("instruction_amount", Account.Role.INSTRUCTION_REVENUE),
 )
-CASH_KINDS = {LedgerEntry.Kind.PAYMENT, LedgerEntry.Kind.GUEST_REMITTANCE}
+CASH_KINDS = {
+    LedgerEntry.Kind.PAYMENT,
+    LedgerEntry.Kind.GUEST_REMITTANCE,
+    LedgerEntry.Kind.REIMBURSEMENT,
+}
 
 
 def _is_opening_adjustment(entry):
@@ -438,7 +619,9 @@ def check_member_offset_account(kind, account):
         raise ValidationError(f"{account} is inactive.")
     if kind in CASH_KINDS:
         if not account.is_cash:
-            raise ValidationError("Payments must go to a cash or bank account.")
+            raise ValidationError(
+                "Payments and reimbursements use a cash or bank account."
+            )
     elif kind == LedgerEntry.Kind.CREDIT:
         if account.type not in {Account.Type.EXPENSE, Account.Type.INCOME}:
             raise ValidationError("Credits come from an expense or income account.")
@@ -449,11 +632,22 @@ def check_member_offset_account(kind, account):
         raise ValidationError("This kind of entry always uses its default account.")
 
 
-def member_entry_lines(entry, account=None):
-    """The journal lines for one member-ledger entry (not a reversal)."""
+def member_entry_lines(entry, account=None, counterpart=None):
+    """The journal lines for one member-ledger entry (not a reversal).
+
+    ``counterpart`` is the receiving member's entry when ``entry`` is the
+    sending half of a transfer.
+    """
     receivables = get_role_account(Account.Role.MEMBER_RECEIVABLES)
     member = entry.ledger.member
     amount = entry.amount
+    if entry.kind == LedgerEntry.Kind.MEMBER_TRANSFER:
+        if counterpart is None:
+            raise ValidationError("A transfer needs both members' entries.")
+        return [
+            Line(account=receivables, debit=amount, member=member),
+            Line(account=receivables, credit=amount, member=counterpart.ledger.member),
+        ]
     if account is None and _is_opening_adjustment(entry):
         account = get_role_account(Account.Role.GENERAL_FUND)
     if entry.effect == LedgerEntry.Effect.DEBIT:
@@ -480,7 +674,13 @@ def member_entry_lines(entry, account=None):
 
 @transaction.atomic
 def post_member_entry(
-    entry, *, actor, account=None, reference="", allow_automatic_cutoff=False
+    entry,
+    *,
+    actor,
+    account=None,
+    reference="",
+    allow_automatic_cutoff=False,
+    counterpart=None,
 ):
     """Post the club-books side of a member-ledger entry.
 
@@ -488,11 +688,17 @@ def post_member_entry(
     (a late logsheet, say) posts on the start date. Reversals mirror the
     original's journal entry; if the original was folded into the opening
     entry, they mirror its default accounts instead.
+
+    A member transfer posts once for both halves: pass the sending entry, with
+    the receiving one as ``counterpart``. Its reversal also posts once,
+    whichever half's reversal is passed.
     """
     if not member_books_live():
         return None
     lock_books()
-    existing = JournalEntry.objects.filter(member_entry=entry).first()
+    existing = JournalEntry.objects.filter(
+        Q(member_entry=entry) | Q(counterpart_entry=entry)
+    ).first()
     if existing:
         return existing
     if not member_entries_missing_from_books().filter(pk=entry.pk).exists():
@@ -509,14 +715,20 @@ def post_member_entry(
             "posted on the books' start date."
         ).strip()
     if entry.kind == LedgerEntry.Kind.REVERSAL:
-        original = JournalEntry.objects.filter(member_entry=entry.reverses).first()
+        original = JournalEntry.objects.filter(
+            Q(member_entry=entry.reverses) | Q(counterpart_entry=entry.reverses)
+        ).first()
         if original:
+            if original.counterpart_entry:
+                entry = original.member_entry.reversal
+                counterpart = original.counterpart_entry.reversal
             return _post_reversal(
                 JournalEntry.objects.select_for_update().get(pk=original.pk),
                 actor=actor,
                 date=max(date, original.date),
                 reason=note or "Reversed on the member's ledger.",
                 member_entry=entry,
+                counterpart_entry=counterpart,
                 allow_automatic_cutoff=allow_automatic_cutoff,
             )
         lines = [
@@ -531,7 +743,7 @@ def post_member_entry(
     else:
         if account is not None:
             check_member_offset_account(entry.kind, account)
-        lines = member_entry_lines(entry, account)
+        lines = member_entry_lines(entry, account, counterpart)
     return post_journal_entry(
         actor=actor,
         date=date,
@@ -545,22 +757,28 @@ def post_member_entry(
         source=JournalEntry.Source.MEMBER_POSTING,
         source_key=f"member-entry:{entry.pk}",
         member_entry=entry,
+        counterpart_entry=counterpart,
         allow_receivables=True,
         allow_automatic_cutoff=allow_automatic_cutoff,
     )
+
+
+# Member entries no journal entry links to, as either half of a transfer.
+NOT_IN_BOOKS = Q(journal_entry__isnull=True, counterpart_journal_entry__isnull=True)
 
 
 def member_entries_missing_from_books():
     """Member entries the books don't account for yet, oldest first.
 
     Entries dated before the start date that existed at setup live in the
-    opening entry; everything else should have its own journal entry.
+    opening entry; everything else should be linked to a journal entry. The
+    two halves of a member transfer share one.
     """
     opening = active_opening_entry()
     if opening is None:
         return LedgerEntry.objects.none()
     return (
-        LedgerEntry.objects.filter(journal_entry__isnull=True)
+        LedgerEntry.objects.filter(NOT_IN_BOOKS)
         .exclude(effective_date__lt=opening.date, created_at__lt=opening.created_at)
         .select_related("ledger__member", "reverses")
         .order_by("id")
@@ -665,6 +883,7 @@ def _post_reversal(
     date,
     reason,
     member_entry=None,
+    counterpart_entry=None,
     allow_automatic_cutoff=False,
 ):
     if hasattr(original, "reversal"):
@@ -693,6 +912,7 @@ def _post_reversal(
         reverses=original,
         source_key=f"journal-reversal:{original.pk}",
         member_entry=member_entry,
+        counterpart_entry=counterpart_entry,
         allow_receivables=True,
         allow_automatic_cutoff=allow_automatic_cutoff,
     )
@@ -757,9 +977,7 @@ def _opening_receivables_lines(start_date):
     from members.models import Member
 
     balances = _member_ledger_totals(
-        LedgerEntry.objects.filter(
-            effective_date__lt=start_date, journal_entry__isnull=True
-        )
+        LedgerEntry.objects.filter(NOT_IN_BOOKS, effective_date__lt=start_date)
     )
     members = Member.objects.in_bulk(balances)
     receivables = get_role_account(Account.Role.MEMBER_RECEIVABLES)

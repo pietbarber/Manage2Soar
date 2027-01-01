@@ -116,14 +116,7 @@ logger = logging.getLogger(__name__)
 
 
 def _visiting_pilot_manager(user):
-    return bool(
-        user.is_authenticated
-        and (
-            getattr(user, "duty_officer", False)
-            or getattr(user, "is_staff", False)
-            or getattr(user, "is_superuser", False)
-        )
-    )
+    return user.has_perm("members.can_manage_visiting_pilots")
 
 
 EMAIL_CHANGE_TOKEN_MAX_AGE = 60 * 60 * 24
@@ -323,7 +316,6 @@ def member_view(request, member_id):
     member = get_object_or_404(Member, pk=member_id)
     is_self = request.user == member
     kiosk_session = is_kiosk_session(request)
-    can_edit = is_self or request.user.is_superuser
 
     # Decide whether to show solo/checkride buttons
     show_need_buttons = member.glider_rating not in ("private", "commercial")

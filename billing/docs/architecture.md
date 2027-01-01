@@ -120,6 +120,8 @@ Individual immutable financial transactions. Cannot be modified or deleted after
 - `opening_balance` - Initial balance for new members
 - `guest_payment_pending` - Guest flight payment awaiting collection, held on the responsible member's ledger
 - `guest_remittance` - Remittance clearing a pending guest payment
+- `reimbursement` - Money the club paid out to a member from their account balance
+- `member_transfer` - Money moved between two members' accounts: a debit for the sender and a credit for the recipient
 - `reversal` - Correction of previous entries
 
 **Effect Choices**:

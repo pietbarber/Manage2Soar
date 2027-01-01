@@ -167,7 +167,7 @@ class TowplaneLogbookPerformanceTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
 
         # Performance metrics
-        print(f"\n=== TOWPLANE LOGBOOK PERFORMANCE ===")
+        print("\n=== TOWPLANE LOGBOOK PERFORMANCE ===")
         print(f"Request time: {request_time:.4f} seconds")
         print(f"Database queries: {query_count}")
         print(
@@ -281,7 +281,7 @@ class TowplaneLogbookPerformanceTestCase(TestCase):
         queries = connection.queries
         query_sqls = [q["sql"] for q in queries]
 
-        print(f"\n=== QUERY ANALYSIS ===")
+        print("\n=== QUERY ANALYSIS ===")
         print(f"Total queries: {len(queries)}")
 
         # Count queries by table

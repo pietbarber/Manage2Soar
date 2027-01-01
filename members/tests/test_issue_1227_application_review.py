@@ -407,6 +407,10 @@ class DetailPageTests(TestCase):
             password="testpass",
             **role,
         )
+        # TestCase wraps each test in a transaction, so the role-sync
+        # on_commit callback does not run before the request below.
+        if role.get("member_manager") or role.get("director"):
+            user._sync_groups()
         self.client.force_login(user)
         return user
 
@@ -612,6 +616,8 @@ class ReviewWorkflowTests(TestCase):
             password="testpass",
             **role,
         )
+        if role.get("member_manager") or role.get("director"):
+            user._sync_groups()
         self.client.force_login(user)
         return user
 

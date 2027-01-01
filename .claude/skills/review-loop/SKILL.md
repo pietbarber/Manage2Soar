@@ -24,14 +24,7 @@ or the PR specified in $ARGUMENTS.
 - Never invoke the reviewer in STANDALONE mode.
 - Do not suppress unresolved findings merely because
   they were reported in an earlier iteration.
-  - Continue automatically between review and remediation
-  rounds without waiting for user confirmation, subject
-  to configured tool permission policies.
-- Do not commit changes.
-- Run formatting tools only against affected files.
-- Keep a running record of iteration numbers, findings,
-  fixes, and test results. Preserve this record through
-  context compaction.- Continue automatically between review and remediation
+- Continue automatically between review and remediation
   rounds without waiting for user confirmation, subject
   to configured tool permission policies.
 - Do not commit changes.
@@ -67,8 +60,6 @@ or the PR specified in $ARGUMENTS.
 - Conflicting fixes or oscillating changes.
 - Architectural decisions requiring human input.
 - Unrecoverable test failures.
-
-## Final validation
 
 ## Final validation
 

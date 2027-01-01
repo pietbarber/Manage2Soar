@@ -45,7 +45,9 @@ def _render_context() -> dict:
 
 def _render_template() -> str:
     template = Environment(
-        loader=FileSystemLoader(TEMPLATE_DIR), autoescape=select_autoescape()
+        loader=FileSystemLoader(TEMPLATE_DIR),
+        autoescape=select_autoescape(),
+        keep_trailing_newline=True,
     ).get_template("settings_single_host.py.j2")
     return template.render(**_render_context())
 
@@ -67,15 +69,23 @@ def test_rendered_template_matches_checked_in_settings():
     rendered = _render_template()
     checked_in = CHECKED_IN_SETTINGS.read_text(encoding="utf-8")
 
-    assert _executable_body(rendered) == _executable_body(checked_in), (
-        "settings_single_host.py.j2 is out of sync with "
-        "manage2soar/settings_single_host.py; update both files together"
+    assert rendered == checked_in, (
+        "settings_single_host.py.j2 must render byte-for-byte identical to "
+        "manage2soar/settings_single_host.py so an unchanged redeploy does "
+        "not dirty the application Git checkout"
     )
 
 
-def test_template_uses_the_deployment_import_export_variable():
+def test_storage_paths_come_from_the_runtime_environment():
     source = TEMPLATE.read_text(encoding="utf-8")
-    assert "{{ m2s_import_export_tmp_dir }}" in source
+    env_template = (TEMPLATE_DIR / "env.j2").read_text(encoding="utf-8")
+    assert "{{" not in source
+    for setting in (
+        "IMPORT_EXPORT_TMP_DIR",
+        "STATS_DUMP_ROOT",
+        "NEWSLETTER_STORAGE_ROOT",
+    ):
+        assert f"{setting}={{{{ m2s_" in env_template
 
 
 def test_gunicorn_can_write_private_application_storage():
@@ -84,38 +94,6 @@ def test_gunicorn_can_write_private_application_storage():
         "ReadWritePaths={{ m2s_log_dir }} {{ m2s_django_media_root }} {{ m2s_import_export_tmp_dir }} {{ m2s_stats_dump_root }} {{ m2s_newsletter_storage_root }}"
         in service
     )
-
-
-def test_rendered_single_host_settings_protect_social_auth_user_fields():
-    rendered_settings = _render_template()
-    settings_tree = ast.parse(rendered_settings)
-    protected_fields_assignment = next(
-        node
-        for node in settings_tree.body
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name)
-            and target.id == "SOCIAL_AUTH_PROTECTED_USER_FIELDS"
-            for target in node.targets
-        )
-    )
-
-    assert ast.literal_eval(protected_fields_assignment.value) == [
-        "first_name",
-        "last_name",
-        "email",
-    ]
-    assert "EMAIL_DEV_MODE = os.getenv(" in rendered_settings
-    assert 'EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "20"))' in rendered_settings
-    assert (
-        '"CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "300"))' in rendered_settings
-    )
-    assert 'if os.getenv("DB_SSLMODE"):' in rendered_settings
-    assert (
-        'DATABASES["default"]["OPTIONS"] = {"sslmode": os.environ["DB_SSLMODE"]}'
-        in rendered_settings
-    )
-    assert "EMAIL_DEV_MODE_REDIRECT_TO = os.getenv(" in rendered_settings
 
 
 def test_rendered_axes_cleanup_timer_and_service():
@@ -136,6 +114,11 @@ def test_rendered_axes_cleanup_timer_and_service():
         "m2s_app_user": "m2s",
         "m2s_app_group": "m2s",
         "m2s_log_dir": "/var/log/m2s",
+        "m2s_cleanup_login_attempts_job": {
+            "calendar": "*-*-* *:00:00 UTC",
+            "command": "cleanup_login_attempts",
+            "timeout": 300,
+        },
     }
 
     timer = env.get_template("m2s-cleanup-login-attempts.timer.j2").render(**ctx)

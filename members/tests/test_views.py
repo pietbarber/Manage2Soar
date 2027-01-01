@@ -783,8 +783,6 @@ def test_pydenticon_view_generates_missing_avatar_with_username_seed(
 
     from unittest import mock
 
-    from members.views import pydenticon_view
-
     def _fake_generate(username, path):
         assert username == "seed_user"
         assert path == relative_path

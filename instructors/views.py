@@ -59,7 +59,6 @@ from django.utils.decorators import method_decorator
 from django.utils.html import format_html
 from django.utils.timezone import now
 from django.views import View as DjangoView
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import FormView
 
@@ -69,6 +68,7 @@ from instructors.decorators import (
     instructor_or_safety_officer_required,
     instructor_required,
     syllabus_document_edit_required,
+    syllabus_overview_required,
     training_record_action_required,
 )
 from instructors.forms import (
@@ -217,7 +217,7 @@ def public_syllabus_detail(request, code):
     lesson = get_object_or_404(TrainingLesson, code=code)
     # Get all lessons ordered by sort_key (natural sort order)
     lessons = list(TrainingLesson.objects.order_by("sort_key"))
-    idx = next((i for i, l in enumerate(lessons) if l.code == code), None)
+    idx = next((i for i, lesson in enumerate(lessons) if lesson.code == code), None)
     prev_lesson = lessons[idx - 1] if idx is not None and idx > 0 else None
     next_lesson = (
         lessons[idx + 1] if idx is not None and idx < len(lessons) - 1 else None
@@ -269,7 +269,7 @@ def syllabus_overview(request):
 ####################################################
 
 
-@instructor_required
+@syllabus_overview_required
 def syllabus_overview_grouped(request):
     phases = TrainingPhase.objects.prefetch_related("lessons").all()
     header = SyllabusDocument.objects.filter(slug="header").first()
@@ -282,6 +282,9 @@ def syllabus_overview_grouped(request):
             "phases": phases,
             "header": header,
             "materials": materials,
+            "can_view_training": has_training_record_access(request.user),
+            "can_edit_training_lessons": request.user.is_staff
+            and request.user.has_perm("instructors.change_traininglesson"),
         },
     )
 
@@ -1084,7 +1087,7 @@ def log_ground_instruction(request):
                 messages.error(request, "Please correct the qualification form errors.")
             # Initialize ground instruction forms for re-rendering
             form = GroundInstructionForm()
-            initial = [{"lesson": l.id} for l in lessons]
+            initial = [{"lesson": lesson.id} for lesson in lessons]
             formset = GroundLessonScoreFormSet(initial=initial)
         else:
             # Handle ground instruction logging
@@ -1197,7 +1200,7 @@ def log_ground_instruction(request):
                 messages.error(request, "Please correct the errors below.")
     else:
         form = GroundInstructionForm()
-        initial = [{"lesson": l.id} for l in lessons]
+        initial = [{"lesson": lesson.id} for lesson in lessons]
         formset = GroundLessonScoreFormSet(initial=initial)
 
     # Calculate max scores for each lesson if we have a student
@@ -2596,7 +2599,7 @@ def needed_for_solo(request, member_id):
     records = _build_signoff_records(
         student,
         threshold_scores=threshold,
-        requirement_check=lambda l: l.is_required_for_solo(),
+        requirement_check=lambda lesson: lesson.is_required_for_solo(),
     )
 
     return render(
@@ -2651,7 +2654,7 @@ def needed_for_checkride(request, member_id):
     records = _build_signoff_records(
         student,
         threshold_scores=threshold,
-        requirement_check=lambda l: l.is_required_for_private(),
+        requirement_check=lambda lesson: lesson.is_required_for_private(),
     )
 
     # 2) Compute the 2-calendar-month window
@@ -2891,13 +2894,13 @@ class CreateWrittenTestView(FormView):
             )
         # Only assign the test if the student is not the instructor
         if data["student"] != self.request.user:
-            assignment = WrittenTestAssignment.objects.create(
+            WrittenTestAssignment.objects.create(
                 template=tmpl, student=data["student"], instructor=self.request.user
             )
             # Create notification for the student
             try:
                 if Notification is not None:
-                    notif = Notification.objects.create(
+                    Notification.objects.create(
                         user=data["student"],
                         message=f"You have been assigned a new written test: {tmpl.name}",
                         url=reverse("knowledgetest:quiz-pending"),

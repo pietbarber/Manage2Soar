@@ -169,7 +169,9 @@ user.billing_ledger.balance  # Returns current balance
 | `credit` | Credit | Applied credit/cancellation | CREDIT only |
 | `opening_balance` | Opening balance | Initial balance for new members | Either |
 | `guest_payment_pending` | Guest payment pending | Charge to a guest (on a member's ledger); requires `guest_name` + `payment_method` | DEBIT only |
-| `guest_remittance` | Guest payment remittance | Member reimbursement clearing a `guest_payment_pending`; must `remits` a same-ledger, same-amount collection | CREDIT only |
+| `guest_remittance` | Guest payment remittance | The member hands over a guest's payment, clearing a `guest_payment_pending`; must `remits` a same-ledger, same-amount collection | CREDIT only |
+| `reimbursement` | Reimbursement paid | Cash paid back directly to a club member from their account balance | DEBIT only |
+| `member_transfer` | Member transfer | Money moved between two members' accounts; always a pair, linked through one `JournalEntry` | DEBIT for the sender, CREDIT for the recipient |
 | `reversal` | Reversal | Correction of previous entry | Must have reverses reference |
 
 #### Effect Choices

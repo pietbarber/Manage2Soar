@@ -40,7 +40,9 @@ Both commands give the instructor an in-app notification and, when the instructo
 
 ### Overdue SPR reminder behavior
 
-- **Which reports**: Instruction flights on finalized logsheets, 7 to `--max-days` (default 30) days old on the day of the run, with no report filed
+- **Which reports**: Instruction flights on finalized logsheets, 7 to `--max-days` (default 30) days old on the day of the run, with no report filed. The day of the run is the club's local date
+- **Levels**: By how long the report has been outstanding (days from the flight to the day of the run): NOTICE from 7 days, REMINDER from 14, WARNING from 21, URGENT from 25, and FINAL in the last 7 days of the look-back, `--max-days` minus 6 up to `--max-days` (24 to 30 with the default), which takes precedence over the others. With the default look-back URGENT therefore does not occur; it needs `--max-days` of 32 or more. On the weekly schedule each report is FINAL on the last run that includes it. `--max-days` below 7 is refused, because no report younger than 7 days is overdue. `utils/README_CronJobs.md` has the details
+- **Wording**: The email groups reports under headings such as "outstanding for 14 or more days" and gives each flight's date and how many days ago it was. The in-app notification says how many reports are overdue and states no duration
 - **Grouping**: One reminder per instructor listing all their overdue reports by escalation level
 - **Cadence**: A run reminds every instructor who still has an overdue report, except as held back under Deduplication. One weekly run never holds back the next
 - **Deduplication**: A reminder is not repeated within 12 hours while the instructor's overdue reports and their levels are unchanged. This is meant for retries and reruns, and it applies to any run: a run by hand (or with `--resend`) less than 12 hours before a scheduled run holds that scheduled run's reminder back for an instructor whose reports and levels are unchanged. A new overdue report or a higher level is not held back and is sent by the next run; so is a shorter list after one of several reports is completed. `--resend` overrides the hold
@@ -49,9 +51,11 @@ Both commands give the instructor an in-app notification and, when the instructo
 
 ### Timezone note
 
-Pending SPR digest scheduling now uses club-local operational dates. The CronJob still runs on a UTC schedule, but the command computes date boundaries using the club timezone configured in SiteConfiguration (`club_timezone`, IANA key such as `America/New_York`).
+Both SPR reminder commands use club-local operational dates. The CronJobs still run on a UTC schedule, but the commands compute date boundaries using the club timezone configured in SiteConfiguration (`club_timezone`, IANA key such as `America/New_York`; UTC when there is no configuration). A club that never set `club_timezone` has the field's default, `UTC`, so its days are counted in UTC whatever the server's time zone: the overdue command's date window, the display of an overdue reminder and its dismissal all change day at the same instant, midnight UTC, which is the afternoon or evening before in the Americas.
 
-This means the reminder date window aligns with the club's local calendar day rather than midnight UTC.
+This means the reminder date window aligns with the club's local calendar day rather than the server's. The same date decides whether an overdue reminder is still displayed (`instructors.utils.get_instructor_has_overdue_sprs`) and whether filing a report dismisses it (`instructors.signals`), so with the default `--max-days` those agree with the overdue command about which reports are overdue. Neither knows the `--max-days` a run was given; both use 30.
+
+If `club_timezone` holds a value that is not a time zone, the overdue command fails with the error. The display logs the error and shows the member's notifications unfiltered, overdue reminders included, and filing a report logs the error with the instructor's and the report's primary keys; the save of the report is unaffected and the reminder stays undismissed.
 
 ### When emails are sent
 

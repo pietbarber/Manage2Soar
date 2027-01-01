@@ -745,7 +745,6 @@ def test_visiting_pilot_glider_creation_handles_integrity_error(
 @pytest.mark.django_db
 def test_visiting_pilot_success_message_includes_glider(visiting_pilot_config):
     """Test that success message mentions glider N-number when glider is created."""
-    from logsheet.models import Glider
 
     factory = RequestFactory()
     token = visiting_pilot_config.get_or_create_daily_token()

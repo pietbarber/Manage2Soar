@@ -140,6 +140,7 @@ def rostermeister(site_config):
     user = make_member("rm1308")
     user.rostermeister = True
     user.save()
+    user._sync_groups()
     return user
 
 

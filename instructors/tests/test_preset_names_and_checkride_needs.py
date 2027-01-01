@@ -18,11 +18,13 @@ def instructor(db):
     MembershipStatus.objects.get_or_create(
         name="Full Member", defaults={"is_active": True}
     )
-    return Member.objects.create_user(
+    user = Member.objects.create_user(
         username="preset-instructor",
         membership_status="Full Member",
         instructor=True,
     )
+    user._sync_groups()
+    return user
 
 
 # ---------------------------------------------------------------------------

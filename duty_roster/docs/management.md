@@ -123,8 +123,8 @@ The default transaction rolls back the generated data and temporary scheduler
 configuration. `--keep-data` retains both, including season configuration changes
 and scheduled assignments, so use it only in a throwaway database. The reported
 scheduler flag does not exclude an OR-Tools-to-legacy fallback; inspect logs for
-the actual path taken. See the [optimization handoff](scheduling-optimization-handoff.md)
-for report definitions, evaluation methodology, and measured results.
+the actual path taken. See the [evaluation guide](scheduling-evaluation.md)
+for report definitions and evaluation methodology.
 
 ---
 
@@ -143,4 +143,4 @@ for report definitions, evaluation methodology, and measured results.
 - [README (App Overview)](README.md)
 - [AppConfig](apps.md)
 - [Views](views.md)
-- [Scheduling optimization handoff](scheduling-optimization-handoff.md)
+- [Scheduling evaluation guide](scheduling-evaluation.md)

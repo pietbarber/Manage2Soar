@@ -5,8 +5,9 @@ from datetime import timedelta
 import pytest
 from django.test import Client
 from django.utils import timezone
-from test_login_throttle_support import trusted_test_proxy  # noqa: F401
-from test_login_throttle_support import (
+
+from utils.tests.test_login_throttle_support import trusted_test_proxy  # noqa: F401
+from utils.tests.test_login_throttle_support import (
     _failed_login,
     _make_member,
     _reset_axes,

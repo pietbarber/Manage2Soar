@@ -18,16 +18,23 @@ from django.urls import reverse
 from django.utils import timezone
 
 from billing import ledger_services, periods
+from billing.exceptions import OverdrawNotConfirmed
 from billing.ledger_services import (
     BankBalance,
     Line,
     go_live,
     post_expense,
     post_journal_entry,
+    post_member_reimbursement,
     verify_books,
 )
 from billing.models import Account, JournalEntry, LedgerEntry
-from billing.services import post_flight_charges, post_manual_charge
+from billing.services import (
+    get_balance,
+    post_flight_charges,
+    post_manual_charge,
+    post_manual_credit,
+)
 from logsheet.models import Airfield, Flight, FlightSplitRequest, Logsheet
 from logsheet.utils.flight_charges import get_billing_allocations
 from members.models import Member
@@ -45,13 +52,15 @@ def club_books(enable_club_accounting):
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="cc-treasurer",
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 @pytest.fixture
@@ -279,4 +288,42 @@ def test_split_approval_and_member_charge_at_once_both_post(
     assert split_request.status == FlightSplitRequest.Status.ACCEPTED
     entry = LedgerEntry.objects.get(pk=entry_pk)
     assert JournalEntry.objects.filter(member_entry=entry).exists()
+    assert verify_books() == []
+
+
+def test_two_payouts_at_once_cannot_overdraw_unconfirmed(treasurer):
+    member = Member.objects.create_user(username="cc-refund", is_active=True)
+    go_live(actor=treasurer, start_date=TODAY(), rows=[bank("1000")])
+    post_manual_credit(
+        member=member,
+        actor=treasurer,
+        amount="100",
+        effective_date=TODAY(),
+        description="Overpaid dues",
+        reason="Test",
+    )
+    both_ready = threading.Barrier(2)
+
+    @threaded
+    def payout(_):
+        both_ready.wait()
+        try:
+            post_member_reimbursement(
+                actor=Member.objects.get(pk=treasurer.pk),
+                date=TODAY(),
+                member=Member.objects.get(pk=member.pk),
+                paid_from=Account.objects.get(code="110"),
+                amount="80",
+                memo="Refund",
+            )
+        except OverdrawNotConfirmed:
+            return "refused"
+        return "posted"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = sorted(executor.map(payout, range(2)))
+
+    # Whichever ran second saw the first payout under the lock.
+    assert results == ["posted", "refused"]
+    assert get_balance(member.billing_ledger) == Decimal("-20.00")
     assert verify_books() == []

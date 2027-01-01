@@ -92,6 +92,7 @@ def users(make_member, publication):
     }
     result["director"].director = True
     result["director"].save()
+    result["director"]._sync_groups()
     result["secretary"].secretary = True
     result["secretary"].save()
     result["webmaster"].webmaster = True

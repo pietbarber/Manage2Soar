@@ -19,6 +19,14 @@ from cms.views import can_create_in_directory, can_edit_page
 User = get_user_model()
 
 
+def grant_page_change(*users):
+    permission = Permission.objects.get(
+        content_type=ContentType.objects.get_for_model(Page), codename="change_page"
+    )
+    for user in users:
+        user.user_permissions.add(permission)
+
+
 class EditingPermissionFunctionTests(TestCase):
     """Test the permission functions can_edit_page and can_create_in_directory."""
 
@@ -50,7 +58,6 @@ class EditingPermissionFunctionTests(TestCase):
         )
         self.director.director = True
         self.director.save()
-
         self.webmaster = User.objects.create_user(
             username="webmaster",
             email="webmaster@test.com",
@@ -58,6 +65,11 @@ class EditingPermissionFunctionTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
+
+        # Officer fixtures exercise current CMS capability grants. Their
+        # legacy flags remain available for page-role and admin-specific tests.
+        grant_page_change(self.director, self.webmaster)
 
     def test_can_edit_page_anonymous_user(self):
         """Anonymous users cannot edit any pages."""
@@ -201,6 +213,7 @@ class EditPageViewTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
         self.director = User.objects.create_user(
             username="director",
@@ -210,6 +223,7 @@ class EditPageViewTests(TestCase):
         )
         self.director.director = True
         self.director.save()
+        grant_page_change(self.director, self.webmaster)
 
     def test_edit_page_requires_authentication(self):
         """Edit page redirects anonymous users to login."""
@@ -315,6 +329,7 @@ class CreatePageViewTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
 
         self.director = User.objects.create_user(
             username="director",
@@ -324,6 +339,7 @@ class CreatePageViewTests(TestCase):
         )
         self.director.director = True
         self.director.save()
+        grant_page_change(self.director, self.webmaster)
 
     def test_create_page_requires_authentication(self):
         """Create page redirects anonymous users to login."""
@@ -445,6 +461,7 @@ class RoleBasedEditingIntegrationTests(TestCase):
         )
         self.director.director = True
         self.director.save()
+        grant_page_change(self.director)
 
     def test_role_required_for_editing(self):
         """Users need appropriate roles to edit restricted pages."""
@@ -504,6 +521,8 @@ class WebmasterAdminPermissionTests(TestCase):
         )
         self.webmaster.webmaster = True
         self.webmaster.save()
+        self.webmaster._sync_groups()
+        grant_page_change(self.webmaster)
 
         self.superuser = User.objects.create_user(
             username="superuser",
@@ -525,7 +544,7 @@ class WebmasterAdminPermissionTests(TestCase):
         self.superuser_request.user = self.superuser
 
         # Get admin instances
-        from cms.admin import DocumentAdmin, HomePageContentAdmin, PageAdmin
+        from cms.admin import DocumentAdmin, PageAdmin
 
         self.page_admin = PageAdmin(Page, AdminSite())
         self.document_admin = DocumentAdmin(Document, AdminSite())
@@ -591,7 +610,7 @@ class WebmasterAdminPermissionTests(TestCase):
             self.document_admin.has_module_permission(self.superuser_request)
         )
 
-    def test_cms_model_permissions_are_an_additive_transition_grant(self):
+    def test_cms_model_permissions_are_required(self):
         """Exact model grants work without making ordinary staff webmasters."""
         from cms.admin import PageRolePermissionAdmin
 
@@ -630,7 +649,7 @@ class WebmasterAdminPermissionTests(TestCase):
 @pytest.mark.django_db
 def test_edit_page_url_patterns():
     """Test that edit page URLs are correctly configured."""
-    from django.urls import resolve, reverse
+    from django.urls import reverse
 
     # Test edit page URL (uses page_id, not slug)
     url = reverse("cms:edit_page", kwargs={"page_id": 1})
@@ -901,6 +920,7 @@ class MemberSpecificPermissionTests(TestCase):
         self.assertFalse(child.can_user_access(self.aircraft_manager))
 
         # Director can access both
+        self.director._sync_groups()
         self.assertTrue(parent.can_user_access(self.director))
         self.assertTrue(child.can_user_access(self.director))
 

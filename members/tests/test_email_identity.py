@@ -18,6 +18,7 @@ from members.email_identity import email_matches
 from members.forms import DirectRecipientPasswordResetForm
 from members.models import Member
 from members.resources import MemberResource
+from members.tests.role_fixtures import seed_operational_grant_roles
 from siteconfig.forms import VisitingPilotSignupForm
 
 
@@ -127,15 +128,17 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
     client, mailoutbox, caplog
 ):
     """Exercise real duplicate rows in the pre-constraint schema, then restore it."""
+    seed_operational_grant_roles()
     before = [("members", "0059_backfill_missing_role_assignment_events")]
     after = [("members", "0060_unique_member_emails")]
     executor = MigrationExecutor(connection)
-    executor.migrate(before)
-    HistoricalMember = executor.loader.project_state(before).apps.get_model(
-        "members", "Member"
-    )
+    latest = executor.loader.graph.leaf_nodes()
     created_ids = []
     try:
+        executor.migrate(before)
+        HistoricalMember = executor.loader.project_state(before).apps.get_model(
+            "members", "Member"
+        )
         for username, email, active, superuser in [
             ("legacy-admin", " Taken@example.com ", True, True),
             ("legacy-inactive", "\tTAKEN@EXAMPLE.COM\n", False, False),
@@ -187,8 +190,11 @@ def test_preexisting_duplicates_audit_migration_and_recovery(
         MigrationExecutor(connection).migrate(after)
         assert email_matches(Member.objects.all(), "taken@example.com").count() == 1
     finally:
-        HistoricalMember.objects.filter(pk__in=created_ids).delete()
-        MigrationExecutor(connection).migrate(after)
+        try:
+            if created_ids:
+                HistoricalMember.objects.filter(pk__in=created_ids).delete()
+        finally:
+            MigrationExecutor(connection).migrate(latest)
 
 
 @pytest.mark.django_db

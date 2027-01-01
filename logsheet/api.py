@@ -266,7 +266,7 @@ def reference_data(request):
             }
         )
 
-    except Exception as e:
+    except Exception:
         logger.exception("Error fetching reference data")
         return JsonResponse(
             {"success": False, "error": "An error occurred fetching reference data."},
@@ -378,7 +378,7 @@ def flights_sync(request):
                     result["status"] = "error"
                     result["error"] = f"Unknown action: {action}"
 
-            except Exception as e:
+            except Exception:
                 logger.exception(f"Error processing flight sync: {idempotency_key}")
                 result["status"] = "error"
                 result["error"] = (
@@ -399,7 +399,7 @@ def flights_sync(request):
             {"success": False, "error": "Invalid JSON"},
             status=400,
         )
-    except Exception as e:
+    except Exception:
         logger.exception("Error in flights sync")
         return JsonResponse(
             {"success": False, "error": "An error occurred syncing flights."},
@@ -542,7 +542,7 @@ def _create_flight_from_offline(flight_data, user):
 
             return {"success": True, "flight_id": flight.id}
 
-    except Exception as e:
+    except Exception:
         logger.exception("Error creating flight from offline data")
         return {"success": False, "error": "An error occurred creating the flight."}
 
@@ -709,7 +709,7 @@ def _update_flight_from_offline(flight_data, user):
         return {"success": False, "error": "Glider not found"}
     except Towplane.DoesNotExist:
         return {"success": False, "error": "Towplane not found"}
-    except Exception as e:
+    except Exception:
         logger.exception("Error updating flight from offline data")
         return {"success": False, "error": "An error occurred updating the flight."}
 

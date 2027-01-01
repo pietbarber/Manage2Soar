@@ -28,7 +28,7 @@ User = get_user_model()
 
 
 @pytest.mark.django_db
-def test_siteconfig_admin_accepts_webmaster_compatibility_and_model_grants():
+def test_siteconfig_admin_requires_configured_permissions():
     from siteconfig.admin import SiteConfigurationAdmin
 
     admin_obj = SiteConfigurationAdmin(SiteConfiguration, AdminSite())
@@ -63,14 +63,54 @@ def test_siteconfig_admin_accepts_webmaster_compatibility_and_model_grants():
         username="siteconfig-superuser", password="password"
     )
 
-    for user in (flag_user, group_user, model_user, superuser):
+    for user in (group_user, model_user, superuser):
         request = RequestFactory().get("/")
         request.user = user
         assert admin_obj.has_module_permission(request)
         assert admin_obj.has_change_permission(request, config)
     request = RequestFactory().get("/")
-    request.user = ordinary_staff
-    assert not admin_obj.has_change_permission(request, config)
+    for user in (ordinary_staff, flag_user):
+        request.user = user
+        assert not admin_obj.has_module_permission(request)
+        assert not admin_obj.has_change_permission(request, config)
+
+
+@pytest.mark.django_db
+def test_siteconfig_legacy_role_admin_checks_use_stable_metadata_keys():
+    from members.models import RoleMetadata
+    from siteconfig.admin import EmailAliasAdmin, MembershipStatusAdmin
+    from siteconfig.models import EmailAlias
+
+    member_manager_group = Group.objects.get(name="Member Managers")
+    webmaster_group = Group.objects.get(name="Webmasters")
+    RoleMetadata.objects.filter(group=member_manager_group).update(
+        key="member_managers"
+    )
+    RoleMetadata.objects.filter(group=webmaster_group).update(key="webmasters")
+    member_manager_group.name = "Renamed Membership Team"
+    member_manager_group.save(update_fields=["name"])
+    webmaster_group.name = "Renamed Site Team"
+    webmaster_group.save(update_fields=["name"])
+
+    manager = User.objects.create_user(username="stable-manager", is_staff=True)
+    manager.groups.add(member_manager_group)
+    status_admin = MembershipStatusAdmin(MembershipStatus, AdminSite())
+    request = RequestFactory().get("/")
+    request.user = manager
+    assert status_admin.has_add_permission(request)
+    assert status_admin.has_change_permission(request)
+
+    webmaster = User.objects.create_user(username="stable-webmaster", is_staff=True)
+    webmaster.groups.add(webmaster_group)
+    alias_admin = EmailAliasAdmin(EmailAlias, AdminSite())
+    request.user = webmaster
+    assert alias_admin.has_view_permission(request)
+    assert alias_admin.has_add_permission(request)
+
+    preview_user = User.objects.create_user(username="stable-preview", is_staff=True)
+    preview_user._role_preview_role_key = "webmasters"
+    request.user = preview_user
+    assert alias_admin.has_add_permission(request)
 
 
 @pytest.mark.parametrize(
@@ -1258,10 +1298,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=False
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=False
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1299,10 +1343,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1329,10 +1377,14 @@ class TestPwaIconBackfill:
         def fake_delete(name):
             deleted_files.append(name)
 
-        with patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.delete", side_effect=fake_delete
+        with (
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.delete",
+                side_effect=fake_delete,
+            ),
         ):
             # Clear the logo
             config.club_logo = None

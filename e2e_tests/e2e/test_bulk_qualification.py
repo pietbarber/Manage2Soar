@@ -160,7 +160,7 @@ class TestBulkQualificationE2E(DjangoPlaywrightTestCase):
 
     def test_regular_member_sees_403(self):
         """Regular member without instructor/safety_officer flag gets 403."""
-        regular = self.create_test_member(
+        self.create_test_member(
             username="regular",
             first_name="Regular",
             last_name="User",

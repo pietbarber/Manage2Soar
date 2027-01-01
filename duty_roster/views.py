@@ -73,11 +73,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from duty_roster.permissions import (
-    EDIT_ROSTER_MESSAGE_PERMISSION,
     has_all_swap_requests_access,
     has_duty_delinquents_access,
     has_roster_edit_access,
     has_roster_generation_access,
+    has_roster_message_access,
 )
 from duty_roster.utils.delinquents import apply_duty_delinquent_exemptions
 from duty_roster.utils.email import (
@@ -1692,8 +1692,6 @@ def ops_intent_toggle(request, year, month, day):
     if not request.user.is_authenticated:
         return HttpResponse("Not authorized", status=403)
 
-    from django.conf import settings
-
     day_date = date(year, month, day)
     available_as = request.POST.getlist("available_as") or []
 
@@ -2543,7 +2541,7 @@ def get_eligible_members_for_slot(request):
                 {"error": "Role not enabled for this date in the current roster"},
                 status=400,
             )
-    except Exception as e:
+    except Exception:
         logger.exception("Error in get_eligible_members_for_slot (initial checks)")
         return JsonResponse({"error": "Internal error processing request"}, status=500)
 
@@ -2803,7 +2801,7 @@ def get_eligible_members_for_slot(request):
                 "role": role,
             }
         )
-    except Exception as e:
+    except Exception:
         logger.exception("Error in get_eligible_members_for_slot (main logic)")
         return JsonResponse(
             {"error": "Internal error loading eligible members"}, status=500
@@ -3423,6 +3421,10 @@ def propose_roster(request):
             _set_proposed_roster_range(request, range_start, range_end)
 
         elif action == "publish":
+            if not has_roster_edit_access(request.user):
+                return HttpResponseForbidden(
+                    "Publishing requires roster edit permission."
+                )
             from .utils.email import send_roster_published_notifications
 
             # Use the first active airfield rather than a fixed pk, which
@@ -3991,14 +3993,14 @@ def propose_roster(request):
 def duty_delinquents_detail(request):
     """
     Detailed view of members who haven't been performing duty.
-    Accessible only to rostermeister, member-meister, directors, and superusers.
+    Requires the duty-delinquents reporting permission for active members.
     """
     from datetime import timedelta
 
     from django.db.models import Count, Q
     from django.utils.timezone import now
 
-    from duty_roster.models import DutyAssignment, DutyPreference, MemberBlackout
+    from duty_roster.models import DutyPreference, MemberBlackout
     from logsheet.models import Flight
     from members.models import Member
     from members.utils.membership import get_active_membership_statuses
@@ -4299,7 +4301,6 @@ def request_instruction(request, year, month, day):
     can then accept or reject.
     """
     from .forms import InstructionRequestForm
-    from .models import InstructionSlot
 
     day_date = date(year, month, day)
     assignment = get_object_or_404(DutyAssignment, date=day_date)
@@ -4339,7 +4340,7 @@ def request_instruction(request, year, month, day):
     )
 
     if form.is_valid():
-        slot = form.save()
+        form.save()
         messages.success(
             request,
             f"Instruction request submitted for {day_date.strftime('%B %d, %Y')}. "
@@ -5832,15 +5833,7 @@ def _notify_student_instructor_assigned(slot):
 
 
 @active_member_required
-@user_passes_test(
-    lambda u: (
-        u.is_superuser
-        or u.is_staff
-        or u.has_perm(EDIT_ROSTER_MESSAGE_PERMISSION)
-        or u.has_perm("duty_roster.edit_dutyroster_message")
-        or getattr(u, "rostermeister", False)
-    )
-)
+@user_passes_test(has_roster_message_access)
 @never_cache
 def edit_roster_message(request):
     """

@@ -74,6 +74,12 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+.ruff_cache/
+
+# Playwright reports and local previews
+playwright-report/
+test-results/
+preview/
 
 # Translations
 *.mo
@@ -276,6 +282,10 @@ infrastructure/ansible/group_vars/all/vault.yml
 graphify-out/
 # Local agent handoff notes and validation logs (not part of product docs)
 .agent-notes/
+# Retired locations used by older agent workflows
+/docs/ai-tasks/
+/docs/pr-artifacts/
+/docs/resolved-issues/
 
 # macOS Finder metadata
 .DS_Store

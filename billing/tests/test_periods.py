@@ -16,12 +16,14 @@ from siteconfig.models import BillingPeriodClosePolicy
 
 
 @pytest.fixture
-def treasurer(db):
-    return Member.objects.create_user(
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
         username="period-treasurer",
         treasurer=True,
         membership_status="Full Member",
     )
+    member.groups.add(seeded_treasurer_group)
+    return member
 
 
 def test_manual_policy_does_not_automatically_close_period(enable_billing_app):
@@ -116,13 +118,13 @@ def test_treasurer_can_close_and_reopen_a_period(treasurer):
 
 def test_period_actions_require_a_treasurer(treasurer):
     member = Member.objects.create_user(username="period-member")
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         close_period(year=2026, month=7, actor=member, reason="Not authorized")
 
     period = close_period(
         year=2026, month=7, actor=treasurer, reason="Month reconciled"
     )
-    with pytest.raises(ValidationError, match="Only treasurers"):
+    with pytest.raises(ValidationError, match="Billing management permission"):
         reopen_period(period=period, actor=member, reason="Not authorized")
 
 

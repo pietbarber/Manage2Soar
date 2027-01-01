@@ -20,7 +20,6 @@ Rules enforced (mirrors FlightForm.set_member_groups):
     exception, so the exception re-includes it only for the current value).
 """
 
-from members.models import Member
 from members.utils.membership import get_active_membership_statuses
 from siteconfig.models import MembershipStatus, SiteConfiguration
 

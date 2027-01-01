@@ -396,9 +396,7 @@ def test_notification_owner_can_still_dismiss_with_post(client, member):
     assert notification.dismissed
 
 
-def test_legacy_staff_retains_roster_message_and_written_test_capabilities(
-    client, member
-):
+def test_legacy_staff_flag_does_not_bypass_written_test_capability(client, member):
     from knowledgetest.views import VIEW_RECENT_TESTS, _has_written_test_capability
     from members.context_processors import authorization
 
@@ -406,17 +404,22 @@ def test_legacy_staff_retains_roster_message_and_written_test_capabilities(
     member.save()
     client.force_login(member)
     response = client.get(reverse("duty_roster:edit_roster_message"))
+    assert response.status_code == 302
+    grant(member, "duty_roster.can_edit_roster_message")
+    member = Member.objects.get(pk=member.pk)
+    client.force_login(member)
+    response = client.get(reverse("duty_roster:edit_roster_message"))
     assert response.status_code == 200
     request = RequestFactory().get("/")
     request.user = member
     assert authorization(request)["role_access"]["roster_message"]
-    assert _has_written_test_capability(member, VIEW_RECENT_TESTS)
+    assert not _has_written_test_capability(member, VIEW_RECENT_TESTS)
 
 
 @pytest.mark.parametrize(
-    "access,expected_status", [("staff", 200), ("capability", 200), ("ordinary", 403)]
+    "access,expected_status", [("staff", 403), ("capability", 200), ("ordinary", 403)]
 )
-def test_written_test_review_keeps_staff_and_explicit_capability_access(
+def test_written_test_review_requires_explicit_capability(
     client, member, access, expected_status
 ):
     from knowledgetest.models import WrittenTestTemplate
@@ -457,3 +460,37 @@ def test_status_rename_keeps_member_identity_and_later_revocation(
         mapping.enabled = False
         mapping.save()
     assert not member.groups.filter(pk=role.pk).exists()
+
+
+def test_member_charge_admin_requires_add_grant(member):
+    from logsheet.models import MemberCharge
+
+    member.duty_officer = True
+    request = RequestFactory().get("/admin/")
+    request.user = member
+    assert not admin.site._registry[MemberCharge].has_add_permission(request)
+
+
+def test_member_charge_admin_allows_staff_with_seeded_duty_officer_grant(member):
+    from logsheet.models import MemberCharge
+
+    member.is_staff = True
+    member.duty_officer = True
+    member.save(update_fields=["is_staff", "duty_officer"])
+    member._sync_groups()
+    request = RequestFactory().get("/admin/")
+    request.user = Member.objects.get(pk=member.pk)
+    assert request.user.is_staff
+    assert admin.site._registry[MemberCharge].has_add_permission(request)
+
+
+def test_member_edit_link_requires_admin_entry(member):
+    from members.context_processors import authorization
+
+    grant(member, "members.change_member")
+    request = RequestFactory().get("/")
+    request.user = Member.objects.get(pk=member.pk)
+    request.user.is_staff = False
+    assert not authorization(request)["role_access"]["member_admin"]
+    request.user.is_staff = True
+    assert authorization(request)["role_access"]["member_admin"]

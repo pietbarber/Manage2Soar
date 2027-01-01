@@ -454,16 +454,8 @@
         </div>
       </div>
 
-      {% if request.user != member and role_access.ground_instruction and not role_access.training_view %}
-      <div class="mb-4">
-        <a href="{% url 'instructors:log_ground_instruction' %}?student={{ member.id }}" class="btn btn-outline-success">
-          Log Ground Instruction
-        </a>
-      </div>
-      {% endif %}
-
       <!-- Instructor Tools Section -->
-      {% if request.user == member or role_access.training_view %}
+      {% if request.user == member or role_access.training_view or role_access.training_write or role_access.qualification_assignment or role_access.ground_instruction %}
       <div class="card contact-info mb-4">
         <div class="card-header bg-primary text-white">
           <h5 class="mb-0">
@@ -471,6 +463,7 @@
           </h5>
         </div>
         <div class="card-body">
+          {% if request.user == member or role_access.training_view %}
           {% if show_need_buttons %}
           <div class="row g-2 mb-3">
             {% if not member.solo_date %}
@@ -502,6 +495,7 @@
               </a>
             </div>
           </div>
+          {% endif %}
 
           {% if request.user != member %}
           {% if role_access.training_write or role_access.qualification_assignment or role_access.ground_instruction %}

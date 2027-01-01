@@ -226,7 +226,7 @@ def test_data_src_does_not_mask_untrusted_src(settings):
     """
     content = (
         '<div class="pdf-container">'
-        f'<iframe data-src="https://example.com/cms/document-pdf/42/" '
+        '<iframe data-src="https://example.com/cms/document-pdf/42/" '
         'src="https://attacker.example/evil.pdf" sandbox="" '
         'width="100%" height="600" loading="lazy">'
         "</iframe>"

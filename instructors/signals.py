@@ -13,12 +13,18 @@ their exceptions. The instruction-report one also writes inside its own
 caller's transaction.
 
 ``dismiss_stale_overdue_spr_notifications`` runs on ``InstructionReport``
-saves whose report date is at least seven days old. It dismisses the
+saves whose report date is at least seven days before the club's date
+(``siteconfig.timezone_utils.get_club_today``). It dismisses the
 instructor's overdue-SPR notifications once
 ``get_instructor_has_overdue_sprs`` reports none left. It finds them by
 ``OVERDUE_SPR_NOTIFICATION_FRAGMENT`` in the message, which the
 ``notify_late_sprs`` command builds from that constant
-(``instructors.spr_reminders.overdue_spr_message``).
+(``instructors.spr_reminders.overdue_spr_message``). The queries it makes
+itself (the club's date, the reminder lookup, the overdue check and the
+update) run in their own ``atomic`` block. An error there, such as a
+``club_timezone`` that is not a time zone, is logged with the instructor's
+and the report's primary keys and swallowed: the save of the report is
+unaffected and the reminder stays undismissed.
 
 Other receivers keep ``StudentProgressSnapshot`` current (Issue #1335). A
 save or delete of an ``InstructionReport``, ``GroundInstruction``,
@@ -48,9 +54,9 @@ from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.urls import NoReverseMatch, reverse
-from django.utils import timezone
 
 from notifications.models import Notification
+from siteconfig.timezone_utils import get_club_today
 
 from .models import (
     GroundInstruction,
@@ -150,19 +156,18 @@ def dismiss_stale_overdue_spr_notifications(sender, instance, **kwargs):
     """Dismiss overdue SPR reminders once an instructor has no overdue SPRs left."""
     try:
         instructor = instance.instructor
-        if not instructor:
-            return
-
-        # Overdue reminders only concern reports that are at least 7 days old.
-        if (
-            not instance.report_date
-            or (timezone.localdate() - instance.report_date).days < 7
-        ):
+        if not instructor or not instance.report_date:
             return
 
         # In a savepoint, like the notification write above: a database error
         # swallowed here must not poison the transaction that saved the report.
+        # The date check is inside it because reading the club's date is a
+        # query too.
         with transaction.atomic():
+            # Overdue reminders only concern reports at least 7 days old.
+            if (get_club_today() - instance.report_date).days < 7:
+                return
+
             overdue_notification_qs = Notification.objects.filter(
                 user=instructor,
                 dismissed=False,
@@ -176,7 +181,14 @@ def dismiss_stale_overdue_spr_notifications(sender, instance, **kwargs):
 
             overdue_notification_qs.update(dismissed=True)
     except Exception:
-        logger.exception("dismiss_stale_overdue_spr_notifications failed")
+        # The save of the report is unaffected and the reminder stays
+        # undismissed.
+        logger.exception(
+            "dismiss_stale_overdue_spr_notifications failed for instructor %s, "
+            "report %s",
+            instance.instructor_id,
+            instance.pk,
+        )
         return
 
 

@@ -10,6 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.db import close_old_connections, connection
 from django.test import Client
 from django.urls import reverse
@@ -55,6 +56,11 @@ def test_split_approval_and_period_close_at_once_do_not_deadlock(monkeypatch):
         treasurer=True,
         is_active=True,
         membership_status="Full Member",
+    )
+    treasurer.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="billing", codename="can_manage_billing"
+        )
     )
     pilot = Member.objects.create_user(
         username="pc-pilot", is_active=True, membership_status="Full Member"

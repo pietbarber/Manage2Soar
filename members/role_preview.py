@@ -285,6 +285,7 @@ class RolePreviewMiddleware:
         )
         user._role_preview_active_member = True
         user._role_preview_group_name = state.group_name
+        user._role_preview_role_key = state.role_key
         user.is_active_member = MethodType(lambda _user: True, user)
 
         def has_perm(_user, permission, obj=None):

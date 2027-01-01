@@ -5,7 +5,6 @@ Tests for Site Feedback functionality (Issue #117)
 from unittest.mock import patch
 
 import pytest
-from django.core import mail
 from django.test import Client
 from django.urls import reverse
 

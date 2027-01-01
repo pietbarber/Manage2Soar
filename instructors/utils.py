@@ -5,8 +5,12 @@ has both a pilot and an instructor and its logsheet is finalized, and it is
 matched to an ``InstructionReport`` by instructor, student and date.
 ``get_overdue_sprs`` and ``get_instructor_has_overdue_sprs`` apply the same
 window, flights from 7 to ``max_days`` days old; the second is an ``EXISTS``
-query for request-time use. ``get_overdue_sprs`` returns one entry per
-flight, ``get_pending_sprs_for_date`` one per instructor and student. Stored
+query for request-time use. Both count a flight's age from the club's date
+(``siteconfig.timezone_utils.get_club_today``) unless given ``as_of_date``,
+so the reminder job and the display agree on the day whatever the server's
+time zone. ``get_overdue_sprs`` returns one entry per flight, labelled by
+``get_spr_escalation_level``, whose top level depends on ``max_days``.
+``get_pending_sprs_for_date`` returns one entry per instructor and student. Stored
 reminder notifications are recognised later by the two
 ``*_NOTIFICATION_FRAGMENT`` substrings, so changing that text stops older
 notifications from matching.
@@ -46,6 +50,7 @@ from django.utils import timezone
 
 from logsheet.models import Flight
 from siteconfig.models import SiteConfiguration
+from siteconfig.timezone_utils import get_club_today
 from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
 from utils.url_helpers import build_absolute_url, get_canonical_url
@@ -63,6 +68,13 @@ logger = logging.getLogger(__name__)
 
 OVERDUE_SPR_NOTIFICATION_FRAGMENT = "overdue Student Progress Report"
 PENDING_SPR_NOTIFICATION_FRAGMENT = "pending Student Progress Report"
+
+# Days between two scheduled runs of ``notify_late_sprs``. The job is weekly
+# in every deployment: ``k8s-cronjobs.yaml``, the gke-deploy role's
+# ``templates/k8s-cronjobs.yml.j2`` and ``m2s_scheduled_jobs`` in the m2s-app
+# role's ``defaults/main.yml``. A schedule with another interval needs this
+# changed with it, or FINAL lands on the wrong run.
+SPR_REMINDER_INTERVAL_DAYS = 7
 
 
 def get_student_lesson_max_scores(student):
@@ -83,15 +95,43 @@ def get_student_lesson_max_scores(student):
     return {lesson_id: str(score) for lesson_id, score in max_scores.items()}
 
 
-def get_spr_escalation_level(days_overdue):
-    """Determine escalation level for an overdue SPR based on age in days."""
-    if days_overdue >= 30:
+def get_spr_final_from_days(max_days):
+    """Return the lowest age in days at which a report is ``FINAL``.
+
+    See ``get_spr_escalation_level``. The result is 7 or less when
+    ``max_days`` is 13 or less; a report is overdue from 7 days, so every
+    overdue report is then ``FINAL``.
+    """
+    return max_days - SPR_REMINDER_INTERVAL_DAYS + 1
+
+
+def get_spr_escalation_level(days_outstanding, max_days):
+    """Return the escalation level of a report outstanding for that many days.
+
+    ``max_days`` is the look-back of the run that is asking, the same value
+    it gives ``get_overdue_sprs``. A report is ``FINAL`` when a run
+    ``SPR_REMINDER_INTERVAL_DAYS`` later would no longer find it, that is
+    from ``get_spr_final_from_days(max_days)`` days on. On the weekly
+    schedule that is the last run to include the report, whichever weekday
+    the flight was on. Below that age the level is ``NOTICE`` from 7 days,
+    ``REMINDER`` from 14, ``WARNING`` from 21 and ``URGENT`` from 25.
+
+    A level whose threshold is not below the ``FINAL`` age is never returned:
+    with ``max_days`` of 30 ``FINAL`` starts at 24 days, so there is no
+    ``URGENT``; it appears from a ``max_days`` of 32.
+
+    The rule is about ages, not about runs. A run on another day of the week
+    labels the same report ``FINAL`` too, as does each run of a job run more
+    often than the interval, and a report whose last weekly run does not
+    happen is never labelled ``FINAL``.
+    """
+    if days_outstanding >= get_spr_final_from_days(max_days):
         return "FINAL"
-    if days_overdue >= 25:
+    if days_outstanding >= 25:
         return "URGENT"
-    if days_overdue >= 21:
+    if days_outstanding >= 21:
         return "WARNING"
-    if days_overdue >= 14:
+    if days_outstanding >= 14:
         return "REMINDER"
     return "NOTICE"
 
@@ -99,10 +139,15 @@ def get_spr_escalation_level(days_overdue):
 def get_overdue_sprs(max_days=30, as_of_date=None, instructor=None):
     """Return overdue SPR data grouped by instructor.
 
-    A flight is considered overdue when it is at least 7 days old and no
-    InstructionReport exists for the same instructor, student and flight date.
+    A flight is considered overdue when it is from 7 to ``max_days`` days old
+    on ``as_of_date`` (default: the club's date today), its logsheet is
+    finalized and no InstructionReport exists for the same instructor,
+    student and flight date. Each entry has the flight, the student, the
+    flight date, ``days_outstanding`` (the flight's age in days) and
+    ``escalation_level`` (``get_spr_escalation_level`` for that age and this
+    ``max_days``).
     """
-    as_of = as_of_date or timezone.localdate()
+    as_of = as_of_date or get_club_today()
     cutoff_date = as_of - timedelta(days=max_days)
     overdue_cutoff = as_of - timedelta(days=7)
 
@@ -158,8 +203,10 @@ def get_overdue_sprs(max_days=30, as_of_date=None, instructor=None):
             {
                 "flight": flight,
                 "student": flight.pilot,
-                "days_overdue": days_since_flight,
-                "escalation_level": get_spr_escalation_level(days_since_flight),
+                "days_outstanding": days_since_flight,
+                "escalation_level": get_spr_escalation_level(
+                    days_since_flight, max_days
+                ),
                 "flight_date": flight_date,
             }
         )
@@ -242,12 +289,15 @@ def get_instructor_has_overdue_sprs(instructor, max_days=30, as_of_date=None):
     """Return True when instructor has at least one overdue SPR.
 
     This uses a DB-side EXISTS check and avoids materializing full overdue
-    flight/report datasets in Python for request-time checks.
+    flight/report datasets in Python for request-time checks. Ages are
+    counted from ``as_of_date``, by default the club's date today, as in
+    ``get_overdue_sprs``; reading that date costs one query and raises when
+    the stored ``SiteConfiguration.club_timezone`` is not a time zone.
     """
     if not instructor:
         return False
 
-    as_of = as_of_date or timezone.localdate()
+    as_of = as_of_date or get_club_today()
     cutoff_date = as_of - timedelta(days=max_days)
     overdue_cutoff = as_of - timedelta(days=7)
 
@@ -657,8 +707,8 @@ def _update_locked_student_progress_snapshot(student):
 
     # 2. Identify required lesson IDs
     lessons = list(TrainingLesson.objects.all())
-    solo_ids = [l.id for l in lessons if l.far_requirement]
-    rating_ids = [l.id for l in lessons if l.is_required_for_private()]
+    solo_ids = [lesson.id for lesson in lessons if lesson.far_requirement]
+    rating_ids = [lesson.id for lesson in lessons if lesson.is_required_for_private()]
 
     solo_total = len(solo_ids)
     rating_total = len(rating_ids)

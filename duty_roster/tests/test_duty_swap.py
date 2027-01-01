@@ -1325,6 +1325,31 @@ class TestOfferAcceptDecline:
         assert swap_request.status == "fulfilled"
         assert swap_request.accepted_offer == swap_offer
 
+    def test_accept_offer_with_no_dev_email_redirect(
+        self,
+        client,
+        alice,
+        swap_request,
+        swap_offer,
+        site_config,
+        settings,
+        django_capture_on_commit_callbacks,
+        mailoutbox,
+    ):
+        settings.EMAIL_DEV_MODE = True
+        settings.EMAIL_DEV_MODE_REDIRECT_TO = ""
+        client.force_login(alice)
+
+        with django_capture_on_commit_callbacks(execute=True):
+            response = client.post(
+                reverse("duty_roster:accept_swap_offer", args=[swap_offer.id])
+            )
+
+        swap_request.refresh_from_db()
+        assert response.status_code == 302
+        assert swap_request.accepted_offer == swap_offer
+        assert not mailoutbox
+
     def test_decline_offer_updates_status(
         self, client, alice, swap_request, swap_offer, site_config
     ):
@@ -2009,7 +2034,7 @@ class TestVolunteerOpportunities:
         where the tow_pilot slot is empty.
         """
         future = date.today() + timedelta(days=7)
-        assignment = DutyAssignment.objects.create(
+        DutyAssignment.objects.create(
             date=future,
             is_scheduled=True,
         )
@@ -2634,7 +2659,7 @@ class TestVolunteerOpportunitiesEdgeCases:
     def test_no_opportunity_when_slot_filled(self, client, alice, site_config):
         """No opportunity is shown for a role that is already filled."""
         future = date.today() + timedelta(days=7)
-        assignment = DutyAssignment.objects.create(
+        DutyAssignment.objects.create(
             date=future,
             is_scheduled=True,
             tow_pilot=alice,  # alice's own slot is filled
@@ -2851,8 +2876,9 @@ class TestSwapVisibilityInCalendar:
         assert "1 open" in content
         assert "2 open" not in content
 
-    def test_calendar_month_preserves_direct_request_visibility_for_staff(
-        self, client, site_config, alice, bob
+    @pytest.mark.parametrize("has_grant", [False, True])
+    def test_calendar_month_direct_request_visibility_requires_staff_grant(
+        self, client, site_config, alice, bob, has_grant
     ):
         duty_date = date.today() + timedelta(days=11)
         DutyAssignment.objects.create(date=duty_date, is_scheduled=True)
@@ -2867,6 +2893,15 @@ class TestSwapVisibilityInCalendar:
         )
         Member.objects.filter(pk=staff_viewer.pk).update(is_staff=True)
         staff_viewer.refresh_from_db(fields=["is_staff"], from_queryset=None)
+        from django.contrib.auth.models import Permission
+
+        if has_grant:
+            staff_viewer.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="duty_roster",
+                    codename="view_all_swap_requests",
+                )
+            )
 
         DutySwapRequest.objects.create(
             requester=alice,
@@ -2894,7 +2929,7 @@ class TestSwapVisibilityInCalendar:
 
         assert response.status_code == 200
         summary = response.context["open_swap_summary_by_date"][duty_date]
-        assert summary["count"] == 2
+        assert summary["count"] == (2 if has_grant else 1)
 
     def test_calendar_keeps_requesters_own_direct_swap_visible(
         self, client, site_config, alice, bob
@@ -2985,6 +3020,15 @@ class TestSwapVisibilityInCalendar:
         )
         if viewer_kind not in {"staff", "ordinary", "superuser"}:
             viewer.groups.add(Group.objects.get(name=viewer_kind))
+        elif viewer_kind == "staff":
+            from django.contrib.auth.models import Permission
+
+            viewer.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label="duty_roster",
+                    codename="view_all_swap_requests",
+                )
+            )
 
         client.force_login(viewer)
         month_response = client.get(
@@ -3090,7 +3134,7 @@ class TestSwapVisibilityInCalendar:
         assert "1 open coverage request" in content
         assert "Direct to Bob Offerer" not in content
 
-    def test_calendar_day_modal_preserves_direct_request_visibility_for_staff(
+    def test_calendar_day_modal_staff_with_permission_sees_direct_request(
         self, client, site_config, alice, bob
     ):
         duty_date = date.today() + timedelta(days=12)
@@ -3106,6 +3150,13 @@ class TestSwapVisibilityInCalendar:
         )
         Member.objects.filter(pk=staff_viewer.pk).update(is_staff=True)
         staff_viewer.refresh_from_db(fields=["is_staff"], from_queryset=None)
+        from django.contrib.auth.models import Permission
+
+        staff_viewer.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="duty_roster", codename="view_all_swap_requests"
+            )
+        )
 
         DutySwapRequest.objects.create(
             requester=alice,

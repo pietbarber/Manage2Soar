@@ -7,6 +7,7 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 from members.role_definitions import CANONICAL_ROLES, CAPABILITY_GRANTS
+from members.tests.role_fixtures import seed_operational_grant_roles
 
 CAPABILITY_MIGRATION = "members.migrations.0052_sync_registered_role_capabilities"
 
@@ -24,15 +25,18 @@ def _ensure_permission(Permission, ContentType, app_label, model, codename):
 
 
 def test_migration_snapshot_is_a_subset_of_the_current_registry():
-    """The frozen 0052 grants remain present after later capability slices."""
+    """Later slices retain the frozen grants unless explicitly retired."""
     snapshot = import_module(CAPABILITY_MIGRATION).MIGRATED_CAPABILITY_GRANTS
     assert set(snapshot) == set(CAPABILITY_GRANTS)
     for role, capabilities in snapshot.items():
-        assert set(capabilities) <= set(CAPABILITY_GRANTS[role])
+        retired = {"logsheet.can_update_maintenance_deadline"}
+        assert set(capabilities) - retired <= set(CAPABILITY_GRANTS[role])
+        assert not retired.intersection(CAPABILITY_GRANTS[role])
 
 
 @pytest.mark.django_db(transaction=True)
 def test_capability_sync_restores_missing_grant_without_changing_existing_roles():
+    seed_operational_grant_roles()
     executor = MigrationExecutor(connection)
     leaf_targets = executor.loader.graph.leaf_nodes()
     before = ("members", "0051_repair_treasurer_finance_permissions")

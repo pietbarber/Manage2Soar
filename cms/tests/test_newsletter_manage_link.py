@@ -84,6 +84,7 @@ class TestNewsletterManageLink:
         officer = make_member(f"nl-link-{flag}")
         setattr(officer, flag, True)
         officer.save()
+        officer._sync_groups()
         client.force_login(officer)
 
         response = client.get(reverse("cms:edit_page", args=[page.pk]))
@@ -96,6 +97,7 @@ class TestNewsletterManageLink:
         webmaster = make_member("nl-link-webmaster")
         webmaster.webmaster = True
         webmaster.save()
+        webmaster._sync_groups()
         client.force_login(webmaster)
 
         response = client.get(reverse("cms:edit_page", args=[page.pk]))

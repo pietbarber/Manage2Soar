@@ -152,6 +152,7 @@ Use this checklist when adding or modifying scheduled jobs so UTC date-boundary 
 
 Completed (club-local helper based):
 - [x] `instructors/management/commands/notify_pending_sprs.py`
+- [x] `instructors/management/commands/notify_late_sprs.py`
 - [x] `instructors/management/commands/send_instructor_summary_emails.py`
 - [x] `duty_roster/management/commands/expire_ad_hoc_days.py`
 - [x] `duty_roster/management/commands/expire_past_swap_requests.py`
@@ -162,7 +163,6 @@ Completed (club-local helper based):
 - [x] `billing/management/commands/send_obligation_reminders.py`
 
 Remaining (still using UTC/server date anchors):
-- [ ] `instructors/management/commands/notify_late_sprs.py`
 - [ ] `instructors/management/commands/notify_aging_logsheets.py`
 
 Not a production scheduler target (sample/dev tooling):
@@ -206,6 +206,10 @@ Rule of thumb for future jobs:
 ## kubectl Commands Reference
 
 ### 🚀 Deployment Commands
+
+The standalone example below is generated from the shared schedule catalog.
+See [schedule maintenance and target differences](../utils/README_CronJobs.md#scheduled-commands).
+
 ```bash
 # Deploy all CronJobs to Kubernetes cluster
 kubectl apply -f k8s-cronjobs.yaml
