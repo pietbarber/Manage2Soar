@@ -6,6 +6,10 @@ separate workstream.
 
 ## Pre-release checks
 
+CI checks both deployment settings against disposable PostgreSQL on pull request
+merge commits and on pushes to `main` and branches beginning with
+`public-preview`.
+
 Run from the application checkout with the deployment environment loaded:
 
 ```bash
