@@ -1,0 +1,23 @@
+{% autoescape off %}
+Instructor Changed
+================================================================================
+
+Hello {{ member.first_name }},
+
+{{ canceller_name }} published a new duty roster, and the instructor has
+changed on {% if requests|length == 1 %}a day{% else %}days{% endif %} you asked for instruction on. The {% if requests|length == 1 %}day is{% else %}days are{% endif %} still on the
+roster and your {% if requests|length == 1 %}request is{% else %}requests are{% endif %} kept.
+
+WHAT CHANGED
+{% for request in requests %}
+{{ request.date|date:"l, F j, Y" }}
+  {{ request.explanation }}
+{% endfor %}
+You do not need to ask again. You will be told when an instructor accepts or
+declines, and you can cancel a request on your requests page.
+
+View My Requests: {{ my_requests_url }}
+
+- Manage2Soar Automated Notification
+  {{ club_name }}
+{% endautoescape %}

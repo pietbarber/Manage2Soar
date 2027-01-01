@@ -128,8 +128,10 @@ from .roster_generator import (
 from .roster_publish import (
     collect_removed_days,
     kept_past_reservations,
+    release_requests_from_departed_instructors,
     remove_day,
     send_day_cancelled_notifications,
+    send_instructor_changed_notifications,
 )
 from .utils.preference_policy import scheduled_preference_roles
 from .utils.role_resolution import RoleResolutionService
@@ -3523,6 +3525,9 @@ def propose_roster(request):
             days_needing_confirmation = []
             # Instructors whose pending-request badge may be out of date.
             instructors_to_refresh = set()
+            # Instruction requests on kept days whose instructor changed;
+            # their students are told once the roster is committed.
+            released_requests = []
             try:
                 with transaction.atomic():
                     # Reconcile the draft with the days already in the roster
@@ -3667,6 +3672,8 @@ def propose_roster(request):
                                 assignment.instructor_id,
                                 assignment.surge_instructor_id,
                             }
+                            had_surge_instructor = bool(assignment.surge_instructor_id)
+                            had_surge_tow_pilot = bool(assignment.surge_tow_pilot_id)
                             for field_name in draft_fields:
                                 setattr(assignment, field_name, None)
                             for field_name, value in assignment_data.items():
@@ -3690,6 +3697,19 @@ def propose_roster(request):
                             # expire_ad_hoc_days.
                             assignment.is_scheduled = True
                             assignment.is_confirmed = True
+                            # A surge slot this publish emptied can be asked
+                            # for again: the flag that a notice went out
+                            # would otherwise suppress the next one.
+                            if (
+                                had_surge_instructor
+                                and not assignment.surge_instructor_id
+                            ):
+                                assignment.surge_notified = False
+                            if (
+                                had_surge_tow_pilot
+                                and not assignment.surge_tow_pilot_id
+                            ):
+                                assignment.tow_surge_notified = False
                             # The day's requests may have moved to another
                             # instructor; their cached badges are refreshed
                             # once the roster is committed.
@@ -3705,6 +3725,13 @@ def propose_roster(request):
                             assignment.role_rows.exclude(
                                 role_key__in=DutyAssignment.LEGACY_ROLE_TO_FIELD
                             ).delete()
+                            # Students accepted by an instructor who is no
+                            # longer on the day go back to pending.
+                            released_requests += (
+                                release_requests_from_departed_instructors(
+                                    assignment, previous_instructors
+                                )
+                            )
                         created_assignments.append(assignment)
                         if normalized_role_rows:
                             for row in normalized_role_rows:
@@ -3755,6 +3782,46 @@ def propose_roster(request):
             for instructor_id in instructors_to_refresh:
                 if instructor_id:
                     invalidate_instructor_pending_cache(instructor_id)
+
+            # Tell the students whose requests a change of instructor
+            # affected; a failure here must not undo the publish.
+            if released_requests:
+                try:
+                    change_result = send_instructor_changed_notifications(
+                        released_requests, request.user
+                    )
+                except Exception:
+                    logger.exception("Failed sending instructor-changed notifications")
+                    names = ", ".join(
+                        sorted(
+                            {
+                                released.slot.student.full_display_name
+                                for released in released_requests
+                            }
+                        )
+                    )
+                    messages.warning(
+                        request,
+                        "The instructor changed on days with instruction "
+                        "requests, but the students could not be notified. "
+                        f"Please contact them: {names}.",
+                    )
+                else:
+                    messages.info(
+                        request,
+                        "The instructor changed on day(s) with instruction "
+                        f"requests; {change_result['notified_count']} of "
+                        f"{change_result['member_count']} student(s) were told "
+                        "that their requests are kept and awaiting an answer.",
+                    )
+                    for name in change_result["no_email"]:
+                        messages.warning(
+                            request,
+                            f"{name} has no e-mail address and was told in the "
+                            "app only.",
+                        )
+                    for error in change_result["errors"]:
+                        messages.warning(request, error)
 
             # Tell the members whose bookings went with a removed day; a
             # failure here must not undo the publish.
