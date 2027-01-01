@@ -26,7 +26,6 @@ from django.conf import settings
 from django.contrib import messages
 from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.core.mail import send_mail
 from django.db import models, transaction
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
@@ -40,7 +39,7 @@ from members.authorization import (
     has_membership_application_view_access,
 )
 from siteconfig.models import SiteConfiguration
-from utils.email import enforce_noreply_from_email
+from utils.email import enforce_noreply_from_email, send_mail
 
 from .account_emails import send_account_setup_email
 from .decorators import non_kiosk_member_required

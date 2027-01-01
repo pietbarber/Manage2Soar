@@ -22,7 +22,9 @@ import bleach
 from bleach.css_sanitizer import CSSSanitizer
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
-from django.core.mail import get_connection
+from django.core.mail import (  # noqa: TID251 -- preserve outbox SMTP timeout.
+    get_connection,
+)
 from django.db import transaction
 from django.template.loader import render_to_string
 from django.urls import reverse

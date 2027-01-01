@@ -165,8 +165,7 @@ def record_completion(
     """
     obligation = ClubObligation.objects.select_for_update().get(pk=obligation.pk)
     if not obligation.is_active or (
-        expected_due_date is not None
-        and expected_due_date != obligation.next_due_date
+        expected_due_date is not None and expected_due_date != obligation.next_due_date
     ):
         raise ValidationError(ALREADY_RECORDED)
     completion = ObligationCompletion.objects.create(

@@ -112,7 +112,7 @@ class LogsheetFinancesPerformanceTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
 
         # Performance reporting
-        print(f"\n=== PERFORMANCE METRICS ===")
+        print("\n=== PERFORMANCE METRICS ===")
         print(f"Request time: {request_time:.4f} seconds")
         print(f"Database queries: {query_count}")
         print(
@@ -177,7 +177,7 @@ class LogsheetFinancesPerformanceTestCase(TestCase):
             response.status_code, 302
         )  # Should redirect after successful update
 
-        print(f"\n=== POST PERFORMANCE METRICS ===")
+        print("\n=== POST PERFORMANCE METRICS ===")
         print(f"POST request time: {request_time:.4f} seconds")
         print(f"Database queries for POST: {query_count}")
         print(
@@ -235,7 +235,7 @@ class FinancesViewQueryAnalysisTestCase(TestCase):
         queries = connection.queries
         query_sqls = [q["sql"] for q in queries]
 
-        print(f"\n=== QUERY ANALYSIS ===")
+        print("\n=== QUERY ANALYSIS ===")
         print(f"Total queries: {len(queries)}")
 
         # Check for optimized queries

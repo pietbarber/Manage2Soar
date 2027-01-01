@@ -544,7 +544,7 @@ class WebmasterAdminPermissionTests(TestCase):
         self.superuser_request.user = self.superuser
 
         # Get admin instances
-        from cms.admin import DocumentAdmin, HomePageContentAdmin, PageAdmin
+        from cms.admin import DocumentAdmin, PageAdmin
 
         self.page_admin = PageAdmin(Page, AdminSite())
         self.document_admin = DocumentAdmin(Document, AdminSite())
@@ -649,7 +649,7 @@ class WebmasterAdminPermissionTests(TestCase):
 @pytest.mark.django_db
 def test_edit_page_url_patterns():
     """Test that edit page URLs are correctly configured."""
-    from django.urls import resolve, reverse
+    from django.urls import reverse
 
     # Test edit page URL (uses page_id, not slug)
     url = reverse("cms:edit_page", kwargs={"page_id": 1})

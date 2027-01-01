@@ -1692,8 +1692,6 @@ def ops_intent_toggle(request, year, month, day):
     if not request.user.is_authenticated:
         return HttpResponse("Not authorized", status=403)
 
-    from django.conf import settings
-
     day_date = date(year, month, day)
     available_as = request.POST.getlist("available_as") or []
 
@@ -2543,7 +2541,7 @@ def get_eligible_members_for_slot(request):
                 {"error": "Role not enabled for this date in the current roster"},
                 status=400,
             )
-    except Exception as e:
+    except Exception:
         logger.exception("Error in get_eligible_members_for_slot (initial checks)")
         return JsonResponse({"error": "Internal error processing request"}, status=500)
 
@@ -2803,7 +2801,7 @@ def get_eligible_members_for_slot(request):
                 "role": role,
             }
         )
-    except Exception as e:
+    except Exception:
         logger.exception("Error in get_eligible_members_for_slot (main logic)")
         return JsonResponse(
             {"error": "Internal error loading eligible members"}, status=500
@@ -3424,7 +3422,9 @@ def propose_roster(request):
 
         elif action == "publish":
             if not has_roster_edit_access(request.user):
-                return HttpResponseForbidden("Publishing requires roster edit permission.")
+                return HttpResponseForbidden(
+                    "Publishing requires roster edit permission."
+                )
             from .utils.email import send_roster_published_notifications
 
             # Use the first active airfield rather than a fixed pk, which
@@ -4000,7 +4000,7 @@ def duty_delinquents_detail(request):
     from django.db.models import Count, Q
     from django.utils.timezone import now
 
-    from duty_roster.models import DutyAssignment, DutyPreference, MemberBlackout
+    from duty_roster.models import DutyPreference, MemberBlackout
     from logsheet.models import Flight
     from members.models import Member
     from members.utils.membership import get_active_membership_statuses
@@ -4301,7 +4301,6 @@ def request_instruction(request, year, month, day):
     can then accept or reject.
     """
     from .forms import InstructionRequestForm
-    from .models import InstructionSlot
 
     day_date = date(year, month, day)
     assignment = get_object_or_404(DutyAssignment, date=day_date)
@@ -4341,7 +4340,7 @@ def request_instruction(request, year, month, day):
     )
 
     if form.is_valid():
-        slot = form.save()
+        form.save()
         messages.success(
             request,
             f"Instruction request submitted for {day_date.strftime('%B %d, %Y')}. "

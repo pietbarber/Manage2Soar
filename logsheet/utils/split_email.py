@@ -5,7 +5,9 @@ from datetime import timedelta
 from time import monotonic
 
 from django.conf import settings
-from django.core.mail import get_connection
+from django.core.mail import (  # noqa: TID251 -- preserve outbox SMTP timeout.
+    get_connection,
+)
 from django.db import transaction
 from django.db.models import Q
 from django.template.loader import render_to_string

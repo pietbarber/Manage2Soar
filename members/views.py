@@ -316,7 +316,6 @@ def member_view(request, member_id):
     member = get_object_or_404(Member, pk=member_id)
     is_self = request.user == member
     kiosk_session = is_kiosk_session(request)
-    can_edit = is_self or request.user.is_superuser
 
     # Decide whether to show solo/checkride buttons
     show_need_buttons = member.glider_rating not in ("private", "commercial")

@@ -159,7 +159,7 @@ Expected log entries:
 Use the management command to compare OR-Tools vs legacy scheduler quality:
 
 ```bash
-python manage.py test_ortools_vs_legacy \
+python manage.py compare_ortools_vs_legacy \
     --year 2026 \
     --month 6 \
     --json > comparison_results.json
@@ -272,7 +272,7 @@ For extra caution, consider a gradual rollout:
 
 ### Week 1: Shadow Mode
 - Keep flag **disabled** in production
-- Run `test_ortools_vs_legacy` command for each scheduled month
+- Run `compare_ortools_vs_legacy` command for each scheduled month
 - Compare results manually before publishing rosters
 - Build confidence in OR-Tools output quality
 
@@ -321,7 +321,7 @@ Run monthly comparisons to ensure OR-Tools continues to outperform legacy:
 
 ```bash
 # Add to cron or CronJob
-python manage.py test_ortools_vs_legacy --year <year> --month <month> --json | \
+python manage.py compare_ortools_vs_legacy --year <year> --month <month> --json | \
     mail -s "OR-Tools Monthly Comparison" ops@example.com
 ```
 
@@ -342,7 +342,7 @@ python manage.py test_ortools_vs_legacy --year <year> --month <month> --json | \
 **Symptoms:** OR-Tools fills fewer slots than legacy
 
 **Investigation:**
-1. Run comparison command: `test_ortools_vs_legacy --verbose`
+1. Run comparison command: `compare_ortools_vs_legacy --verbose`
 2. Check constraint violations in logs
 3. Review member availability and preferences
 4. Check for overly restrictive constraints

@@ -77,9 +77,9 @@ def test_siteconfig_admin_requires_configured_permissions():
 
 @pytest.mark.django_db
 def test_siteconfig_legacy_role_admin_checks_use_stable_metadata_keys():
+    from members.models import RoleMetadata
     from siteconfig.admin import EmailAliasAdmin, MembershipStatusAdmin
     from siteconfig.models import EmailAlias
-    from members.models import RoleMetadata
 
     member_manager_group = Group.objects.get(name="Member Managers")
     webmaster_group = Group.objects.get(name="Webmasters")
@@ -1298,10 +1298,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=False
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=False
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1339,10 +1343,14 @@ class TestPwaIconBackfill:
         ctx_manager.__enter__ = lambda s: io.BytesIO(logo_bytes)
         ctx_manager.__exit__ = MagicMock(return_value=False)
 
-        with patch.object(config.club_logo, "open", return_value=ctx_manager), patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.save", side_effect=fake_save
+        with (
+            patch.object(config.club_logo, "open", return_value=ctx_manager),
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.save", side_effect=fake_save
+            ),
         ):
             config.save()
 
@@ -1369,10 +1377,14 @@ class TestPwaIconBackfill:
         def fake_delete(name):
             deleted_files.append(name)
 
-        with patch(
-            "django.core.files.storage.default_storage.exists", return_value=True
-        ), patch(
-            "django.core.files.storage.default_storage.delete", side_effect=fake_delete
+        with (
+            patch(
+                "django.core.files.storage.default_storage.exists", return_value=True
+            ),
+            patch(
+                "django.core.files.storage.default_storage.delete",
+                side_effect=fake_delete,
+            ),
         ):
             # Clear the logo
             config.club_logo = None

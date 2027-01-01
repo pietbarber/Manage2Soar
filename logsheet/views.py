@@ -63,15 +63,12 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from billing.decorators import billing_app_required
 from duty_roster.models import GliderReservation
 from logsheet.stats_storage import private_stats_name, stats_dump_expired
 from members.decorators import active_member_required
 from members.models import Member
 from members.utils import is_active_member, is_kiosk_session
 from siteconfig.models import (
-    MembershipBillingRule,
-    MembershipGliderRentalRule,
     SiteConfiguration,
 )
 from siteconfig.utils import get_member_name_ordering, get_role_title
@@ -121,9 +118,7 @@ from .models import (
     StatsDumpOutbox,
     Towplane,
     TowplaneChargeScheme,
-    TowplaneChargeTier,
     TowplaneCloseout,
-    TowplaneRentalCharge,
 )
 from .permissions import (
     can_edit_logsheet,
@@ -1560,7 +1555,7 @@ def land_flight_now(request, flight_id):
         # duration and update_fields would otherwise drop that write.
         flight.save(update_fields=["landing_time", "duration"])
         return JsonResponse({"success": True})
-    except Exception as e:
+    except Exception:
         logger.exception("Error landing flight %s", flight_id)
         return JsonResponse(
             {"success": False, "error": "An unexpected error occurred."},
@@ -1634,7 +1629,7 @@ def launch_flight_now(request, flight_id):
             )
 
         return JsonResponse({"success": True})
-    except Exception as e:
+    except Exception:
         logger.exception("Error launching flight %s", flight_id)
         return JsonResponse(
             {"success": False, "error": "An unexpected error occurred."},
@@ -2409,7 +2404,6 @@ def edit_flight(request, logsheet_pk, flight_pk):
         return HttpResponseForbidden("This logsheet is finalized and cannot be edited.")
 
     # Build sorted glider list for template
-    from logsheet.models import Glider
 
     gliders = list(get_available_gliders())
 
@@ -2626,8 +2620,6 @@ def add_flight(request, logsheet_pk):
         return redirect("logsheet:manage", pk=logsheet.pk)
 
     logsheet = get_object_or_404(Logsheet, pk=logsheet_pk)
-
-    from logsheet.models import Glider
 
     gliders = list(get_available_gliders())
 

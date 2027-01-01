@@ -584,7 +584,6 @@ class InstructionSlotModelTests(TestCase):
         )
 
         # Create future duty assignment
-        from duty_roster.models import DutyAssignment
 
         self.future_date = date.today() + timedelta(days=7)
         self.assignment = DutyAssignment.objects.create(
@@ -697,7 +696,6 @@ class InstructionRequestViewTests(TestCase):
         self.student.save()
 
         # Create future duty assignment
-        from duty_roster.models import DutyAssignment
 
         self.future_date = date.today() + timedelta(days=7)
         self.assignment = DutyAssignment.objects.create(
@@ -882,7 +880,6 @@ class InstructorManagementViewTests(TestCase):
         )
 
         # Create future duty assignment
-        from duty_roster.models import DutyAssignment
 
         self.future_date = date.today() + timedelta(days=7)
         self.assignment = DutyAssignment.objects.create(
@@ -1108,7 +1105,6 @@ class InstructionRequestEdgeCaseTests(TestCase):
 
     def test_cannot_request_instruction_for_past_date(self):
         """Test that students cannot request instruction for past dates."""
-        from duty_roster.models import DutyAssignment
 
         past_date = date.today() - timedelta(days=7)
         assignment = DutyAssignment.objects.create(
@@ -1144,7 +1140,7 @@ class InstructionRequestEdgeCaseTests(TestCase):
 
     def test_cannot_cancel_past_date_request(self):
         """Test that students cannot cancel requests for past dates."""
-        from duty_roster.models import DutyAssignment, InstructionSlot
+        from duty_roster.models import InstructionSlot
 
         past_date = date.today() - timedelta(days=7)
         assignment = DutyAssignment.objects.create(
@@ -1175,7 +1171,7 @@ class InstructionRequestEdgeCaseTests(TestCase):
 
     def test_cannot_cancel_already_cancelled_request(self):
         """Test that already cancelled requests show appropriate warning."""
-        from duty_roster.models import DutyAssignment, InstructionSlot
+        from duty_roster.models import InstructionSlot
 
         future_date = date.today() + timedelta(days=7)
         assignment = DutyAssignment.objects.create(
@@ -1203,7 +1199,6 @@ class InstructionRequestEdgeCaseTests(TestCase):
 
     def test_cannot_request_when_no_instructor_assigned(self):
         """Test that students cannot request when no instructor is assigned."""
-        from duty_roster.models import DutyAssignment
 
         future_date = date.today() + timedelta(days=7)
         assignment = DutyAssignment.objects.create(
@@ -1240,7 +1235,7 @@ class InstructionRequestEdgeCaseTests(TestCase):
 
     def test_surge_instructor_fallback(self):
         """Test that surge instructor is used when no primary instructor."""
-        from duty_roster.models import DutyAssignment, InstructionSlot
+        from duty_roster.models import InstructionSlot
 
         surge_instructor = Member.objects.create(
             username="surge",

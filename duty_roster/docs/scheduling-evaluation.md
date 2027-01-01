@@ -68,7 +68,7 @@ scheduled dates; by default the transaction rolls these changes back.
 Optional single-month diagnosis without changing global config:
 
 ```bash
-.venv/bin/python manage.py test_ortools_vs_legacy --year 2027 --month 3 --json
+.venv/bin/python manage.py compare_ortools_vs_legacy --year 2027 --month 3 --json
 ```
 
 ## Report structure

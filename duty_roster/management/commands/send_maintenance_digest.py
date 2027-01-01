@@ -1,13 +1,11 @@
 """Cron command that e-mails open maintenance issues to aircraft meisters.
 
-Built on plain ``BaseCommand``, so it has no job lock and no ``--dry-run``. It
-puts every unresolved ``logsheet.MaintenanceIssue``, grounded ones first, into
+The job puts every unresolved ``logsheet.MaintenanceIssue``, grounded ones first, into
 one e-mail addressed to the ``AircraftMeister`` members, where they have an
 e-mail address, of the aircraft those issues belong to. Nothing is sent when
 there are no unresolved issues or no such recipients.
 """
 
-from django.core.management.base import BaseCommand
 from django.template.loader import render_to_string
 
 from duty_roster.utils.email import get_email_config
@@ -15,13 +13,15 @@ from logsheet.models import AircraftMeister, MaintenanceIssue
 from siteconfig.timezone_utils import get_club_today
 from utils.email import send_mail
 from utils.email_helpers import get_absolute_club_logo_url
+from utils.management.commands.base_cronjob import BaseCronJobCommand
 from utils.url_helpers import build_absolute_url
 
 
-class Command(BaseCommand):
+class Command(BaseCronJobCommand):
+    job_name = "send_maintenance_digest"
     help = "Send weekly maintenance summary to aircraft meisters"
 
-    def handle(self, *args, **options):
+    def execute_job(self, *args, **options):
         today = get_club_today()
         open_issues = MaintenanceIssue.objects.filter(resolved=False).order_by(
             "report_date"
@@ -67,6 +67,12 @@ class Command(BaseCommand):
         if not recipients:
             self.stdout.write(
                 self.style.WARNING("⚠️ No aircraft meisters with email found.")
+            )
+            return
+
+        if self.dry_run:
+            self.stdout.write(
+                f"Would send the maintenance digest to {len(recipients)} aircraft meisters."
             )
             return
 

@@ -80,6 +80,20 @@
     - "{{ m2s_django_static_root }}"
     - "{{ m2s_django_media_root }}"
 
+- name: Create Python virtual environment
+  ansible.builtin.command:
+    argv:
+      - "{{ m2s_python_version }}"
+      - -m
+      - venv
+      - "{{ m2s_venv_path }}"
+    creates: "{{ m2s_venv_path }}/bin/python"
+  become: true
+  become_user: "{{ m2s_app_user }}"
+
+- name: Verify Python virtual environment before installing dependencies
+  ansible.builtin.import_tasks: verify_python_venv.yml
+
 - name: Validate private stats export storage path
   ansible.builtin.command:
     argv:
@@ -273,13 +287,6 @@
   when:
     - m2s_stage_mail_environment | bool
     - settings_module_result.changed
-
-- name: Create Python virtual environment
-  ansible.builtin.command:
-    cmd: "{{ m2s_python_version }} -m venv {{ m2s_venv_path }}"
-    creates: "{{ m2s_venv_path }}/bin/python"
-  become: true
-  become_user: "{{ m2s_app_user }}"
 
 - name: Upgrade pip in virtual environment
   ansible.builtin.pip:

@@ -4,8 +4,9 @@ from unittest import mock
 
 import pytest
 from django.test import Client
-from test_login_throttle_support import trusted_test_proxy  # noqa: F401
-from test_login_throttle_support import (
+
+from utils.tests.test_login_throttle_support import trusted_test_proxy  # noqa: F401
+from utils.tests.test_login_throttle_support import (
     LIMIT,
     _failed_login,
     _make_member,

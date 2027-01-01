@@ -173,7 +173,7 @@ def test_today_roster_group_can_be_disabled(active_member, logsheet, glider):
             "sort_order": 1,
         },
     )
-    config = SiteConfiguration.objects.create(
+    SiteConfiguration.objects.create(
         club_name="Test Club",
         domain_name="test.example.com",
         club_abbreviation="TC",
@@ -526,7 +526,7 @@ def test_existing_visiting_assignment_retained_when_visiting_and_roster_disabled
     visiting_status.can_be_pilot = True
     visiting_status.can_be_passenger = True
     visiting_status.save(update_fields=["can_be_pilot", "can_be_passenger"])
-    config = SiteConfiguration.objects.create(
+    SiteConfiguration.objects.create(
         club_name="Test Club",
         domain_name="test.example.com",
         club_abbreviation="TC",

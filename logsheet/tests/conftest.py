@@ -13,7 +13,7 @@ from logsheet.models import (
     Towplane,
 )
 
-from .test_fixtures_finances import *
+from .test_fixtures_finances import *  # noqa: F403 - re-export fixtures for pytest
 
 User = get_user_model()
 

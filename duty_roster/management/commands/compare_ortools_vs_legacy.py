@@ -5,9 +5,9 @@ This command runs both schedulers on the same input data and produces a detailed
 comparison report including solve times, solution quality metrics, and differences.
 
 Usage:
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3 --json
-    python manage.py test_ortools_vs_legacy --year=2026 --month=3 --roles=instructor,towpilot
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3 --json
+    python manage.py compare_ortools_vs_legacy --year=2026 --month=3 --roles=instructor,towpilot
 """
 
 import json
@@ -315,10 +315,10 @@ class Command(BaseCommand):
         self.stdout.write("\n" + "-" * 70)
         self.stdout.write(self.style.HTTP_INFO("LEGACY SCHEDULER:"))
         if legacy["error"]:
-            self.stdout.write(self.style.ERROR(f"  Status: FAILED"))
+            self.stdout.write(self.style.ERROR("  Status: FAILED"))
             self.stdout.write(self.style.ERROR(f"  Error: {legacy['error']}"))
         else:
-            self.stdout.write(self.style.SUCCESS(f"  Status: SUCCESS"))
+            self.stdout.write(self.style.SUCCESS("  Status: SUCCESS"))
         self.stdout.write(f"  Solve time: {legacy['solve_time_ms']:.2f}ms")
         if legacy["metrics"]["total_slots"] > 0:
             self.stdout.write(
@@ -335,10 +335,10 @@ class Command(BaseCommand):
         self.stdout.write("\n" + "-" * 70)
         self.stdout.write(self.style.HTTP_INFO("OR-TOOLS SCHEDULER:"))
         if ortools["error"]:
-            self.stdout.write(self.style.ERROR(f"  Status: FAILED"))
+            self.stdout.write(self.style.ERROR("  Status: FAILED"))
             self.stdout.write(self.style.ERROR(f"  Error: {ortools['error']}"))
         else:
-            self.stdout.write(self.style.SUCCESS(f"  Status: SUCCESS"))
+            self.stdout.write(self.style.SUCCESS("  Status: SUCCESS"))
         self.stdout.write(f"  Solve time: {ortools['solve_time_ms']:.2f}ms")
         if ortools["metrics"]["total_slots"] > 0:
             self.stdout.write(

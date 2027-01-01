@@ -25,7 +25,9 @@ class BaseCronJobCommandTest(TransactionTestCase):
         """Test that dry run mode skips database locking operations"""
         out = StringIO()
 
-        call_command("test_cronjob", "--dry-run", "--verbosity=2", stdout=out)
+        call_command(
+            "check_cronjob_framework", "--dry-run", "--verbosity=2", stdout=out
+        )
 
         output = out.getvalue()
         self.assertIn("🔍 DRY RUN", output)
@@ -54,7 +56,7 @@ class BaseCronJobCommandTest(TransactionTestCase):
                     )  # (count, details)
                     mock_filter.return_value = mock_delete
 
-                    call_command("test_cronjob", "--verbosity=2", stdout=out)
+                    call_command("check_cronjob_framework", "--verbosity=2", stdout=out)
 
         output = out.getvalue()
         self.assertIn("🚀 Starting test_cronjob", output)
@@ -82,7 +84,7 @@ class BaseCronJobCommandTest(TransactionTestCase):
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
             # The run did not happen, so it must not exit cleanly (#1326).
             with self.assertRaisesMessage(CommandError, "did not run"):
-                call_command("test_cronjob", "--verbosity=2", stdout=out)
+                call_command("check_cronjob_framework", "--verbosity=2", stdout=out)
 
         output = out.getvalue()
         self.assertIn("⏸️ Job test_cronjob is already running on other-pod-123", output)
@@ -105,11 +107,11 @@ class BaseCronJobCommandTest(TransactionTestCase):
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
             # Mock the execute_job to avoid database issues in test
             with patch(
-                "utils.management.commands.test_cronjob.Command.execute_job"
+                "utils.management.commands.check_cronjob_framework.Command.execute_job"
             ) as mock_execute:
                 mock_execute.return_value = "Test completed"
 
-                call_command("test_cronjob", "--verbosity=2", stdout=out)
+                call_command("check_cronjob_framework", "--verbosity=2", stdout=out)
 
         output = out.getvalue()
         self.assertIn("🔄 Replaced expired lock", output)
@@ -138,11 +140,11 @@ class BaseCronJobCommandTest(TransactionTestCase):
 
         # Mock the specific command execution to focus on cleanup
         with patch(
-            "utils.management.commands.test_cronjob.Command.execute_job"
+            "utils.management.commands.check_cronjob_framework.Command.execute_job"
         ) as mock_execute:
             mock_execute.return_value = "Test completed"
 
-            call_command("test_cronjob", "--verbosity=2", stdout=out)
+            call_command("check_cronjob_framework", "--verbosity=2", stdout=out)
 
         output = out.getvalue()
         self.assertIn("🧹 Cleaned up 2 expired locks", output)
@@ -164,7 +166,9 @@ class BaseCronJobCommandTest(TransactionTestCase):
         out = StringIO()
 
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
-            call_command("test_cronjob", "--force", "--verbosity=2", stdout=out)
+            call_command(
+                "check_cronjob_framework", "--force", "--verbosity=2", stdout=out
+            )
 
         output = out.getvalue()
         self.assertIn("🚀 Starting test_cronjob", output)
@@ -187,13 +191,15 @@ class BaseCronJobCommandTest(TransactionTestCase):
 
                     # Mock execute_job to raise an exception
                     with patch(
-                        "utils.management.commands.test_cronjob.Command.execute_job"
+                        "utils.management.commands.check_cronjob_framework.Command.execute_job"
                     ) as mock_execute:
                         mock_execute.side_effect = Exception("Simulated failure")
 
                         # Command should raise exception but still attempt lock release
                         with self.assertRaises(Exception):
-                            call_command("test_cronjob", "--verbosity=2", stdout=out)
+                            call_command(
+                                "check_cronjob_framework", "--verbosity=2", stdout=out
+                            )
 
         # Verify lock release was still attempted despite failure
         mock_filter.assert_called_once()
@@ -204,10 +210,12 @@ class BaseCronJobCommandTest(TransactionTestCase):
         out_quiet = StringIO()
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
             with patch(
-                "utils.management.commands.test_cronjob.Command.execute_job",
+                "utils.management.commands.check_cronjob_framework.Command.execute_job",
                 return_value="Done",
             ):
-                call_command("test_cronjob", "--verbosity=0", stdout=out_quiet)
+                call_command(
+                    "check_cronjob_framework", "--verbosity=0", stdout=out_quiet
+                )
 
         quiet_output = out_quiet.getvalue()
 
@@ -215,10 +223,12 @@ class BaseCronJobCommandTest(TransactionTestCase):
         out_verbose = StringIO()
         with patch("utils.models.CronJobLock.cleanup_expired_locks", return_value=0):
             with patch(
-                "utils.management.commands.test_cronjob.Command.execute_job",
+                "utils.management.commands.check_cronjob_framework.Command.execute_job",
                 return_value="Done",
             ):
-                call_command("test_cronjob", "--verbosity=2", stdout=out_verbose)
+                call_command(
+                    "check_cronjob_framework", "--verbosity=2", stdout=out_verbose
+                )
 
         verbose_output = out_verbose.getvalue()
 

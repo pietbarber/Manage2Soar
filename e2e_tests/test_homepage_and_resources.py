@@ -13,7 +13,7 @@ def test_homepage_anonymous(client):
 @pytest.mark.django_db
 def test_homepage_logged_in(client, django_user_model):
     """A logged-in user can load the site homepage at root URL."""
-    user = django_user_model.objects.create_user(username="testuser", password="pass")
+    django_user_model.objects.create_user(username="testuser", password="pass")
     client.login(username="testuser", password="pass")
     url = reverse("home")
     resp = client.get(url)
@@ -33,9 +33,7 @@ def test_cms_resources_page(client, django_user_model):
 @pytest.mark.django_db
 def test_resources_link_for_logged_in_user(client, django_user_model):
     """When logged in, the nav contains the Resources link pointing to cms:resources."""
-    user = django_user_model.objects.create_user(
-        username="resource_user", password="pass"
-    )
+    django_user_model.objects.create_user(username="resource_user", password="pass")
     client.login(username="resource_user", password="pass")
     # load homepage and inspect the rendered HTML for the resources link
     resp = client.get(reverse("home"))

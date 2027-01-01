@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: ${{ matrix.shard == 0 && 'Validation' || format('Unit tests ({0}/4)', matrix.shard) }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shard 0 runs the checks that do not need the full test suite.
+        shard: [0, 1, 2, 3, 4]
+    env:
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DB_NAME: manage2soar
+      DB_USER: postgres
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+      SITE_URL: https://manage2soar.example.test
+      NEWSLETTER_STORAGE_ROOT: /tmp/manage2soar-newsletters-${{ github.run_id }}-${{ github.run_attempt }}
+      DJANGO_LOG_FILE: /tmp/manage2soar-django.log
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Start authenticated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          printf 'DB_PASSWORD=%s\n' "$password" >> "$GITHUB_ENV"
+          docker run --detach --rm \
+            --name manage2soar-ci-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_DB=manage2soar \
+            --env POSTGRES_USER=postgres \
+            --env "POSTGRES_PASSWORD=$password" \
+            postgres:17
+          for attempt in {1..30}; do
+            if docker exec manage2soar-ci-postgres pg_isready -h 127.0.0.1 -U postgres -d manage2soar; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready" >&2
+          exit 1
+
+      - name: Create private newsletter storage
+        run: install -d -m 700 "$NEWSLETTER_STORAGE_ROOT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Verify generated deployment requirements
+        if: matrix.shard == 0
+        run: |
+          uv export --frozen --no-emit-project --no-dev --output-file requirements.txt
+          git diff --exit-code -- requirements.txt
+
+      - name: Run pre-commit hooks
+        if: matrix.shard == 0
+        run: uv run pre-commit run --all-files
+
+      - name: Check Django configuration and migrations
+        if: matrix.shard == 0
+        run: |
+          for settings in manage2soar.settings manage2soar.settings_single_host; do
+            uv run --locked python manage.py check --settings="$settings"
+            uv run --locked python manage.py makemigrations --check --dry-run --settings="$settings"
+          done
+
+      - name: Set up Node.js
+        if: matrix.shard != 0
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Vendor frontend assets
+        if: matrix.shard != 0
+        run: npm ci && npm run vendor
+
+      - name: Run unit-test shard
+        if: matrix.shard != 0
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: >-
+          uv run --locked --group ci-unit python -m pytest
+          --splits 4 --group "$TEST_SHARD" --splitting-algorithm least_duration --durations=10
+
+      - name: Verify single-host schedule parity with Ansible
+        if: matrix.shard == 0
+        run: >-
+          uv run --locked --group ci-deployment python -m pytest
+          infrastructure/ansible/tests/test_single_host_scheduled_jobs.py
+
+  checks:
+    needs: verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful validation and unit-test shards
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: test "$VERIFY_RESULT" = success

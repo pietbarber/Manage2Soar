@@ -121,6 +121,10 @@ The automated notification system has identified real operational issues:
 
 ### Testing
 
+Run `.venv/bin/python manage.py check_cronjob_framework --verbosity=2` against
+a local development database to exercise lock acquisition, logging, and lock
+release.
+
 - **Unit Tests**: `test_base_cronjob.py` - Core framework
 - **Integration Tests**: `test_cronjob_integration.py` - End-to-end
 - **Command Tests**: Individual command test suites

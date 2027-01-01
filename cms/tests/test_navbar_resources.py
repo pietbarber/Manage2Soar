@@ -59,7 +59,7 @@ def test_member_navbar_shows_report_issue_and_no_welcome_prefix(
             "content": "<p>Member</p>",
         },
     )
-    user = django_user_model.objects.create_user(
+    django_user_model.objects.create_user(
         username="navmember",
         password="testpass123",
         membership_status="Full Member",
@@ -119,7 +119,7 @@ def test_member_navbar_resources_includes_footer_links(client, django_user_model
             "content": '<p><a href="https://example.com/weather">Weather</a></p>',
         },
     )
-    user = django_user_model.objects.create_user(
+    django_user_model.objects.create_user(
         username="memberfooter",
         password="testpass123",
         membership_status="Full Member",
@@ -149,7 +149,7 @@ def test_member_home_renders_without_footer_content(client, django_user_model):
             "content": "<p>Member</p>",
         },
     )
-    user = django_user_model.objects.create_user(
+    django_user_model.objects.create_user(
         username="membernofooter",
         password="testpass123",
         membership_status="Full Member",
@@ -265,7 +265,7 @@ def test_logsheet_drawer_hides_commercial_ticket_link_when_feature_disabled(
         club_abbreviation="TC",
         commercial_rides_enabled=False,
     )
-    user = django_user_model.objects.create_user(
+    django_user_model.objects.create_user(
         username="treasnav",
         password="testpass123",
         membership_status="Full Member",
@@ -301,7 +301,7 @@ def test_logsheet_drawer_hides_commercial_ticket_link_without_required_role(
         club_abbreviation="TC",
         commercial_rides_enabled=True,
     )
-    user = django_user_model.objects.create_user(
+    django_user_model.objects.create_user(
         username="normalnav",
         password="testpass123",
         membership_status="Full Member",

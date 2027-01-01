@@ -399,7 +399,7 @@ class WrittenTestDeleteTests(TestCase):
         new_student.membership_status = "Student Member"
         new_student.save()
 
-        assignment = WrittenTestAssignment.objects.create(
+        WrittenTestAssignment.objects.create(
             template=self.tmpl,
             student=new_student,
             instructor=self.instructor,
@@ -421,7 +421,7 @@ class WrittenTestDeleteTests(TestCase):
             "answers": json.dumps({"1": "A"}),
             "attempt_pk": attempt.pk,
         }
-        response = self.client.post(submit_url, payload)
+        self.client.post(submit_url, payload)
 
         # Check that attempt was created
         attempt = WrittenTestAttempt.objects.get(student=new_student)

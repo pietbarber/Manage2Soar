@@ -69,6 +69,7 @@ repos:
       - id: debug-statements
       - id: name-tests-test
         args: ["--pytest-test-first"]
+        exclude: ^members/tests/role_fixtures\.py$
 
   # Django-specific security checks
   - repo: https://github.com/adamchainz/django-upgrade
@@ -91,6 +92,21 @@ repos:
       - id: black
         language_version: python3
         args: [--line-length=88]
+
+  # Ruff replaces Flake8 while Black and isort remain separate hooks.
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: uv run --locked ruff check
+        language: system
+        types: [python]
+      - id: import-linter
+        name: import-linter
+        entry: uv run --locked lint-imports
+        language: system
+        pass_filenames: false
+        always_run: true
 
   # Additional security scanning for dependencies
   - repo: https://github.com/Lucas-C/pre-commit-hooks-safety

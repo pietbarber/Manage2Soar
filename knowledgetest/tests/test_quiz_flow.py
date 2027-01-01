@@ -500,7 +500,9 @@ class WrittenTestDeleteTests(TestCase):
         self.staff_user.save()
         from django.contrib.auth.models import Group
 
-        self.staff_user.groups.add(Group.objects.get(name="Written Test Administrators"))
+        self.staff_user.groups.add(
+            Group.objects.get(name="Written Test Administrators")
+        )
 
         self.other_user = User.objects.create_user(username="other", password="pass")
         self.other_user.membership_status = "Full Member"

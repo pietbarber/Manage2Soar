@@ -74,6 +74,12 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+.ruff_cache/
+
+# Playwright reports and local previews
+playwright-report/
+test-results/
+preview/
 
 # Translations
 *.mo

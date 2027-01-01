@@ -157,7 +157,7 @@ class TestRosterMessageE2E(DjangoPlaywrightTestCase):
         )
 
         # Login as regular member
-        viewer = self.create_test_member(
+        self.create_test_member(
             username="testmember",
             email="test@example.com",
             membership_status="Full Member",

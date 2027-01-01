@@ -326,7 +326,9 @@ def test_restricted_legacy_page_redirects_readers_with_the_role(
     )
     PageRolePermission.objects.create(page=restricted, role_name="director")
     config = {LEGACY_SLUG: {"publication": publication.pk, "target": "landing"}}
-    client.force_login(make_member("cutover-director", director=True))
+    director = make_member("cutover-director", director=True)
+    director._sync_groups()
+    client.force_login(director)
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
         response = client.get(f"/cms/{LEGACY_SLUG}/")
     assert response.status_code == 302
@@ -354,7 +356,9 @@ def test_ancestor_restricted_legacy_page_gates_readers_without_the_role(
     assert response["Location"] != landing_url(publication)
 
     # A director passes the ancestor restriction: the cutover applies.
-    client.force_login(make_member("cutover-director", director=True))
+    director = make_member("cutover-director", director=True)
+    director._sync_groups()
+    client.force_login(director)
     with override_settings(NEWSLETTER_CUTOVER_REDIRECTS=config):
         response = client.get(f"/cms/{nested}/")
     assert response.status_code == 302

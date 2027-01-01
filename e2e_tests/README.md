@@ -1,43 +1,38 @@
 # E2E and Integration Tests
 
-This directory contains end-to-end (E2E) and integration tests for the Manage2Soar application.
-
-## E2E Tests (`e2e/`)
-
-Browser-based tests using Playwright to validate JavaScript functionality, user interactions, and dynamic content.
+Run `uv run pytest` from the repository root for unit and integration tests.
+This includes the integration tests directly under `e2e_tests/`. The Playwright
+browser suite in `e2e_tests/e2e/` runs when you select it explicitly.
 
 ### Running E2E Tests
 
-**CRITICAL**: E2E tests MUST be run sequentially (NOT in parallel):
+After setting up the project dependencies, install Playwright's Chromium browser:
 
 ```bash
-# Correct - sequential execution
-pytest e2e_tests/e2e/ -v
-
-# pytest-xdist is not installed; if you add it, never run these with -n auto,
-# which would cause race conditions
+uv run playwright install chromium
 ```
 
-### Why No Parallel Execution?
+On Linux, use `uv run playwright install --with-deps chromium` if you also need
+the browser's system libraries. If bundled Chromium is unavailable, the test
+fixture tries system Chrome. Set `PLAYWRIGHT_BROWSER_CHANNEL` to select a
+different installed Chromium channel for that fallback.
 
-The `DjangoPlaywrightTestCase` base class sets the `DJANGO_ALLOW_ASYNC_UNSAFE` environment variable to allow Django ORM operations in Playwright's async context. This setting affects the **entire Python process**, not just individual test classes. Running tests in parallel would cause:
+**Run E2E tests sequentially.** Avoid pytest-xdist options such as `-n auto`.
+The `DjangoPlaywrightTestCase` base class temporarily sets the process-wide
+`DJANGO_ALLOW_ASYNC_UNSAFE` variable for Django ORM access during browser tests.
 
-- Race conditions when setting/unsetting the environment variable
-- Unintended side effects between test processes
-- Unpredictable test failures
+```bash
+uv run pytest e2e_tests/e2e/ -v
+```
 
-### Test Structure
+### Listing Tests
 
-- `conftest.py`: Playwright fixtures and `DjangoPlaywrightTestCase` base class
-- `test_basic_setup.py`: Basic Playwright integration tests (homepage, login, Bootstrap JS)
-- `test_navbar_active_highlighting.py`: Navbar active page highlighting tests (Issue #558)
-- `test_banner_brightness_detection.py`: Banner auto-contrast text detection tests (Issue #558)
-- `test_tinymce.py`: TinyMCE editor tests (initialization, YouTube embedding, media dialog)
-- `test_duty_percentage_validation.py`: Duty roster percentage validation tests
-- `test_duty_swap_auto_accept.py`: Duty swap offer flow tests (cover auto-accept and swap pending workflow)
-- `test_logbook_time_breakouts.py`: Logbook dual/PIC and all-time summary breakout tests
-- `test_logsheet_altitude_buttons.py`: Logsheet altitude button interaction tests
-- `test_maintenance_deadline_update.py`: Maintenance deadline update tests
+Use pytest collection to list test IDs and totals for each suite:
+
+```bash
+uv run pytest --collect-only -q
+uv run pytest e2e_tests/e2e/ -v --collect-only
+```
 
 ### Writing E2E Tests
 
@@ -70,7 +65,7 @@ class TestMyFeature(DjangoPlaywrightTestCase):
 Run with coverage:
 
 ```bash
-pytest e2e_tests/e2e/ --cov=. --cov-report=term-missing -v
+uv run pytest e2e_tests/e2e/ --cov=. --cov-report=term-missing -v
 ```
 
 ## Issue References

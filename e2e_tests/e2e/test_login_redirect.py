@@ -6,8 +6,6 @@ the user is taken back to the original URL after successful login —
 not dropped on the homepage.
 """
 
-from django.urls import reverse
-
 from e2e_tests.e2e.conftest import DjangoPlaywrightTestCase
 
 
@@ -24,7 +22,7 @@ class TestLoginRedirect(DjangoPlaywrightTestCase):
 
     def test_deep_link_redirects_back_after_login(self):
         """After login, user lands on the originally requested URL."""
-        member = self.create_test_member(username="redirecttest")
+        self.create_test_member(username="redirecttest")
 
         # A protected deep-link URL
         deep_url = f"{self.live_server_url}/members/"

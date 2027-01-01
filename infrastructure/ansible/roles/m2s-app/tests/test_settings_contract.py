@@ -27,6 +27,7 @@ REPO_ROOT = next(
 )
 BASE_SETTINGS = REPO_ROOT / "manage2soar" / "settings.py"
 SINGLE_HOST_SETTINGS = REPO_ROOT / "manage2soar" / "settings_single_host.py"
+COMMON_SETTINGS = REPO_ROOT / "manage2soar" / "settings_common.py"
 ENV_TEMPLATE = ROLE_DIR / "templates" / "env.j2"
 ROLE_DEFAULTS = ROLE_DIR / "defaults" / "main.yml"
 ROLE_TASKS = ROLE_DIR / "tasks" / "main.yml"
@@ -68,7 +69,11 @@ REQUIRED_DEPLOYMENT_ENV = {
 
 
 def _tree(path):
-    return ast.parse(path.read_text(encoding="utf-8"))
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    if path in {BASE_SETTINGS, SINGLE_HOST_SETTINGS}:
+        common = ast.parse(COMMON_SETTINGS.read_text(encoding="utf-8"))
+        tree.body = [*common.body, *tree.body]
+    return tree
 
 
 def _assigned_names(tree):
@@ -178,19 +183,13 @@ def test_base_and_single_host_share_the_security_contract():
     )
 
 
-def test_turnstile_timeout_parser_matches_single_host_settings(monkeypatch):
-    """The duplicated timeout parser must behave identically in both modules.
-
-    ``_parse_turnstile_verify_timeout`` is copy-pasted between
-    settings.py and settings_single_host.py (settings modules cannot import
-    each other), so behavior equivalence needs an executable guard, not just
-    the assignment-presence check above.
-    """
+def test_turnstile_timeout_parser_is_shared(monkeypatch):
+    """Both deployment variants use the shared timeout parser."""
     from manage2soar.settings import _parse_turnstile_verify_timeout as base_parser
 
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *_args, **_kwargs: None)
-    single_host = runpy.run_module("manage2soar.settings_single_host")
-    single_host_parser = single_host["_parse_turnstile_verify_timeout"]
+    common = runpy.run_module("manage2soar.settings_common")
+    common_parser = common["_parse_turnstile_verify_timeout"]
 
     cases = [
         ("7.5", 7.5),
@@ -204,7 +203,7 @@ def test_turnstile_timeout_parser_matches_single_host_settings(monkeypatch):
     for raw, expected in cases:
         monkeypatch.setenv("TURNSTILE_VERIFY_TIMEOUT", raw)
         assert base_parser() == expected, raw
-        assert single_host_parser() == expected, raw
+        assert common_parser() == expected, raw
 
 
 def test_single_host_debug_is_not_derived_from_test_detection():

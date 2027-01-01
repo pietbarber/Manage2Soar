@@ -11,7 +11,7 @@ The capability checks are helpers in ``members.authorization``
 from functools import wraps
 
 from django.contrib.auth.views import redirect_to_login
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, render
 
 from members.authorization import (
     can_manage_ground_instruction,

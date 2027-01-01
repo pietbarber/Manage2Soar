@@ -7,14 +7,12 @@ These tests ensure the core framework works reliably across multiple pods.
 
 import os
 import socket
-from datetime import datetime, timedelta
+from datetime import timedelta
 from io import StringIO
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
-from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection, transaction
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
@@ -244,7 +242,6 @@ class TestBaseCronJobCommand(TransactionTestCase):
         """Test successful command execution flow."""
         # Test a simple execution that should work
         from io import StringIO
-        from unittest.mock import Mock
 
         # Create a simple command that does nothing but outputs
         class SimpleTestCommand(BaseCronJobCommand):

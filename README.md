@@ -33,25 +33,12 @@ Major apps:
 
 ### Prerequisites
 
-- Python 3.12+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.14 (uv can install Python)
 - PostgreSQL 17+ (recommended baseline)
+- Node.js and npm for vendoring frontend assets
 - Git
 
 ### Option A: Automated Setup
-
-Before running the script, create and configure a local `.env` file:
-
-```bash
-cp .env.example .env
-```
-
-At minimum, set values for:
-
-- `DJANGO_SECRET_KEY`
-- `DB_PASSWORD`
-
-Ensure the local PostgreSQL database and user already exist before running the script.
-If not, complete the database creation step in Option B first.
 
 ```bash
 git clone https://github.com/pietbarber/Manage2Soar.git
@@ -59,13 +46,17 @@ cd Manage2Soar
 ./infrastructure/scripts/setup-dev.sh
 ```
 
-After setup, start local development on port 8001:
+The script installs the locked dependencies and pre-commit hooks. Complete steps
+3 and 4 in Option B to configure `.env` and create the local PostgreSQL database
+and user. Then vendor frontend assets, apply migrations, and start local
+development on port 8001:
 
 ```bash
-python manage.py runserver 127.0.0.1:8001
+npm ci && npm run vendor
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver 127.0.0.1:8001
 ```
-
-Note: `infrastructure/scripts/setup-dev.sh` installs dependencies and runs migrations, but does not create the PostgreSQL database/user.
 
 ### Option B: Manual Setup
 
@@ -76,20 +67,15 @@ git clone https://github.com/pietbarber/Manage2Soar.git
 cd Manage2Soar
 ```
 
-2. Create and activate a virtual environment:
+2. Install the locked dependencies and pre-commit hooks:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+uv sync
+uv run pre-commit install
+npm ci && npm run vendor
 ```
 
-3. Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-4. Create local environment file:
+3. Create a local environment file:
 
 ```bash
 cp .env.example .env
@@ -100,7 +86,13 @@ At minimum, set values for:
 - `DJANGO_SECRET_KEY`
 - `DB_PASSWORD`
 
-5. Create local database and user (example):
+The [.env.example](.env.example) file lists settings for both the default and
+single-host variants. Optional assignments stay commented so that local setup
+uses the settings defaults. When adding a settings environment variable,
+document it there and supply a safe fallback or wire it into the applicable
+Ansible deployment template.
+
+4. Create the local database and user (example):
 
 ```bash
 sudo -u postgres psql
@@ -117,17 +109,17 @@ ALTER DATABASE manage2soar OWNER TO m2s;
 \q
 ```
 
-6. Apply migrations and create an admin user:
+5. Apply migrations and create an admin user:
 
 ```bash
-python manage.py migrate
-python manage.py createsuperuser
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
 ```
 
-7. Run the dev server on port 8001:
+6. Run the dev server on port 8001:
 
 ```bash
-python manage.py runserver 127.0.0.1:8001
+uv run python manage.py runserver 127.0.0.1:8001
 ```
 
 Open:
@@ -164,7 +156,7 @@ Database auth errors:
 
 Command not found errors:
 
-- Activate the virtualenv first: `source .venv/bin/activate`
+- Install uv and run `uv sync --locked`, then prefix development commands with `uv run`.
 
 Port issues:
 
@@ -172,22 +164,26 @@ Port issues:
 
 ## Testing and Quality
 
-Run tests with pytest:
+See [AGENTS.md](AGENTS.md#command-reference) for the full command table and
+[its testing policy](AGENTS.md#which-checks-to-run) for choosing checks. Unit
+tests are the default; E2E tests are opt-in and run sequentially.
+
+Run the unit suite:
 
 ```bash
-source .venv/bin/activate
-pytest
+uv run pytest
 ```
 
-Contributor tooling:
+Run an individual test or the explicitly requested E2E suite:
 
 ```bash
-pip install pre-commit
-pre-commit install
-pre-commit run --all-files
+uv run pytest path/to/test.py::TestClass::test_name
+uv run pytest e2e_tests/e2e/ -v
 ```
 
-The pre-commit pipeline includes formatting, security checks, and configuration validation.
+The E2E suite runs sequentially and is excluded from default pytest collection.
+Run the applicable `manage.py check`, migration check, and pre-commit commands
+from the canonical command table for configuration or code changes.
 
 ## Production Deployment
 
@@ -225,10 +221,7 @@ Deployment docs:
 
 ## Documentation
 
-- Workflow and business-process docs: [docs/workflows/](docs/workflows/)
-- App-level technical docs: each app's `docs/` directory
-- Additional operational runbooks and guides: [docs/](docs/)
-- Production workstation checklist: [docs/checklists/production-setup.md](docs/checklists/production-setup.md)
+- [Documentation index](docs/README.md) for guides, workflows, runbooks, and reference
 - Deployment and diagnostic scripts: [infrastructure/scripts/](infrastructure/scripts/)
 - Roadmap and contribution opportunities: [roadmap.md](roadmap.md)
 

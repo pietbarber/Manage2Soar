@@ -146,7 +146,7 @@ class TestPersonalChargesView:
             created_by=self.member,
             finalized=True,
         )
-        flight = Flight.objects.create(
+        Flight.objects.create(
             logsheet=logsheet,
             pilot=self.member,
             glider=glider,

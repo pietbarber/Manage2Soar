@@ -8,7 +8,10 @@
                 else ['process-stats-dump-outbox']))
          | list if m2s_cronjobs_enabled | bool else [] }}
 
-# Lookups render on the controller; only the final module connects to the host.
+- name: Verify Python virtual environment for enabled Django scheduled jobs
+  ansible.builtin.import_tasks: verify_python_venv.yml
+  when: m2s_enabled_scheduled_jobs | length > 0
+
 - name: Initialize rendered Django scheduled jobs
   ansible.builtin.set_fact:
     m2s_rendered_scheduled_jobs: []
