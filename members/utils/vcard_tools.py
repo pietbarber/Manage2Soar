@@ -19,7 +19,11 @@ import qrcode
 from django.urls import reverse
 from PIL import Image
 
-from members.utils.image_processing import THUMBNAIL_MEDIUM, create_square_thumbnail
+from members.utils.image_processing import (
+    THUMBNAIL_MEDIUM,
+    create_square_thumbnail,
+    upright,
+)
 from members.utils.roles import get_member_role_metadata
 from utils.url_helpers import build_absolute_url, get_canonical_url
 
@@ -69,7 +73,9 @@ def _encode_photo_base64(member):
         return None
     try:
         with photo_field.open("rb") as photo_file, Image.open(photo_file) as image:
-            photo = image.convert("RGB")
+            # The original, used when there is no thumbnail, may still rely
+            # on its orientation tag.
+            photo = upright(image).convert("RGB")
             if max(photo.size) > THUMBNAIL_MEDIUM:
                 photo = create_square_thumbnail(photo, THUMBNAIL_MEDIUM)
             buffer = BytesIO()
