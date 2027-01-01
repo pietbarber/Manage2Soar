@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, 'public-preview*']
+    branches: [main]
 
 permissions:
   contents: read
