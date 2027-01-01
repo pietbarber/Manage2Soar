@@ -303,7 +303,15 @@ class FlightForm(forms.ModelForm):
                     )
                 elif (
                     ticket.status == CommercialTicket.Status.REDEEMED
-                    and ticket.flight_id not in {None, self.instance.pk}
+                    and ticket.flight_id is None
+                ):
+                    self.add_error(
+                        "ticket_number",
+                        CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE,
+                    )
+                elif (
+                    ticket.status == CommercialTicket.Status.REDEEMED
+                    and ticket.flight_id != self.instance.pk
                 ):
                     self.add_error(
                         "ticket_number",

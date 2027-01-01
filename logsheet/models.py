@@ -784,10 +784,14 @@ class CommercialTicket(models.Model):
     enforced by ``save`` or ``clean``: setting ``status`` directly and saving,
     as the Django admin does, bypasses it.
 
-    Validation requires a redeemed ticket to be linked to a ``flight`` (the
-    link is cleared if that flight is later deleted) and a refunded one not
-    to be. An available ticket may be linked only to a flight that has not
-    launched yet, which reserves it for that flight.
+    Validation requires a redeemed ticket to be linked to a ``flight`` and a
+    refunded one not to be. If the flight of a redeemed ticket is later
+    deleted the link is cleared and the ticket stays redeemed; such a ticket
+    cannot be used for another ride (``REDEEMED_FLIGHT_DELETED_MESSAGE``)
+    until its status is set back to available or it is linked to a flight
+    again, both of which the Django admin allows. An available ticket may be
+    linked only to a flight that has not launched yet, which reserves it for
+    that flight.
 
     ``redeemed_at`` and ``refunded_at`` are maintained by ``save``. Create
     tickets with ``issue_next_available`` to get sequential ticket numbers.
@@ -798,6 +802,13 @@ class CommercialTicket(models.Model):
         AVAILABLE = "available", "Available"
         REDEEMED = "redeemed", "Redeemed"
         REFUNDED = "refunded", "Refunded"
+
+    # Shown by the flight form, the flight views and ``CommercialRide`` when
+    # a redeemed ticket that has lost its flight is entered for a ride.
+    REDEEMED_FLIGHT_DELETED_MESSAGE = (
+        "Ticket was redeemed on a flight that has since been deleted. It "
+        "cannot be used again until an administrator makes it available."
+    )
 
     class RideType(models.TextChoices):
         STANDARD = "standard", "Standard"
@@ -1094,12 +1105,24 @@ class CommercialRide(models.Model):
 
         Raises:
             ValidationError: If the ticket is refunded, is already linked to
-                a different flight, or is still available although the
-                flight has launched.
+                a different flight, is redeemed with no flight (the flight
+                it was redeemed on was deleted), or is still available
+                although the flight has launched.
         """
         if self.ticket.status == CommercialTicket.Status.REFUNDED:
             raise ValidationError(
                 {"ticket": "Commercial ride ticket cannot be refunded."}
+            )
+
+        # One sold ticket pays for one ride. A redeemed ticket whose flight
+        # was deleted has been used, and nothing records for what, so it is
+        # not quietly taken for another flight (issue #1383).
+        if (
+            self.ticket.status == CommercialTicket.Status.REDEEMED
+            and self.ticket.flight_id is None
+        ):
+            raise ValidationError(
+                {"ticket": CommercialTicket.REDEEMED_FLIGHT_DELETED_MESSAGE}
             )
 
         if self.ticket.status == CommercialTicket.Status.AVAILABLE:
@@ -1118,11 +1141,7 @@ class CommercialRide(models.Model):
 
         if (
             self.ticket.status == CommercialTicket.Status.REDEEMED
-            and self.ticket.flight_id
-            not in {
-                None,
-                self.flight_id,
-            }
+            and self.ticket.flight_id != self.flight_id
         ):
             raise ValidationError(
                 {"ticket": "Ticket is already linked to a different flight."}
