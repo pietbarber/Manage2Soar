@@ -380,7 +380,10 @@ class TestPublicationLanding:
         # years never do.
         assert "2 issues" in content
         assert "Hidden draft" not in content
-        assert "2027" not in content
+        assert (
+            reverse("newsletters:archive_year", args=[publication.pk, 2027])
+            not in content
+        )
         # Tiles link straight to the year archive pages.
         assert (
             reverse("newsletters:archive_year", args=[publication.pk, 2025]) in content

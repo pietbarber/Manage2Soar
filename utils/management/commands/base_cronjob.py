@@ -314,6 +314,10 @@ class BaseCronJobCommand(BaseCommand):
 
         It is called once the distributed lock has been acquired, and also
         without a lock under ``--dry-run`` or ``--force``.
+
+        Return ``None`` or a string. ``handle`` returns the value to Django,
+        which writes it to stdout when it is truthy; any other truthy value
+        makes the command fail there, after the job has run (#1394).
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement execute_job() method"
