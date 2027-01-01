@@ -60,6 +60,8 @@ account. Every entry balances: total debits equal total credits.
 - `source`: `manual`, `member_posting`, `opening`, `reversal`, `recurring`.
 - `member_entry`: one-to-one link to the member `LedgerEntry` that produced
   this entry (used by member-ledger integration).
+- `counterpart_entry`: one-to-one link to the receiving member's `LedgerEntry`
+  when this entry posts a member transfer; `member_entry` is then the sender's.
 - `reverses`: one-to-one link from a reversal to the entry it cancels.
 - `source_key`: unique idempotency key, like `LedgerEntry.source_key`.
 - `JournalLine.member`: required on Member Receivables lines and forbidden on
@@ -78,6 +80,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_expense`, `post_income`, `post_cash_transfer` | Plain-language wrappers used by the forms. |
 | `post_member_paid_expense(actor, date, member, expense_account, amount, memo, ...)` | A member paid a club bill out of pocket: credits their member ledger and posts Dr expense, Cr Member Receivables (that member) in one transaction. Requires Finances Setup. |
 | `post_member_reimbursement(actor, date, member, paid_from, amount, memo, ...)` | The club paid a member out of their balance: debits their member ledger and posts Dr Member Receivables (that member), Cr the cash account in one transaction. Paying more than their credit is allowed only with `confirmed_balance_after` equal to the balance it would leave, checked under the books lock; otherwise it raises `OverdrawNotConfirmed` so the form can warn with fresh figures. Requires Finances Setup. |
+| `post_member_transfer(actor, date, from_member, to_member, amount, memo, ...)` | Moves money between two members' accounts: debits the sender's ledger, credits the recipient's, and posts one journal entry, Dr Member Receivables (sender), Cr Member Receivables (recipient). Leaving the sender owing the club needs `confirmed_balance_after`, as above. Requires Finances Setup. |
 | `post_member_entry(entry, actor, account=None, reference="")` | Posts the books side of one member ledger entry. `billing/services.py` calls it for every new entry; see [Member ledger postings](#member-ledger-postings). |
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
@@ -179,6 +182,7 @@ equals the sum of the member ledgers. If either side fails, neither posts.
 | Initial Debit/Credit, opening balance override | Member Receivables against the General Fund |
 | Expense paid by member | Dr the expense; Cr Member Receivables |
 | Reimbursement paid | Dr Member Receivables; Cr the cash or bank account it was paid from |
+| Member transfer (both entries) | One entry: Dr Member Receivables for the sender; Cr Member Receivables for the recipient |
 | Reversal | The mirror image of the original's journal entry |
 
 Rules:
@@ -191,6 +195,8 @@ Rules:
 - **Reversing an entry from before setup** mirrors the default accounts for
   its kind, since the original is part of the opening entry. Reclassify with a
   general journal entry if a different account fits better.
+- **Reversing either half of a member transfer** reverses both halves, with one
+  journal entry.
 - The member ledger form shows a **Club books account** dropdown once the
   books are live; leaving it blank uses the default. Guest remittances get a
   **Deposit to** dropdown.
@@ -210,6 +216,7 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 | `record_expense` | `books/expense/` | Expense paid by club: Dr expense, Cr cash. |
 | `record_member_expense` | `books/member-expense/` | Expense paid by member: Dr expense, Cr Member Receivables (member), plus a member-ledger credit. |
 | `record_member_reimbursement` | `books/member-reimbursement/` | Reimburse a member: Dr Member Receivables (member), Cr cash, plus a member-ledger debit. Warns before the member would end up owing the club. |
+| `record_member_transfer` | `books/member-transfer/` | Transfer between members: Dr Member Receivables (sender), Cr Member Receivables (recipient), plus an entry on each ledger. Warns before the sender would end up owing the club. |
 | `record_income` | `books/income/` | Dr cash, Cr income. |
 | `cash_transfer` | `books/transfer/` | Dr destination, Cr source (both cash accounts). |
 | `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Member Receivables is not offered. |
@@ -390,6 +397,20 @@ amount and resulting balance only: changing the member or amount, a change to
 their balance that still leaves them owing, or waiting more than an hour
 brings a fresh warning. Former members still holding a credit can be
 reimbursed too.
+
+**One member covers another's flying: $60 moved between their accounts**
+(*Transfer between members*)
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Member Receivables (asset, the sender) | 60.00 | |
+| Member Receivables (asset, the recipient) | | 60.00 |
+
+The sender's ledger gets a $60 debit and the recipient's a $60 credit. No cash
+moves, the club earns and spends nothing, and total receivables stay the same;
+only who owes what changes. The form gives the same warning as a reimbursement
+if the sender would end up owing the club. Members whose account isn't at zero
+can be chosen even if they have left the club.
 
 **A negative Member Receivables balance is not an error.** Receivables is an
 asset, so a positive balance means members owe the club. A negative balance

@@ -32,6 +32,7 @@ from billing.ledger_forms import (
     JournalLineFormSet,
     MemberPaidExpenseForm,
     MemberReimbursementForm,
+    MemberTransferForm,
     ReverseJournalForm,
     TransferForm,
 )
@@ -52,6 +53,7 @@ from billing.ledger_services import (
     post_journal_entry,
     post_member_paid_expense,
     post_member_reimbursement,
+    post_member_transfer,
     reverse_journal_entry,
     verify_books,
 )
@@ -359,6 +361,13 @@ def _reimbursement_initial(request):
     return initial
 
 
+def _without_confirmation(data):
+    """Form data minus the overdraw warning's own fields."""
+    return {
+        k: v for k, v in data.items() if k not in {"confirm_overdraw", "overdraw_token"}
+    }
+
+
 ENTRY_FORMS = {
     "expense": {
         "form": ExpenseForm,
@@ -383,12 +392,18 @@ ENTRY_FORMS = {
         ),
         "initial": _reimbursement_initial,
         "post": lambda actor, data: post_member_reimbursement(
-            actor=actor,
-            **{
-                k: v
-                for k, v in data.items()
-                if k not in {"confirm_overdraw", "overdraw_token"}
-            },
+            actor=actor, **_without_confirmation(data)
+        ),
+    },
+    "member_transfer": {
+        "form": MemberTransferForm,
+        "title": "Transfer between members",
+        "help": (
+            "Move money from one member's account balance to another's. No cash "
+            "moves, and the club's income and expenses don't change."
+        ),
+        "post": lambda actor, data: post_member_transfer(
+            actor=actor, **_without_confirmation(data)
         ),
     },
     "income": {
@@ -448,6 +463,12 @@ def record_member_expense(request):
 @books_started_required
 def record_member_reimbursement(request):
     return _record_entry(request, "member_reimbursement")
+
+
+@club_books_view
+@books_started_required
+def record_member_transfer(request):
+    return _record_entry(request, "member_transfer")
 
 
 @club_books_view
@@ -554,7 +575,10 @@ def go_live_setup(request):
 def journal_detail(request, entry_id):
     entry = get_object_or_404(
         JournalEntry.objects.select_related(
-            "created_by", "reverses", "member_entry__ledger__member"
+            "created_by",
+            "reverses",
+            "member_entry__ledger__member",
+            "counterpart_entry__ledger__member",
         ),
         pk=entry_id,
     )

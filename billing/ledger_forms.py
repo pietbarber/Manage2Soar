@@ -1,7 +1,8 @@
 """Forms for the club books pages in ``billing.ledger_views``.
 
-They cover expenses, income, cash transfers, general journal entries, the
-chart of accounts, Finances Setup, journal reversals and the ledger filter.
+They cover expenses, income, member reimbursements, cash and member transfers,
+general journal entries, the chart of accounts, Finances Setup, journal
+reversals and the ledger filter.
 Apart from ``AccountForm``, which is a model form, they only validate input;
 the views pass the cleaned data to ``billing.ledger_services`` for posting,
 or, for the ledger filter, use it to narrow the list.
@@ -21,7 +22,7 @@ from django.db.models import Case, DecimalField, F, Q, Sum, When
 from billing.exceptions import OverdrawNotConfirmed
 from billing.ledger_services import (
     bank_accounts,
-    member_balance_after_reimbursement,
+    member_balance_after_debit,
 )
 from billing.models import Account, JournalEntry, LedgerEntry
 from billing.services import member_label
@@ -164,11 +165,11 @@ class MemberPaidExpenseForm(_EntryDetailsForm):
         )
 
 
-def members_with_credit():
-    """Ids of members whose ledger balance is a credit (the club owes them).
+def members_with_balance():
+    """Ids of members whose ledger balance isn't zero.
 
-    For a subquery: lets the reimbursement form offer former members who
-    still have money coming to them.
+    For a subquery: lets the transfer form offer former members whose account
+    still needs settling.
     """
     signed = Case(
         When(effect=LedgerEntry.Effect.DEBIT, then=F("amount")),
@@ -178,36 +179,46 @@ def members_with_credit():
     return (
         LedgerEntry.objects.values("ledger__member")
         .annotate(balance=Sum(signed))
-        .filter(balance__lt=0)
+        .exclude(balance=0)
         .values("ledger__member")
     )
 
 
-OVERDRAW_SALT = "billing.member-reimbursement.overdraw"
+def members_with_credit():
+    """Ids of members whose ledger balance is a credit (the club owes them).
+
+    For a subquery: lets the reimbursement form offer former members who
+    still have money coming to them.
+    """
+    return members_with_balance().filter(balance__lt=0)
+
+
 # Long enough to read the warning and decide; after that, warn again.
 OVERDRAW_MAX_AGE = 60 * 60
 
 
-class MemberReimbursementForm(_EntryDetailsForm):
-    """Cash the club pays a member out of their account balance.
+class _OverdrawConfirmForm(_EntryDetailsForm):
+    """Base for entries that take money out of a member's account balance.
 
-    Paying out more than the member's credit needs confirming. The warning
+    Taking out more than the member's credit needs confirming. The warning
     carries a signed ``overdraw_token`` naming the member, the amount and the
     balance they would be left with. Ticking ``confirm_overdraw`` counts only
     while the member and amount still match the token, and it hands
-    ``confirmed_balance_after`` to ``post_member_reimbursement``, which
-    rechecks that balance under the books lock. Changing the member or the
-    amount, a balance change that still leaves them owing, or a token older
-    than ``OVERDRAW_MAX_AGE`` brings a fresh warning.
+    ``confirmed_balance_after`` to the posting service, which rechecks that
+    balance under the books lock. Changing the member or the amount, a balance
+    change that still leaves them owing, or a token older than
+    ``OVERDRAW_MAX_AGE`` brings a fresh warning.
+
+    Subclasses name the field holding that member (``payer_field``), the verb
+    the warning uses, and a token salt of their own, so one form's
+    confirmation can't be used on another.
     """
 
-    member = forms.ModelChoiceField(
-        queryset=Member.objects.none(),
-        label="Paid to member",
-        help_text="Their member account is debited for this amount.",
-    )
+    payer_field: str
+    overdraw_verb: str
+    overdraw_salt: str
+
     amount = forms.DecimalField(**AMOUNT_FIELD)
-    paid_from = forms.ModelChoiceField(queryset=Account.objects.none())
     confirm_overdraw = forms.BooleanField(
         required=False,
         widget=forms.HiddenInput,
@@ -215,29 +226,9 @@ class MemberReimbursementForm(_EntryDetailsForm):
     )
     overdraw_token = forms.CharField(required=False, widget=forms.HiddenInput)
 
-    field_order = (
-        "date",
-        "member",
-        "amount",
-        "paid_from",
-        "memo",
-        "reference",
-        "internal_note",
-        "confirm_overdraw",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["memo"].help_text = "Shown on the member's statement."
-        self.fields["member"].queryset = Member.objects.filter(
-            Q(membership_status__in=get_active_membership_statuses())
-            | Q(pk__in=members_with_credit())
-        ).order_by("last_name", "first_name")
-        self.fields["paid_from"].queryset = cash_accounts()
-
     def clean(self):
         cleaned = super().clean()
-        member, amount = cleaned.get("member"), cleaned.get("amount")
+        member, amount = cleaned.get(self.payer_field), cleaned.get("amount")
         if member is not None and amount is not None:
             self._check_overdraw(cleaned, member, amount)
         self._drop_hidden_tick()
@@ -257,11 +248,11 @@ class MemberReimbursementForm(_EntryDetailsForm):
             self.data = data
 
     def _check_overdraw(self, cleaned, member, amount):
-        """Warn unless this payout's overdraw, if any, was confirmed."""
+        """Warn unless this entry's overdraw, if any, was confirmed."""
         self._expired = False
         confirmed = self._confirmed_balance_after(member, amount)
         cleaned["confirmed_balance_after"] = confirmed
-        after = member_balance_after_reimbursement(member, amount)
+        after = member_balance_after_debit(member, amount)
         if after > 0 and after != confirmed:
             if confirmed is not None:
                 reason = "Their balance changed since you confirmed."
@@ -272,7 +263,7 @@ class MemberReimbursementForm(_EntryDetailsForm):
             self.warn_overdraw(member, amount, after - amount, after, reason=reason)
 
     def _confirmed_balance_after(self, member, amount):
-        """The balance the treasurer confirmed for this payout, or None.
+        """The balance the treasurer confirmed for this entry, or None.
 
         Sets ``_expired`` when a ticked confirmation was only too old, so the
         fresh warning can say why it came back.
@@ -281,7 +272,9 @@ class MemberReimbursementForm(_EntryDetailsForm):
         if not token:
             return None
         try:
-            payload = signing.loads(token, salt=OVERDRAW_SALT, max_age=OVERDRAW_MAX_AGE)
+            payload = signing.loads(
+                token, salt=self.overdraw_salt, max_age=OVERDRAW_MAX_AGE
+            )
         except signing.SignatureExpired:
             self._expired = bool(self.cleaned_data.get("confirm_overdraw"))
             return None
@@ -291,7 +284,7 @@ class MemberReimbursementForm(_EntryDetailsForm):
             f"{amount:.2f}"
         ):
             return None
-        # Same payout as the warning: keep the box on screen if another error
+        # Same entry as the warning: keep the box on screen if another error
         # sends the form back.
         self.fields["confirm_overdraw"].widget = forms.CheckboxInput()
         if not self.cleaned_data.get("confirm_overdraw"):
@@ -299,7 +292,7 @@ class MemberReimbursementForm(_EntryDetailsForm):
         return Decimal(payload["after"])
 
     def warn_overdraw(self, member, amount, before, after, reason=""):
-        """Show the overdraw warning with an unticked box for this payout.
+        """Show the overdraw warning with an unticked box for this entry.
 
         ``reason`` leads the message when a confirmation was turned down, so
         the treasurer knows their earlier tick did register.
@@ -307,7 +300,7 @@ class MemberReimbursementForm(_EntryDetailsForm):
         data = self.data.copy()
         data["overdraw_token"] = signing.dumps(
             {"member": member.pk, "amount": f"{amount:.2f}", "after": f"{after:.2f}"},
-            salt=OVERDRAW_SALT,
+            salt=self.overdraw_salt,
         )
         data.pop("confirm_overdraw", None)
         self.data = data
@@ -322,7 +315,7 @@ class MemberReimbursementForm(_EntryDetailsForm):
         lead = f"{reason} " if reason else ""
         self.add_error(
             None,
-            f"{lead}{member_label(member)} has {now}. Paying ${amount:,.2f} "
+            f"{lead}{member_label(member)} has {now}. {self.overdraw_verb} ${amount:,.2f} "
             f"leaves them owing the club ${after:,.2f}. Tick the box below "
             "to post it anyway.",
         )
@@ -344,6 +337,86 @@ class MemberReimbursementForm(_EntryDetailsForm):
             )
         else:
             super().add_post_error(exc)
+
+
+class MemberReimbursementForm(_OverdrawConfirmForm):
+    """Cash the club pays a member out of their account balance."""
+
+    payer_field = "member"
+    overdraw_verb = "Paying"
+    overdraw_salt = "billing.member-reimbursement.overdraw"
+
+    member = forms.ModelChoiceField(
+        queryset=Member.objects.none(),
+        label="Paid to member",
+        help_text="Their member account is debited for this amount.",
+    )
+    paid_from = forms.ModelChoiceField(queryset=Account.objects.none())
+
+    field_order = (
+        "date",
+        "member",
+        "amount",
+        "paid_from",
+        "memo",
+        "reference",
+        "internal_note",
+        "confirm_overdraw",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["memo"].help_text = "Shown on the member's statement."
+        self.fields["member"].queryset = Member.objects.filter(
+            Q(membership_status__in=get_active_membership_statuses())
+            | Q(pk__in=members_with_credit())
+        ).order_by("last_name", "first_name")
+        self.fields["paid_from"].queryset = cash_accounts()
+
+
+class MemberTransferForm(_OverdrawConfirmForm):
+    """Money moved from one member's account balance to another's."""
+
+    payer_field = "from_member"
+    overdraw_verb = "Transferring"
+    overdraw_salt = "billing.member-transfer.overdraw"
+
+    from_member = forms.ModelChoiceField(
+        queryset=Member.objects.none(),
+        help_text="Their member account is debited for this amount.",
+    )
+    to_member = forms.ModelChoiceField(
+        queryset=Member.objects.none(),
+        help_text="Their member account is credited for this amount.",
+    )
+    reference = None  # No check or invoice: the money never leaves the club.
+
+    field_order = (
+        "date",
+        "from_member",
+        "to_member",
+        "amount",
+        "memo",
+        "internal_note",
+        "confirm_overdraw",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["memo"].help_text = "Shown on both members' statements."
+        members = Member.objects.filter(
+            Q(membership_status__in=get_active_membership_statuses())
+            | Q(pk__in=members_with_balance())
+        ).order_by("last_name", "first_name")
+        self.fields["from_member"].queryset = members
+        self.fields["to_member"].queryset = members
+
+    def clean(self):
+        cleaned = super().clean()
+        sender = cleaned.get("from_member")
+        if sender is not None and sender == cleaned.get("to_member"):
+            self.add_error("to_member", "Choose two different members.")
+        return cleaned
 
 
 class IncomeForm(_EntryDetailsForm):

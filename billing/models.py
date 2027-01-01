@@ -121,7 +121,10 @@ class LedgerEntry(models.Model):
     sign. Charges, pending guest payments and reimbursements (money the club
     paid out to the member) are debits; payments, credits and guest
     remittances are credits. An opening balance may be either, and
-    a reversal takes the opposite effect of the entry it reverses.
+    a reversal takes the opposite effect of the entry it reverses. A member
+    transfer is a pair of entries: a debit for the member the money comes from
+    and a credit for the member it goes to, tied together by the
+    ``JournalEntry`` that links to both.
 
     Some kinds carry required links: a flight charge must reference its
     ``flight``, and a guest remittance must reference, through ``remits``, the
@@ -140,6 +143,7 @@ class LedgerEntry(models.Model):
         GUEST_PAYMENT_PENDING = "guest_payment_pending", "Guest payment pending"
         GUEST_REMITTANCE = "guest_remittance", "Guest payment remittance"
         REIMBURSEMENT = "reimbursement", "Reimbursement paid"
+        MEMBER_TRANSFER = "member_transfer", "Member transfer"
         REVERSAL = "reversal", "Reversal"
 
     class Effect(models.TextChoices):
@@ -231,6 +235,7 @@ class LedgerEntry(models.Model):
                         effect="credit",
                     )
                     | models.Q(kind="opening_balance")
+                    | models.Q(kind="member_transfer")
                     | models.Q(kind="reversal")
                 ),
                 name="billing_entry_kind_effect_valid",
@@ -574,6 +579,14 @@ class JournalEntry(models.Model):
         null=True,
         related_name="journal_entry",
     )
+    # The receiving member's entry, when this posts a transfer between members.
+    counterpart_entry = models.OneToOneField(
+        LedgerEntry,
+        on_delete=models.PROTECT,
+        blank=True,
+        null=True,
+        related_name="counterpart_journal_entry",
+    )
     reverses = models.OneToOneField(
         "self",
         on_delete=models.PROTECT,
@@ -603,6 +616,11 @@ class JournalEntry(models.Model):
                 condition=~models.Q(source="reversal")
                 | models.Q(reverses__isnull=False),
                 name="billing_journal_reversal_has_original",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(counterpart_entry__isnull=True)
+                | models.Q(member_entry__isnull=False),
+                name="billing_journal_counterpart_has_member_entry",
             ),
         ]
         indexes = [
