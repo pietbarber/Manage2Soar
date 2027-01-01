@@ -13,9 +13,11 @@ from billing.ledger_services import (
     BankBalance,
     account_balance,
     go_live,
-    member_balance_after_reimbursement,
+    member_balance_after_debit,
+    member_entries_missing_from_books,
     post_expense,
     post_member_reimbursement,
+    post_member_transfer,
     reverse_journal_entry,
     verify_books,
 )
@@ -585,7 +587,7 @@ def test_confirmed_overdraw_is_rechecked_when_the_balance_moves(
     treasurer, member, live
 ):
     payment(member, treasurer, "20", book_account=account("110"))
-    confirmed = member_balance_after_reimbursement(member, "50")
+    confirmed = member_balance_after_debit(member, "50")
     charge(member, treasurer, "10")  # Lands after the treasurer confirmed.
 
     with pytest.raises(OverdrawNotConfirmed) as refused:
@@ -597,7 +599,7 @@ def test_confirmed_overdraw_is_rechecked_when_the_balance_moves(
 
 def test_reimbursement_may_leave_member_owing(treasurer, member, live):
     payment(member, treasurer, "20", book_account=account("110"))
-    assert member_balance_after_reimbursement(member, "50") == D("30.00")
+    assert member_balance_after_debit(member, "50") == D("30.00")
 
     journal = reimburse(member, treasurer, "50", confirmed_balance_after=D("30"))
 
@@ -607,7 +609,7 @@ def test_reimbursement_may_leave_member_owing(treasurer, member, live):
 
 
 def test_balance_after_reimbursement_without_a_ledger(member):
-    assert member_balance_after_reimbursement(member, "25") == D("25.00")
+    assert member_balance_after_debit(member, "25") == D("25.00")
 
 
 def test_reimbursement_must_come_from_cash(treasurer, member, live):
@@ -631,4 +633,211 @@ def test_reversing_a_reimbursement_restores_both_sides(treasurer, member, live):
 
     assert get_balance(entry.ledger) == D("-100.00")
     assert account_balance(account("110")) == D("1100.00")
+    assert verify_books() == []
+
+
+def transfer(sender, recipient, treasurer, amount="60", **kwargs):
+    return post_member_transfer(
+        actor=treasurer,
+        date=kwargs.pop("date", TODAY()),
+        from_member=sender,
+        to_member=recipient,
+        amount=amount,
+        memo=kwargs.pop("memo", "Shared tow"),
+        **kwargs,
+    )
+
+
+def balance(member):
+    return get_balance(member.billing_ledger)
+
+
+def test_transfer_moves_credit_between_members_only(
+    treasurer, member, other_member, live
+):
+    payment(member, treasurer, "100", book_account=account("110"))
+    charge(other_member, treasurer, "75")
+    before = {row.code: account_balance(row) for row in Account.objects.all()}
+
+    journal = transfer(member, other_member, treasurer, "60")
+
+    assert balance(member) == D("-40.00")
+    assert balance(other_member) == D("15.00")
+    # No account moves, not even Member Receivables in total.
+    assert {row.code: account_balance(row) for row in Account.objects.all()} == before
+    assert [
+        (line.account, line.member, line.debit, line.credit)
+        for line in journal.lines.order_by("id")
+    ] == [
+        (receivables(), member, D("60.00"), D("0.00")),
+        (receivables(), other_member, D("0.00"), D("60.00")),
+    ]
+    sent, received = journal.member_entry, journal.counterpart_entry
+    assert sent.member_description == "Transfer to mb-other: Shared tow"
+    assert received.member_description == "Transfer from mb-member: Shared tow"
+    # The club ledger search reads the memo and payee, so both names are there.
+    assert journal.memo == sent.member_description
+    assert journal.payee == "mb-member"
+    assert not member_entries_missing_from_books().exists()
+    assert verify_books() == []
+
+
+def test_transfer_overdraw_needs_confirming(treasurer, member, other_member, live):
+    payment(member, treasurer, "20", book_account=account("110"))
+
+    with pytest.raises(OverdrawNotConfirmed) as refused:
+        transfer(member, other_member, treasurer, "50")
+    assert refused.value.member == member
+    assert refused.value.balance_after == D("30.00")
+    assert not LedgerEntry.objects.filter(
+        kind=LedgerEntry.Kind.MEMBER_TRANSFER
+    ).exists()
+
+    transfer(member, other_member, treasurer, "50", confirmed_balance_after=D("30.00"))
+    assert balance(member) == D("30.00")
+    assert balance(other_member) == D("-50.00")
+    assert verify_books() == []
+
+
+def test_transfer_to_the_same_member_is_refused(treasurer, member, live):
+    payment(member, treasurer, "100", book_account=account("110"))
+    with pytest.raises(ValidationError, match="two different members"):
+        transfer(member, member, treasurer)
+
+
+def test_transfer_waits_for_finances_setup(treasurer, member, other_member):
+    with pytest.raises(ValidationError, match="Finish Finances Setup"):
+        transfer(member, other_member, treasurer)
+
+
+@pytest.mark.parametrize("side", ("member_entry", "counterpart_entry"))
+def test_reversing_either_half_of_a_transfer_reverses_both(
+    treasurer, member, other_member, live, side
+):
+    payment(member, treasurer, "100", book_account=account("110"))
+    journal = transfer(member, other_member, treasurer, "60")
+    halves = {"member_entry", "counterpart_entry"}
+    other_side = getattr(journal, (halves - {side}).pop())
+
+    reversal = reverse_manual_entry(
+        entry=getattr(journal, side),
+        actor=treasurer,
+        effective_date=TODAY(),
+        reason="Wrong member",
+    )
+
+    assert reversal.reverses == getattr(journal, side)
+    assert balance(member) == D("-100.00")
+    assert balance(other_member) == D("0.00")
+    mirror = JournalEntry.objects.get(reverses=journal)
+    assert mirror.member_entry.reverses == journal.member_entry
+    assert mirror.counterpart_entry.reverses == journal.counterpart_entry
+    assert verify_books() == []
+
+    with pytest.raises(ValidationError, match="already been reversed"):
+        reverse_manual_entry(
+            entry=other_side,
+            actor=treasurer,
+            effective_date=TODAY(),
+            reason="Again",
+        )
+
+
+def test_entry_with_a_full_length_description_can_be_reversed(
+    treasurer, member, other_member, live
+):
+    """ "Reversal: " used to push a long description past the field's limit."""
+    entry = post_manual_charge(
+        member=member,
+        actor=treasurer,
+        amount="10",
+        effective_date=TODAY(),
+        description="x" * 255,
+        reason="Test",
+    )
+    halves = transfer(
+        member,
+        other_member,
+        treasurer,
+        "10",
+        memo="y" * 255,
+        confirmed_balance_after=D("20.00"),
+    )
+
+    for original in (entry, halves.member_entry):
+        reversal = reverse_manual_entry(
+            entry=original, actor=treasurer, effective_date=TODAY(), reason="Oops"
+        )
+        assert reversal.member_description.startswith("Reversal: ")
+        assert len(reversal.member_description) == 255
+    assert verify_books() == []
+
+
+def test_transfer_reversed_while_books_are_off_is_synced_once(
+    treasurer, member, other_member, live, club_books
+):
+    payment(member, treasurer, "100", book_account=account("110"))
+    journal = transfer(member, other_member, treasurer, "60")
+    club_books.club_accounting_enabled = False
+    club_books.save()
+    reverse_manual_entry(
+        entry=journal.counterpart_entry,
+        actor=treasurer,
+        effective_date=TODAY(),
+        reason="Wrong member",
+    )
+    club_books.club_accounting_enabled = True
+    club_books.save()
+    assert member_entries_missing_from_books().count() == 2
+
+    call_command("sync_member_books", "--post", "--actor", treasurer.username)
+
+    assert JournalEntry.objects.filter(reverses=journal).count() == 1
+    assert verify_books() == []
+
+
+def test_closed_month_refuses_a_transfer_or_its_reversal_whole(
+    treasurer, member, other_member, live
+):
+    def close(is_closed):
+        BillingPeriod.objects.update_or_create(
+            year=TODAY().year, month=TODAY().month, defaults={"is_closed": is_closed}
+        )
+
+    confirmed = {"confirmed_balance_after": D("60.00")}
+    close(True)
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        transfer(member, other_member, treasurer, **confirmed)
+    assert not LedgerEntry.objects.exists()
+
+    close(False)
+    journal = transfer(member, other_member, treasurer, **confirmed)
+    close(True)
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        reverse_manual_entry(
+            entry=journal.counterpart_entry,
+            actor=treasurer,
+            effective_date=TODAY(),
+            reason="Wrong member",
+        )
+    assert not LedgerEntry.objects.filter(kind=LedgerEntry.Kind.REVERSAL).exists()
+    assert verify_books() == []
+
+
+def test_backdated_transfer_survives_rerunning_setup(treasurer, member, other_member):
+    """Both halves stay out of the opening entry, since the books have them."""
+    start_books(treasurer)
+    yesterday = TODAY() - timedelta(days=1)
+    transfer(
+        member,
+        other_member,
+        treasurer,
+        "60",
+        date=yesterday,
+        confirmed_balance_after=D("60.00"),
+    )
+    assert JournalEntry.objects.get(counterpart_entry__isnull=False).date == TODAY()
+
+    start_books(treasurer, amount=D("2000"))
+
     assert verify_books() == []
