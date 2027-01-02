@@ -215,6 +215,7 @@
                 {% if siteconfig and siteconfig.billing_app_enabled and not siteconfig.club_accounting_enabled %}
                 {% if role_access.billing %}
                <li><a class="dropdown-item" href="{% url 'billing:ledger_list' %}"><i class="bi bi-cash-stack me-1"></i> Member Billing</a></li>
+               <li><a class="dropdown-item" href="{% url 'billing:monthly_dues' %}"><i class="bi bi-calendar-month me-1"></i> Monthly Dues</a></li>
                <li><a class="dropdown-item" href="{% url 'billing:obligation_list' %}"><i class="bi bi-calendar-check me-1"></i> Club Obligations</a></li>
                {% endif %}
                {% endif %}
@@ -242,6 +243,7 @@
             <ul class="dropdown-menu" aria-labelledby="clubFinancesDropdown">
               <li><a class="dropdown-item" href="{% url 'billing:club_ledger' %}"><i class="bi bi-journal-text me-1"></i> Club Ledger</a></li>
               <li><a class="dropdown-item" href="{% url 'billing:ledger_list' %}"><i class="bi bi-cash-stack me-1"></i> Member Billing</a></li>
+              <li><a class="dropdown-item" href="{% url 'billing:monthly_dues' %}"><i class="bi bi-calendar-month me-1"></i> Monthly Dues</a></li>
               {% if role_access.logsheet_finance %}
               <li><a class="dropdown-item" href="{% url 'logsheet:flight_split_request_list' %}"><i class="bi bi-arrow-left-right me-1"></i> Flight Split Requests</a></li>
               {% endif %}

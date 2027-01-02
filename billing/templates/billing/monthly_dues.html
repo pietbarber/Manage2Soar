@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% load billing_extras %}
+
+{% block title %}Monthly Dues{% endblock %}
+
+{% block content %}
+<div class="container py-4">
+  <div class="mb-3">
+    <p class="text-uppercase text-muted small mb-1">Treasurer workspace</p>
+    <h1 class="h3 mb-0">Monthly Dues</h1>
+  </div>
+  {% include "billing/books/_messages.html" %}
+  {% include "billing/books/_form_errors.html" %}
+
+  <p class="text-muted">
+    Each member is charged the monthly dues set on their membership status, dated the first of the month.
+    {% if perms.siteconfig.change_membershipstatus %}<a href="{% url 'admin:siteconfig_membershipstatus_changelist' %}">Edit dues amounts</a>{% endif %}
+  </p>
+
+  <form method="get" class="row g-3 align-items-end mb-3">
+    <div class="col-sm-4 col-lg-3">{% include "billing/books/_field.html" with field=form.month %}</div>
+    {% if form.book_account %}
+    <div class="col-sm-5 col-lg-4">{% include "billing/books/_field.html" with field=form.book_account %}</div>
+    {% endif %}
+    <div class="col-auto"><button class="btn btn-outline-primary mb-3" type="submit">Update preview</button></div>
+  </form>
+
+  {% if without_amount %}
+  <div class="alert alert-warning" role="alert">
+    <strong>No dues amount is set for these members' status, so they aren't in the list:</strong>
+    <ul class="mb-0">
+      {% for member in without_amount %}<li>{{ member|member_name }} ({{ member.membership_status|default:"no status" }})</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  {% if past_month and not closed %}
+  <div class="alert alert-info" role="alert">
+    This list uses each member's status and dues amount today, not in {{ month|date:"F Y" }}. Check for anyone who has left or changed status since then.
+  </div>
+  {% endif %}
+  {% if closed %}
+  <div class="alert alert-warning" role="alert">
+    The {{ month|date:"F Y" }} billing period is closed. <a class="alert-link" href="{% url 'billing:period_list' %}">Reopen it</a> to charge dues.
+  </div>
+  {% endif %}
+  {% if needs_account and month %}
+  <div class="alert alert-info" role="alert">Choose an income account and update the preview to charge dues.</div>
+  {% endif %}
+
+  {% if rows %}
+  {# autocomplete="off" stops Firefox restoring ticks by position on reload, which can move them to other members. #}
+  <form method="post" action="{% url 'billing:monthly_dues' %}" autocomplete="off">
+    {% csrf_token %}
+    <input type="hidden" name="month" value="{{ month|date:'Y-m-d' }}">
+    {% if account %}<input type="hidden" name="book_account" value="{{ account.pk }}">{% endif %}
+    <div class="card border-0 shadow-sm mb-3">
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+          <thead>
+            <tr>
+              <th scope="col" class="text-start">Charge</th>
+              <th scope="col" class="text-start">Member</th>
+              <th scope="col" class="text-start">Status</th>
+              <th scope="col" class="text-start">Notes</th>
+              <th scope="col" class="text-end">Dues</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+            {% with dues=row.dues %}
+            <tr>
+              <td class="text-start">
+                <input class="form-check-input" type="checkbox" name="charge" id="charge-{{ dues.member.pk }}" value="{{ dues.member.pk }}:{{ dues.snapshot }}" data-amount="{{ dues.amount }}"{% if row.tick %} checked{% endif %}{% if dues.charged or closed or needs_account %} disabled{% endif %}>
+              </td>
+              <td class="text-start"><label for="charge-{{ dues.member.pk }}">{{ dues.member|member_name }}</label></td>
+              <td class="text-start">{{ dues.member.membership_status }}</td>
+              <td class="text-start small">
+                {% if dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Already charged {{ dues.charged.amount|money }}</a></div>{% endif %}
+                {% if dues.reversals and not dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Dues for this month were reversed</a></div>{% endif %}
+                {% for charge in dues.other_charges %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Possible duplicate: {{ charge.amount|money }} charged {{ charge.effective_date|date:"M j" }}, "{{ charge.member_description }}"</a></div>{% endfor %}
+                {% if dues.account_off %}<div>Account isn't active</div>{% endif %}
+                {% if dues.joined_late %}<div>Joined {{ dues.member.joined_club|date:"M j, Y" }}</div>{% endif %}
+              </td>
+              <td class="text-end text-nowrap">{{ dues.amount|money }}</td>
+            </tr>
+            {% endwith %}
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colspan="4" class="text-end">Total to charge</th>
+              <td class="text-end text-nowrap fw-bold" id="dues-total" aria-live="polite">{{ total|money }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+    {% if to_charge and not closed and not needs_account %}
+    <button class="btn btn-primary" type="submit">Charge dues for {{ month|date:"F Y" }}{% if account %} to {{ account.name }}{% endif %}</button>
+    {% endif %}
+  </form>
+  {% elif month %}
+  <div class="card border-0 shadow-sm">
+    <div class="card-body text-muted">Nobody has dues to charge. Set a monthly dues amount on each membership status that pays dues.</div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+{{ block.super }}
+<script>
+  (function () {
+    const total = document.getElementById("dues-total");
+    const boxes = Array.from(document.querySelectorAll('input[name="charge"]'));
+    if (!total) return;
+    function update() {
+      const sum = boxes.reduce((cents, box) => cents + (box.checked ? Math.round(Number(box.dataset.amount) * 100) : 0), 0);
+      total.textContent = (sum / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+    }
+    boxes.forEach((box) => box.addEventListener("change", update));
+    update();
+  })();
+</script>
+{% endblock %}

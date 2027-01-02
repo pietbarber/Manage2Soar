@@ -7,8 +7,8 @@ it come from and go?": bank and cash balances, expenses such as field rent and
 maintenance, other income, and the General Fund.
 
 Active members with `billing.can_manage_billing` and active superusers reach the books from the **Club Finances** menu.
-While club books are on, Member Billing moves from **Log Sheets** to that menu,
-below Club Ledger.
+While club books are on, Member Billing and Monthly Dues move from **Log Sheets**
+to that menu, below Club Ledger.
 
 ## Enabling
 
@@ -46,7 +46,7 @@ Balances on screen are shown in each account's normal direction.
 - Contra and loss accounts: `member_credits`, `bad_debt`.
 
 Migration `0012` seeds a generic chart with every role, plus common accounts:
-Accounts Payable, Dues, Donations, Field Rent, Aircraft Maintenance, Fuel,
+Accounts Payable, Membership Dues, Donations, Field Rent, Aircraft Maintenance, Fuel,
 Insurance, Utilities and Bank Fees. It seeds one bank account, **110
 Checking**, for the treasurer to rename (for example, to the bank's name).
 Additional bank accounts go in the same block: 111, 112, and so on.

@@ -13,8 +13,8 @@ pending or locked flight split requests that have not expired.
 
 ``lock_period_for_date`` and ``lock_period_for_correction`` take a row lock on
 the period with ``select_for_update``, so they must run inside a transaction.
-``billing.ledger_services`` and ``logsheet.views`` use the first and
-``billing.services`` the second.
+``billing.ledger_services``, ``billing.dues`` and ``logsheet.views`` use the
+first and ``billing.services`` the second.
 """
 
 from calendar import monthrange

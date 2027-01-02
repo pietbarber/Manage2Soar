@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document summarizes the primary service-layer APIs in billing/services.py and period-control APIs in billing/periods.py.
+This document summarizes the primary service-layer APIs in billing/services.py, period-control APIs in billing/periods.py and the dues batch in billing/dues.py.
 
 ## Service Layer (billing/services.py)
 
@@ -29,6 +29,11 @@ This document summarizes the primary service-layer APIs in billing/services.py a
 
 - close_period(year, month, actor, reason)
 - reopen_period(period, actor, reason): a reopened period is never closed automatically again; close it by hand with close_period
+
+## Dues APIs (billing/dues.py)
+
+- dues_rows(month, account): who owes dues for a month, and what to check first
+- charge_dues(actor, month, reviewed, book_account): charges the reviewed members, all or none
 
 ## Behavioral guarantees
 

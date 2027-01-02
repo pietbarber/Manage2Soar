@@ -21,6 +21,7 @@ The new system uses the `MembershipStatus` model in the `siteconfig` app to stor
 - **Status name**: The display name (e.g., "Full Member")
 - **Active flag**: Whether this status grants member access
 - **Flight eligibility**: Whether members with this status can be selected as a pilot or passenger on flights
+- **Monthly dues**: What the [Monthly Dues page](../../billing/docs/dues.md) charges members with this status
 - **Sort order**: Display order in lists and dropdowns
 - **Description**: Optional explanation of the status
 

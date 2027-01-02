@@ -1,13 +1,13 @@
 """URL routes for the billing app, included under the ``billing`` namespace.
 
 Member ledgers and billing periods are served by ``billing.views``, the club
-books under ``books/`` by ``billing.ledger_views``, and club obligations by
-``billing.obligation_views``.
+books under ``books/`` by ``billing.ledger_views``, monthly dues by
+``billing.dues_views``, and club obligations by ``billing.obligation_views``.
 """
 
 from django.urls import path
 
-from billing import ledger_views, obligation_views, views
+from billing import dues_views, ledger_views, obligation_views, views
 
 app_name = "billing"
 
@@ -42,6 +42,7 @@ urlpatterns = [
         views.remit_guest_payment_entry,
         name="guest_payment_remit",
     ),
+    path("dues/", dues_views.monthly_dues, name="monthly_dues"),
     # Club books (double-entry general ledger) under the Club Finances menu.
     path("books/", ledger_views.club_ledger, name="club_ledger"),
     path("books/export/", ledger_views.club_ledger_csv, name="club_ledger_csv"),
