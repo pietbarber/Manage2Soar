@@ -779,6 +779,7 @@ class MembershipStatusAdmin(AdminHelperMixin, admin.ModelAdmin):
         "is_active",
         "can_be_pilot",
         "can_be_passenger",
+        "monthly_dues",
         "sort_order",
         "created_at",
     )
@@ -786,6 +787,7 @@ class MembershipStatusAdmin(AdminHelperMixin, admin.ModelAdmin):
         "is_active",
         "can_be_pilot",
         "can_be_passenger",
+        "monthly_dues",
         "sort_order",
     )
     list_filter = ("is_active", "created_at")
@@ -802,6 +804,7 @@ class MembershipStatusAdmin(AdminHelperMixin, admin.ModelAdmin):
                     "is_active",
                     "can_be_pilot",
                     "can_be_passenger",
+                    "monthly_dues",
                     "sort_order",
                     "description",
                 )

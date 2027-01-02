@@ -9,6 +9,7 @@ This directory contains comprehensive documentation for the **billing** Django a
 - [View Functions](views.md) - View functions, forms, and URL routes
 - [Decorators](decorators.md) - Authentication and authorization decorators
 - [Club Books (General Ledger)](general-ledger.md) - Opt-in double-entry club books under the Club Finances menu
+- [Monthly Dues](dues.md) - Charging dues by membership status
 - [Club Obligations](obligations.md) - Checklist of recurring club paperwork with reminders
 - [Development Guide](development.md) - How to work with the billing app
 - [API Reference](api.md) - Service-layer entry points and usage patterns
@@ -23,6 +24,7 @@ The billing app handles:
 - Manual charges and payments
 - Financial statement generation
 - Opt-in double-entry club books: Finances Setup opening balances, bank accounts, expenses, income, transfers ([details](general-ledger.md))
+- Monthly dues: one reviewed batch of charges, with amounts set per membership status ([details](dues.md))
 - Club Obligations: recurring filings and payments with due dates, history and reminders ([details](obligations.md))
 
 ### Enable Billing App
@@ -50,6 +52,9 @@ billing_app_enabled = True
 | `ledger_services.py` | Club books posting, reversal, balances, `verify_books` |
 | `ledger_forms.py` | Club books forms |
 | `ledger_views.py` | Club books views (Club Finances menu) |
+| `dues.py` | Monthly dues: who owes them, and the batch charge |
+| `dues_forms.py` | Month and income account picker for dues |
+| `dues_views.py` | Monthly Dues page |
 | `obligations.py` | Club Obligations: due dates, completions, reminders |
 | `obligation_forms.py` | Club Obligations forms |
 | `obligation_views.py` | Club Obligations views |

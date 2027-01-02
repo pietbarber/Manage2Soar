@@ -66,6 +66,7 @@ erDiagram
         boolean is_active
         boolean can_be_pilot
         boolean can_be_passenger
+        decimal monthly_dues
         int sort_order
         text description
         datetime created_at
@@ -127,8 +128,9 @@ erDiagram
 ## MembershipStatus
 - **Purpose:** Configurable membership statuses that replace hardcoded membership types (Issue #169).
 - **Key Features:** Dynamic membership statuses, active/inactive control, flight pilot/passenger eligibility, custom sort ordering, deletion protection
-- **Fields:** name (unique), is_active, can_be_pilot, can_be_passenger, sort_order, description, timestamps
+- **Fields:** name (unique), is_active, can_be_pilot, can_be_passenger, monthly_dues, sort_order, description, timestamps
 - **Flight selection:** `can_be_pilot` and `can_be_passenger` govern flight form eligibility. Deceased members are excluded from all flight participant fields regardless of these flags. Existing statuses are initialized by migration; future statuses should have both flags reviewed in admin.
+- **Monthly dues:** `monthly_dues` is what the billing app's [Monthly Dues page](../../billing/docs/dues.md) charges members with this status. Zero means no dues; blank means not decided.
 - **Usage:** Referenced by Member model, managed via Django admin, provides flexible membership classification
 
 ## MailingList

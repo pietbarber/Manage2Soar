@@ -1701,6 +1701,17 @@ class MembershipStatus(models.Model):
         default=True,
         help_text="Members with this status may be selected as a passenger on flights.",
     )
+    monthly_dues = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        blank=True,
+        null=True,
+        validators=[MinValueValidator(0)],
+        help_text=(
+            "Amount the Monthly Dues page charges members with this status. "
+            "Enter 0 for no dues. Leave blank if it hasn't been decided."
+        ),
+    )
     sort_order = models.PositiveIntegerField(
         default=100,
         help_text="Sort order for display in dropdowns and lists (lower numbers appear first)",
