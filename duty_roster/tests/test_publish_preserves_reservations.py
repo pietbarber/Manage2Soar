@@ -11,6 +11,7 @@ them as they are, and the publisher is told that they were kept.
 
 import logging
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -1734,11 +1735,105 @@ def test_a_day_left_with_no_instructor_keeps_its_requests_and_tells_the_students
         notice.user: notice.message
         for notice in Notification.objects.filter(user__in=[student, second_student])
     }
-    assert notices[student].startswith("No instructor is scheduled for")
-    assert "kept but no longer confirmed, and cannot be answered" in notices[student]
-    assert "is kept, and cannot be answered" in notices[second_student]
+    never_accepted = (
+        f"No instructor is scheduled for {long_date(DAY_ONE)} at present; "
+        "your instruction request for that day is kept, but cannot be "
+        "accepted until one is."
+    )
+    assert notices[second_student] == never_accepted
+    assert notices[student] == (
+        never_accepted
+        + f" The earlier acceptance for {long_date(DAY_ONE)} no longer stands."
+    )
     shown = shown_messages(response)
     assert any("2 of 2 student(s) were told" in m for m in shown)
+    assert any(
+        f"No instructor is scheduled on {long_date(DAY_ONE)}; 2 instruction "
+        "request(s)" in m
+        for m in shown_messages(response, "warning")
+    )
+
+
+def test_a_student_with_different_kinds_of_day_is_told_the_truth_about_each(
+    publisher, airfield, instructor, other_instructor, student
+):
+    """One confirmation lost, and one request that never had one."""
+    replaced = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    emptied = DutyAssignment.objects.create(
+        date=DAY_TWO, location=airfield, instructor=instructor
+    )
+    accepted_request(replaced, student, instructor)
+    ask_for_instruction(emptied, student)
+    mail.outbox.clear()
+
+    publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)}), (DAY_TWO, {})])
+
+    notice = Notification.objects.filter(user=student).latest("pk").message
+    assert notice == (
+        f"Your instruction request for {long_date(DAY_ONE)} is no longer "
+        "confirmed: the instructor who accepted it is no longer instructing "
+        "that day, and it is pending again. No instructor is scheduled for "
+        f"{long_date(DAY_TWO)} at present; your instruction request for that "
+        "day is kept, but cannot be accepted until one is."
+    )
+    [message] = mail.outbox
+    assert "Instruction requests changed - 2 days" in message.subject
+    for body in (str(message.body), str(message.alternatives[0][0])):
+        assert "no longer confirmed: it is pending again" in body
+        assert "they are no longer confirmed" not in body
+        assert "they do not all stand as they did" in body
+
+
+def test_the_notice_names_the_days_whose_acceptance_no_longer_stands():
+    """On days with no instructor, only some requests may have been accepted."""
+
+    def released(day, was_accepted):
+        return roster_publish.ReleasedRequest(
+            slot=SimpleNamespace(assignment=SimpleNamespace(date=day)),
+            was_accepted=was_accepted,
+        )
+
+    both_days = (
+        f"No instructor is scheduled for {long_date(DAY_ONE)}, "
+        f"{long_date(DAY_TWO)} at present; your instruction requests for those "
+        "days are kept, but cannot be accepted until one is."
+    )
+    assert roster_publish._notice_text(
+        [released(DAY_ONE, True), released(DAY_TWO, False)]
+    ) == (
+        f"{both_days} The earlier acceptance for {long_date(DAY_ONE)} no "
+        "longer stands."
+    )
+    assert roster_publish._notice_text(
+        [released(DAY_ONE, True), released(DAY_TWO, True)]
+    ) == (
+        f"{both_days} The earlier acceptances for {long_date(DAY_ONE)}, "
+        f"{long_date(DAY_TWO)} no longer stand."
+    )
+    assert (
+        roster_publish._notice_text(
+            [released(DAY_ONE, False), released(DAY_TWO, False)]
+        )
+        == both_days
+    )
+
+
+def test_every_pending_request_is_reported_on_a_day_whose_instructors_had_gone(
+    publisher, airfield, instructor, other_instructor, student, second_student
+):
+    """Both left before the publish; one request names one of them, one nobody."""
+    assignment = DutyAssignment.objects.create(date=DAY_ONE, location=airfield)
+    accepted_request(assignment, student, instructor)
+    request_instruction(assignment, second_student, None)
+    mail.outbox.clear()
+
+    response = publisher([(DAY_ONE, {})])
+
+    assert sorted(message.to[0] for message in mail.outbox) == sorted(
+        [student.email, second_student.email]
+    )
     assert any(
         f"No instructor is scheduled on {long_date(DAY_ONE)}; 2 instruction "
         "request(s)" in m
@@ -1766,6 +1861,14 @@ def test_republishing_a_day_that_still_has_no_instructor_tells_nobody_again(
     assert mail.outbox == []
     assert notification_pks() == notices
     assert [m for m in shown_messages(response) if "were told" in m] == told_before
+    # The publisher is still warned about the day, each time.
+    assert (
+        sum(
+            "1 instruction request(s) on that day cannot be answered" in m
+            for m in shown_messages(response, "warning")
+        )
+        == 2
+    )
 
 
 def test_a_pending_request_is_not_mentioned_when_the_day_still_has_an_instructor(
@@ -1840,6 +1943,9 @@ def test_an_accepted_request_that_names_nobody_is_left_alone(
 
     publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
 
+    # The publish went through, and left the request alone.
+    assignment.refresh_from_db()
+    assert assignment.instructor == other_instructor
     slot.refresh_from_db()
     assert (slot.status, slot.instructor_response) == ("confirmed", "accepted")
     assert mail.outbox == []
@@ -1863,17 +1969,27 @@ def test_a_student_who_becomes_the_days_instructor_is_not_named_as_their_own(
 
 
 def test_a_change_of_instructor_today_releases_the_request(
-    airfield, instructor, other_instructor, student
+    airfield,
+    instructor,
+    other_instructor,
+    student,
+    django_capture_on_commit_callbacks,
+    caplog,
 ):
     assignment = DutyAssignment.objects.create(
         date=timezone.localdate(), location=airfield, instructor=other_instructor
     )
     slot = accepted_request(assignment, student, instructor)
 
-    [released] = roster_publish.release_requests_from_departed_instructors(
-        assignment, {instructor.pk}
-    )
+    with django_capture_on_commit_callbacks(execute=True):
+        [released] = roster_publish.release_requests_from_departed_instructors(
+            assignment, {instructor.pk}
+        )
 
+    # Logged at a level the default configuration keeps.
+    [record] = [r for r in caplog.records if "Roster publish" in r.getMessage()]
+    assert record.levelname == "WARNING"
+    assert f"named member {instructor.pk}" in record.getMessage()
     assert released.slot == slot
     assert released.was_accepted
     assert is_back_to_pending(slot)
@@ -1986,6 +2102,11 @@ def test_a_student_with_requests_on_two_changed_days_gets_one_message(
         long_date(DAY_TWO)
     )
     assert Notification.objects.filter(user=student).count() == 1
+    assert Notification.objects.get(user=student).message == (
+        f"Your instruction requests for {long_date(DAY_ONE)}, "
+        f"{long_date(DAY_TWO)} are no longer confirmed: whoever accepted them "
+        "is no longer instructing on those days, and they are pending again."
+    )
 
 
 def test_a_past_day_whose_instructor_changes_is_left_as_it_is(
@@ -2064,7 +2185,7 @@ def test_a_failed_email_about_the_change_is_reported_and_not_counted(
 
     shown = " ".join(shown_messages(response))
     assert "0 of 1 student(s) were told" in shown
-    assert "The e-mail to Student Member about the change of instructor" in shown
+    assert "The e-mail to Student Member about the instruction request(s) on" in shown
     assert Notification.objects.filter(user=student).count() == 1
 
 
@@ -2090,7 +2211,7 @@ def test_one_failed_email_about_the_change_does_not_stop_the_others(
     assert [message.to for message in mail.outbox] == [[second_student.email]]
     shown = " ".join(shown_messages(response))
     assert "1 of 2 student(s) were told" in shown
-    assert "The e-mail to Student Member about the change of instructor" in shown
+    assert "The e-mail to Student Member about the instruction request(s) on" in shown
     assert Notification.objects.filter(user__in=[student, second_student]).count() == 2
 
 

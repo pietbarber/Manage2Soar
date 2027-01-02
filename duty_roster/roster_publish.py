@@ -48,6 +48,7 @@ too, and those students are told that nobody can answer them for now.
 import logging
 from dataclasses import dataclass, field
 
+from django.db import transaction
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -462,15 +463,17 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
       and response time cleared, so the instructors now on the day see it
       and decide, and it counts towards their per-instructor student limit
       once one of them accepts it. Its student is reported.
-    - A pending request only has its instructor cleared.
+    - A pending request only has its instructor cleared; its student is not
+      told, unless the day has no instructor (below).
 
     An instructor who only moved between the primary and the surge position
     keeps their students. Rejected and cancelled requests, and an accepted
     request that names nobody, are left alone.
 
-    When the day has no instructor now, its pending requests are reported
-    too if the day had an instructor before this publish or the request
-    named one: nobody can answer them until an instructor takes the day.
+    When the day has no instructor now, all its pending requests are
+    reported too, once: when this publish takes its last instructor away, or
+    while one of its requests still names an instructor. Nobody can answer
+    them until an instructor takes the day.
 
     A day before today (``timezone.localdate()``) is left exactly as it is.
 
@@ -494,6 +497,12 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
         .exclude(status="cancelled")
         .select_related("student", "instructor", "assignment")
         .order_by("created_at", "pk")
+    )
+    slots = list(slots)
+    # With nobody instructing, every pending request is reported once: when
+    # the day loses its instructors, or while a request still names one.
+    report_pending = not current_ids and (
+        had_instructor or any(slot.instructor_id for slot in slots)
     )
     for slot in slots:
         former = slot.instructor
@@ -524,27 +533,116 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
                     "updated_at",
                 ]
             )
-            # The reset leaves no other trace of who had accepted whom.
-            logger.info(
-                "Roster publish: request %s of member %s for %s, accepted by "
-                "member %s who is not on the day, is pending again",
-                slot.pk,
-                slot.student_id,
-                assignment.date,
-                former.pk,
-            )
+            _log_detached(slot, former, "was accepted and is pending again")
             released.append(ReleasedRequest(was_accepted=True, **details))
         elif slot.instructor_response == "pending":
             if names_someone_gone:
                 slot.instructor = None
                 slot.save(update_fields=["instructor", "updated_at"])
-            if not current_ids and (had_instructor or names_someone_gone):
+                _log_detached(slot, former, "was pending and stays so")
+            if report_pending:
                 released.append(ReleasedRequest(**details))
     return released
 
 
+def _log_detached(slot, former, outcome):
+    """Record, once the publish is committed, whom a request was taken from.
+
+    The request itself keeps no trace of it. It is a warning because the
+    default logging configuration drops anything lower from this module.
+    """
+    slot_pk, student_pk, day, former_pk = (
+        slot.pk,
+        slot.student_id,
+        slot.assignment.date,
+        former.pk,
+    )
+    transaction.on_commit(
+        lambda: logger.warning(
+            "Roster publish: request %s of member %s for %s named member %s, "
+            "who is not instructing that day; it %s",
+            slot_pk,
+            student_pk,
+            day,
+            former_pk,
+            outcome,
+        )
+    )
+
+
+def _dates_text(requests):
+    return ", ".join(request.date.strftime("%A, %B %-d, %Y") for request in requests)
+
+
+def _notice_text(requests):
+    """The in-app notice for one student: a sentence for each kind of day."""
+    sentences = []
+    pending_again = [request for request in requests if request.day_has_instructor]
+    if pending_again:
+        one = len(pending_again) == 1
+        sentences.append(
+            f"Your instruction {'request' if one else 'requests'} for "
+            f"{_dates_text(pending_again)} {'is' if one else 'are'} no longer "
+            "confirmed: "
+            + (
+                "the instructor who accepted it is no longer instructing that "
+                "day, and it is pending again."
+                if one
+                else "whoever accepted them is no longer instructing on "
+                "those days, and they are pending again."
+            )
+        )
+    unanswerable = [request for request in requests if not request.day_has_instructor]
+    if unanswerable:
+        one = len(unanswerable) == 1
+        sentences.append(
+            f"No instructor is scheduled for {_dates_text(unanswerable)} at "
+            f"present; your instruction {'request' if one else 'requests'} for "
+            f"{'that day is' if one else 'those days are'} kept, but cannot "
+            "be accepted until one is."
+        )
+        lost = [request for request in unanswerable if request.was_accepted]
+        if lost:
+            sentences.append(
+                f"The earlier acceptance for {_dates_text(lost)} no longer stands."
+                if len(lost) == 1
+                else f"The earlier acceptances for {_dates_text(lost)} no "
+                "longer stand."
+            )
+    return " ".join(sentences)
+
+
+def _email_wording(requests):
+    """Return the e-mail's (subject start, headline, summary clause).
+
+    They cover all the student's requests at once, so they say that
+    confirmations were lost only when every request had one.
+    """
+    one = len(requests) == 1
+    lost = sum(1 for request in requests if request.was_accepted)
+    noun = "request" if one else "requests"
+    if lost == len(requests):
+        return (
+            "Instruction request no longer confirmed",
+            f"Your instruction {noun} {'is' if one else 'are'} no longer confirmed",
+            f"{'it is' if one else 'they are'} no longer confirmed",
+        )
+    if not lost:
+        return (
+            "No instructor scheduled",
+            f"No instructor is scheduled for your instruction {noun}",
+            f"no instructor is scheduled to answer {'it' if one else 'them'} "
+            "at present",
+        )
+    return (
+        "Instruction requests changed",
+        "Your instruction requests have changed",
+        "they do not all stand as they did; each day is explained below",
+    )
+
+
 def send_instructor_changed_notifications(released, changed_by):
-    """Tell each student whose request was affected by a change of instructor.
+    """Tell each student whose request lost its acceptance or cannot be answered.
 
     Creates one in-app notification and sends one e-mail per student,
     listing every day concerned. Call this after the publish transaction has
@@ -565,48 +663,24 @@ def send_instructor_changed_notifications(released, changed_by):
     email_context = None
     for member, requests in by_member.items():
         requests.sort(key=lambda request: request.date)
-        dates_text = ", ".join(
-            request.date.strftime("%A, %B %-d, %Y") for request in requests
-        )
+        dates_text = _dates_text(requests)
         failed = False
         has_email = bool((member.email or "").strip())
-        one = len(requests) == 1
-        nobody_instructing = not any(request.day_has_instructor for request in requests)
         try:
             Notification.objects.create(
                 user=member,
-                message=(
-                    (
-                        f"No instructor is scheduled for {dates_text} at present."
-                        if nobody_instructing
-                        else f"The instructor for {dates_text} has changed on "
-                        "the duty roster."
-                    )
-                    + f" Your instruction {'request' if one else 'requests'} for "
-                    f"{'that day is' if one else 'those days are'} kept"
-                    + (
-                        " but no longer confirmed"
-                        if any(request.was_accepted for request in requests)
-                        else ""
-                    )
-                    + (
-                        ", and cannot be answered until an instructor takes "
-                        f"the {'day' if one else 'days'}."
-                        if nobody_instructing
-                        else ", and awaiting an instructor's answer."
-                    )
-                ),
+                message=_notice_text(requests),
                 url=reverse("duty_roster:my_instruction_requests"),
             )
         except Exception:
             failed = True
             logger.exception(
-                "Could not create the instructor-changed notification for member %s",
+                "Could not create the released-request notification for member %s",
                 member.pk,
             )
             result["errors"].append(
                 f"The in-app notice to {member.full_display_name} about the "
-                f"change of instructor on {dates_text} could not be created."
+                f"instruction request(s) on {dates_text} could not be created."
                 + (
                     ""
                     if has_email
@@ -628,13 +702,13 @@ def send_instructor_changed_notifications(released, changed_by):
             except Exception:
                 accepted = 0
                 logger.exception(
-                    "Could not e-mail member %s that their instructor changed",
+                    "Could not e-mail member %s about their released requests",
                     member.pk,
                 )
             else:
                 if not accepted:
                     logger.error(
-                        "The e-mail to member %s that their instructor changed "
+                        "The e-mail to member %s about their released requests "
                         "was not accepted for sending",
                         member.pk,
                     )
@@ -642,7 +716,7 @@ def send_instructor_changed_notifications(released, changed_by):
                 failed = True
                 result["errors"].append(
                     f"The e-mail to {member.full_display_name} about the "
-                    f"change of instructor on {dates_text} could not be sent. "
+                    f"instruction request(s) on {dates_text} could not be sent. "
                     "Please contact them."
                 )
         if not failed:
@@ -684,12 +758,13 @@ def _send_day_cancelled_email(member, cancelled_days, email_context):
 
 def _send_instructor_changed_email(member, requests, email_context):
     """Send one student's e-mail; return the number of messages accepted."""
-    confirmation_lost = any(request.was_accepted for request in requests)
+    subject_start, headline, summary = _email_wording(requests)
     context = {
         **email_context,
         "member": member,
         "requests": requests,
-        "confirmation_lost": confirmation_lost,
+        "headline": headline,
+        "summary": summary,
         "my_requests_url": build_absolute_url(
             reverse("duty_roster:my_instruction_requests")
         ),
@@ -699,15 +774,7 @@ def _send_instructor_changed_email(member, requests, email_context):
     else:
         subject_dates = f"{len(requests)} days"
     return send_mail(
-        subject=(
-            f"[{context['club_name']}] "
-            + (
-                "Instruction request no longer confirmed"
-                if confirmation_lost
-                else "No instructor scheduled"
-            )
-            + f" - {subject_dates}"
-        ),
+        subject=f"[{context['club_name']}] {subject_start} - {subject_dates}",
         message=render_to_string(
             "duty_roster/emails/roster_instructor_changed.txt", context
         ),

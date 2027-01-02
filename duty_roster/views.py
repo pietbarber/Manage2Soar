@@ -112,6 +112,7 @@ from .models import (
     DutyRosterMessage,
     DutySwapRequest,
     GliderReservation,
+    InstructionSlot,
     MemberBlackout,
     OpsIntent,
 )
@@ -3544,8 +3545,9 @@ def propose_roster(request):
             days_needing_confirmation = []
             # Instructors whose pending-request badge may be out of date.
             instructors_to_refresh = set()
-            # Instruction requests on kept days whose instructor changed;
-            # their students are told once the roster is committed.
+            # Instruction requests on kept days that lost their confirmation
+            # or cannot be answered; their students are told once the roster
+            # is committed.
             released_requests = []
             # What the page needs to show the stored draft again when the
             # publish does not go through.
@@ -3810,15 +3812,15 @@ def propose_roster(request):
                 if instructor_id:
                     invalidate_instructor_pending_cache(instructor_id)
 
-            # Tell the students whose requests a change of instructor
-            # affected; a failure here must not undo the publish.
+            # Tell the students whose requests lost their confirmation or
+            # cannot be answered; a failure here must not undo the publish.
             if released_requests:
                 try:
                     change_result = send_instructor_changed_notifications(
                         released_requests, request.user
                     )
                 except Exception:
-                    logger.exception("Failed sending instructor-changed notifications")
+                    logger.exception("Failed sending released-request notifications")
                     names = ", ".join(
                         sorted(
                             {
@@ -3829,17 +3831,19 @@ def propose_roster(request):
                     )
                     messages.warning(
                         request,
-                        "The instructor changed on days with instruction "
-                        "requests, but the students could not be notified. "
-                        f"Please contact them: {names}.",
+                        "Instruction requests on days in this roster are no "
+                        "longer confirmed or cannot be answered for now, but "
+                        "the students could not be notified. Please contact "
+                        f"them: {names}.",
                     )
                 else:
                     messages.info(
                         request,
-                        "The instructor changed on day(s) with instruction "
-                        f"requests; {change_result['notified_count']} of "
+                        f"{change_result['notified_count']} of "
                         f"{change_result['member_count']} student(s) were told "
-                        "that their requests are kept and awaiting an answer.",
+                        "that their instruction requests are kept but are no "
+                        "longer confirmed, or cannot be answered for now, "
+                        "because of who is instructing.",
                     )
                     for name in change_result["no_email"]:
                         messages.warning(
@@ -3849,20 +3853,29 @@ def propose_roster(request):
                         )
                     for error in change_result["errors"]:
                         messages.warning(request, error)
-                # Nobody can answer these until an instructor takes the day.
-                unanswerable = {}
-                for released in released_requests:
-                    if not released.day_has_instructor:
-                        unanswerable[released.date] = (
-                            unanswerable.get(released.date, 0) + 1
-                        )
-                for day, count in sorted(unanswerable.items()):
-                    messages.warning(
-                        request,
-                        f"No instructor is scheduled on {day.strftime('%A, %B %-d, %Y')}; "
-                        f"{count} instruction request(s) on that day cannot be "
-                        "answered until one is.",
-                    )
+            # Nobody can answer a request on a day without an instructor, so
+            # say which days of the roster have them, on every publish.
+            unanswerable = (
+                InstructionSlot.objects.filter(
+                    assignment__date__range=(active_start, active_end),
+                    assignment__date__gte=timezone.localdate(),
+                    assignment__instructor__isnull=True,
+                    assignment__surge_instructor__isnull=True,
+                )
+                .exclude(status="cancelled")
+                .filter(instructor_response="pending")
+                .values("assignment__date")
+                .annotate(count=models.Count("pk"))
+                .order_by("assignment__date")
+            )
+            for row in unanswerable:
+                messages.warning(
+                    request,
+                    "No instructor is scheduled on "
+                    f"{row['assignment__date'].strftime('%A, %B %-d, %Y')}; "
+                    f"{row['count']} instruction request(s) on that day "
+                    "cannot be answered until one is.",
+                )
 
             # Tell the members whose bookings went with a removed day; a
             # failure here must not undo the publish.
