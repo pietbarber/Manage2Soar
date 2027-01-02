@@ -1,18 +1,20 @@
-Student Progress Report Reminder
+{% autoescape off %}Student Progress Report Reminder
 {{ club_name }}
 {{ flight_date }}
 
 Hello {{ instructor_name }},
 
 You have {{ pending_count }} Student Progress Report(s) still to complete from {{ flight_date }}.
-This reminder groups the outstanding reports into a single message for the day.
+This reminder groups the outstanding reports into a single message{% if several_days %}, a section to each flying day{% else %} for the day{% endif %}.
 
 REPORTS STILL NEEDED
 --------------------
-{% for spr in pending_sprs %}
+{% for day in flying_days %}{% if several_days %}
+{{ day.flight_date }}
+{% endif %}{% for spr in day.pending_sprs %}
 - {{ spr.student_name }}
   Open report form: {{ spr.report_url }}
-{% endfor %}
+{% endfor %}{% endfor %}
 
 Filing these reports promptly keeps student training records current and helps
 avoid escalation into the overdue reminder process.
@@ -22,3 +24,4 @@ Open instructor dashboard: {{ dashboard_url }}
 ---
 This is an automated message from {{ club_name }}.
 {{ site_url }}
+{% endautoescape %}

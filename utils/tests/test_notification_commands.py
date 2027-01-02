@@ -197,7 +197,9 @@ class TestLateSPRsCommand(TransactionTestCase):
     def test_identifies_overdue_sprs(self):
         """Test that command identifies flights without SPRs."""
         with patch("sys.stdout", new_callable=StringIO):
-            with patch.object(self.command, "_send_notification") as mock_send:
+            with patch.object(
+                self.command, "_send_notification", return_value="emailed"
+            ) as mock_send:
                 self.command.handle(dry_run=False, verbosity=1)
 
         # Should identify overdue SPR
@@ -233,7 +235,9 @@ class TestLateSPRsCommand(TransactionTestCase):
         )
 
         with patch("sys.stdout", new_callable=StringIO):
-            with patch.object(self.command, "_send_notification") as mock_send:
+            with patch.object(
+                self.command, "_send_notification", return_value="emailed"
+            ) as mock_send:
                 self.command.handle(dry_run=False, verbosity=1)
 
         # Should have one call with both flights grouped together

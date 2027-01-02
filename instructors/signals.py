@@ -12,19 +12,22 @@ their exceptions. The instruction-report one also writes inside its own
 ``atomic`` block, so that a database error there does not poison the
 caller's transaction.
 
-``dismiss_stale_overdue_spr_notifications`` runs on ``InstructionReport``
-saves whose report date is at least seven days before the club's date
-(``siteconfig.timezone_utils.get_club_today``). It dismisses the
-instructor's overdue-SPR notifications once
-``get_instructor_has_overdue_sprs`` reports none left. It finds them by
-``OVERDUE_SPR_NOTIFICATION_FRAGMENT`` in the message, which the
-``notify_late_sprs`` command builds from that constant
-(``instructors.spr_reminders.overdue_spr_message``). The queries it makes
-itself (the club's date, the reminder lookup, the overdue check and the
-update) run in their own ``atomic`` block. An error there, such as a
-``club_timezone`` that is not a time zone, is logged with the instructor's
-and the report's primary keys and swallowed: the save of the report is
-unaffected and the reminder stays undismissed.
+``refresh_spr_notice_on_report`` runs on every ``InstructionReport`` save
+and does two things, each in an ``atomic`` block of its own. First it
+brings the instructor's consolidated SPR notice up to date
+(``instructors.spr_reminders.refresh_spr_notice``): the filed report leaves
+its text, and the notice is dismissed when nothing is outstanding. It never
+writes a notice for an instructor who has none, and dismisses the
+instructor's text-based reminders when it leaves a current notice. Then,
+for saves whose report date is at least seven days before the club's date
+(``siteconfig.timezone_utils.get_club_today``), it dismisses the
+text-based overdue-SPR notifications, found by
+``OVERDUE_SPR_NOTIFICATION_FRAGMENT`` in the message, once
+``get_instructor_has_overdue_sprs`` reports none left. An error in either
+step, such as a ``club_timezone`` that is not a time zone, is logged with
+the instructor's and the report's primary keys and swallowed: the save of
+the report is unaffected, what that step would have changed stays as it
+was, and the other step still runs.
 
 Other receivers keep ``StudentProgressSnapshot`` current (Issue #1335). A
 save or delete of an ``InstructionReport``, ``GroundInstruction``,
@@ -65,6 +68,7 @@ from .models import (
     LessonScore,
     MemberQualification,
 )
+from .spr_reminders import refresh_spr_notice
 from .utils import (
     OVERDUE_SPR_NOTIFICATION_FRAGMENT,
     get_instructor_has_overdue_sprs,
@@ -152,44 +156,63 @@ def notify_student_on_instruction_report(sender, instance, created, **kwargs):
 
 
 @receiver(post_save, sender=InstructionReport)
-def dismiss_stale_overdue_spr_notifications(sender, instance, **kwargs):
-    """Dismiss overdue SPR reminders once an instructor has no overdue SPRs left."""
-    try:
-        instructor = instance.instructor
-        if not instructor or not instance.report_date:
-            return
+def refresh_spr_notice_on_report(sender, instance, **kwargs):
+    """Update the instructor's SPR notice, and retire text-based reminders.
 
-        # In a savepoint, like the notification write above: a database error
-        # swallowed here must not poison the transaction that saved the report.
-        # The date check is inside it because reading the club's date is a
-        # query too.
+    Two steps that do not depend on each other: an error in one is logged
+    with the instructor's and the report's primary keys and swallowed, like
+    those of the other receivers here, and the other step still runs.
+    """
+    if not instance.instructor_id:
+        return
+
+    try:
+        # In a savepoint, so that a database error swallowed here does not
+        # poison the transaction that saved the report.
+        with transaction.atomic():
+            refresh_spr_notice(instance.instructor)
+    except Exception:
+        # The save of the report is unaffected; the notice stays as it was.
+        logger.exception(
+            "refresh_spr_notice_on_report failed to update the notice for "
+            "instructor %s, report %s",
+            instance.instructor_id,
+            instance.pk,
+        )
+
+    # The text-based reminders are about overdue reports only, which have
+    # a date.
+    if not instance.report_date:
+        return
+    try:
+        # In a savepoint, like the refresh above. The date check is inside
+        # it because reading the club's date is a query too.
         with transaction.atomic():
             # Overdue reminders only concern reports at least 7 days old.
             if (get_club_today() - instance.report_date).days < 7:
                 return
 
             overdue_notification_qs = Notification.objects.filter(
-                user=instructor,
+                user_id=instance.instructor_id,
                 dismissed=False,
                 message__contains=OVERDUE_SPR_NOTIFICATION_FRAGMENT,
             )
             if not overdue_notification_qs.exists():
                 return
 
-            if get_instructor_has_overdue_sprs(instructor):
+            if get_instructor_has_overdue_sprs(instance.instructor):
                 return
 
             overdue_notification_qs.update(dismissed=True)
     except Exception:
-        # The save of the report is unaffected and the reminder stays
-        # undismissed.
+        # The save of the report is unaffected; the text-based reminders
+        # stay undismissed.
         logger.exception(
-            "dismiss_stale_overdue_spr_notifications failed for instructor %s, "
-            "report %s",
+            "refresh_spr_notice_on_report failed to retire text-based reminders "
+            "for instructor %s, report %s",
             instance.instructor_id,
             instance.pk,
         )
-        return
 
 
 @receiver(post_save, sender=GroundInstruction)

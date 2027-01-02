@@ -21,6 +21,9 @@ erDiagram
     Member ||--o{ GroundInstruction : instructor
     Member ||--o{ MemberQualification : member
     Member ||--o| StudentProgressSnapshot : student
+    Member ||--o| SPRReminderState : instructor
+    Member ||--o{ SPRReminderObligation : instructor
+    Member ||--o{ SPRReminderObligation : student
 
     TrainingPhase {
         int id PK
@@ -115,6 +118,31 @@ erDiagram
         float checkride_progress
         int sessions
         datetime last_updated
+    }
+
+    SPRReminderState {
+        int id PK
+        int instructor_id FK "one-to-one"
+        int notice_id FK "notifications.Notification, one-to-one, nullable"
+        datetime last_emailed_at
+        string failed_address
+        int consecutive_failures
+        datetime last_failure_at
+        boolean failure_permanent
+        string failure_error_class
+        datetime first_refused_at
+    }
+
+    SPRReminderObligation {
+        int id PK
+        int instructor_id FK
+        int student_id FK
+        date flight_date
+        datetime first_noticed_at
+        datetime raised_at
+        datetime pending_emailed_at
+        string overdue_level_emailed
+        datetime overdue_emailed_at
     }
 
     TrainingPhase |o--o{ TrainingLesson : groups
@@ -334,3 +362,61 @@ Precomputed progress summary for dashboard performance.
 **Methods**
 
 * `__str__()`: Returns `"Progress for {student.full_display_name}"`.
+
+---
+
+## SPRReminderState
+
+What one instructor has been told about outstanding Student Progress Reports. At most one row per instructor, written by `instructors/spr_reminders.py`; see [notifications.md](notifications.md).
+
+**Fields**
+
+* `instructor` (OneToOneField → Member)
+* `notice` (OneToOneField → notifications.Notification, nullable, `SET_NULL`): The instructor's one consolidated in-app notice. Empty when nothing is outstanding or the row was deleted; a linked notification that is dismissed was dismissed by the member. `cleanup_old_notifications` deletes notifications older than 60 days by default, which empties the link; the next run of either command then writes a fresh notice for an instructor who still owes a report, whether or not a reminder is due and even if the member had dismissed the old one.
+* `last_emailed_at` (DateTimeField, nullable): Last time the mail backend accepted a reminder email, from either command.
+* `failed_address` (CharField): Address the last failed attempt used. Cleared, like the other failure fields, by the next accepted email, and the next time the row is written after the instructor's address has changed.
+* `consecutive_failures` (PositiveSmallIntegerField): Attempts to that address that failed in a row, by either command, each within 12 hours of the one before.
+* `last_failure_at` (DateTimeField, nullable): When the last failure was; for an address on the permanent hold, when the hold began. The hold lasts until the run scheduled 7 days later (it is applied 12 hours short of 7 days).
+* `failure_permanent` (BooleanField): Whether the address is on the permanent hold. Set at once for an address that does not validate; for a recipient the mail server refused, set only at the end of the run (`settle_refusals`) when the run had an email accepted, when the record still had the address held for a refusal no more than 14 days old as the run tried it (the attempt after the hold has ended, or `--resend`), or when it was the only address refused in the run and had been refused at least 12 hours before (see `first_refused_at` for how long that refusal is remembered).
+* `failure_error_class` (CharField): Class name of the last error, never its text; `NothingSent` when the backend reported no message sent, `ValidationError` for an address that does not validate, `SMTPRecipientsRefused` for a recipient refused with a 5xx code (subclasses included) and `SMTPRecipientsNotAccepted` for the same error with any other code.
+* `first_refused_at` (DateTimeField, nullable): When the mail server first refused `failed_address` as a recipient, among the failures recorded here; kept through later failures of other kinds and cleared with the other failure fields. It is also emptied when a failure comes more than 14 days (`REFUSAL_MEMORY`, twice `PERMANENT_HOLD`) after the one before, so a refusal after such a gap counts as a first one, not a repeated one.
+
+**Constraints**
+
+* The failure fields are either all empty, or `consecutive_failures` is at least 1 with a non-empty `failed_address` and a `last_failure_at`.
+* `failure_permanent` requires a `failure_error_class` of `ValidationError` or a `first_refused_at`.
+
+**Methods**
+
+* `__str__()`: Returns `"SPR reminder state for {instructor}"`.
+* `clear_failure()`: Empties the failure fields on the instance; the caller saves.
+
+**Admin**
+
+Read-only (`SPRReminderStateAdmin`): no add, change or delete. The list shows the instructor, the failure count, whether the address is on the permanent hold, the error class and the time of the last failure. Rows with a failure come first, the latest at the top, and the list filters on having failures and on the permanent hold; `failed_address` is not in the list.
+
+---
+
+## SPRReminderObligation
+
+One report an instructor owed (instructor, student, flight date) and what was communicated about it. Kept after the report is filed.
+
+**Fields**
+
+* `instructor` (ForeignKey → Member)
+* `student` (ForeignKey → Member)
+* `flight_date` (DateField)
+* `first_noticed_at` (DateTimeField, nullable): When the report first appeared in the in-app notice.
+* `raised_at` (DateTimeField, nullable): When a reminder listing the report last fell due, with or without an email: normally the moment the notice was written afresh or had its date moved for it. It is also stamped when no notice was written because nothing of the instructor's is outstanding in the look-back, so it does not prove a notice existed. A retry of a failed pending email does not change it, unless the same email also lists a date that newly falls due, when every report listed is stamped; a retry of a failed overdue email does when it comes more than 12 hours later, since the overdue reminder falls due again then.
+* `pending_emailed_at` (DateTimeField, nullable): When `notify_pending_sprs` last had an email listing it accepted.
+* `overdue_level_emailed` (CharField, one of the five escalation levels or empty): Escalation level at which `notify_late_sprs` last had an email accepted.
+* `overdue_emailed_at` (DateTimeField, nullable): When that was.
+
+**Constraints**
+
+* Unique on (`instructor`, `flight_date`, `student`).
+* `overdue_level_emailed` and `overdue_emailed_at` are set together or both empty.
+
+**Methods**
+
+* `__str__()`: Returns `"SPR owed by {instructor} for {student} on {flight_date}"`.
