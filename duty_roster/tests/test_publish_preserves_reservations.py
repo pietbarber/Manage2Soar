@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from duty_roster import roster_publish
+from duty_roster.forms import InstructionRequestForm
 from duty_roster.models import (
     DutyAssignment,
     DutyAssignmentRole,
@@ -27,6 +28,7 @@ from duty_roster.models import (
     GliderReservation,
     InstructionSlot,
 )
+from duty_roster.views import _removed_dates_session_key
 from logsheet.models import Airfield, Glider
 from members.models import Member
 from notifications.models import Notification
@@ -630,7 +632,9 @@ def test_a_failure_part_way_through_publishing_undoes_everything(
             confirm_cancel_bookings=booking_keys(DAY_TWO),
         )
 
+    # The confirmation page is a 200 as well; this is the failure page.
     assert response.status_code == 200
+    assert any("Could not publish roster" in m for m in shown_messages(response))
     kept.refresh_from_db()
     assert kept.instructor == instructor
     assert DutyAssignment.objects.filter(pk=dropped.pk).exists()
@@ -680,16 +684,23 @@ def test_a_failed_publish_shows_the_same_draft_again_and_it_can_be_retried(
         for day, slots in entries
     ]
 
-    with (
-        patch.object(
-            DutyAssignment.objects, "create", side_effect=RuntimeError("insert failed")
-        ),
-        patch("duty_roster.views.generate_roster") as generate,
+    removed_day = DAY_ONE + timedelta(days=2)
+    session = client.session
+    session[_removed_dates_session_key(RANGE_START, RANGE_END)] = [
+        removed_day.isoformat()
+    ]
+    session.save()
+
+    with patch.object(
+        DutyAssignment.objects, "create", side_effect=RuntimeError("insert failed")
     ):
         response = publisher(entries)
 
     assert response.status_code == 200
-    generate.assert_not_called()
+    # The whole page, not only the draft rows.
+    assert "instructor" in response.context["enabled_roles"]
+    assert "Mentor Member" in response.content.decode()
+    assert response.context["removed_dates"] == [removed_day]
     assert [(entry["date"], entry["slots"]) for entry in response.context["draft"]] == (
         entries
     )
@@ -1604,6 +1615,17 @@ def accepted_request(assignment, member, instructor, **extra):
     )
 
 
+def ask_for_instruction(assignment, member):
+    """Make a request the way the student's form does, which can name an instructor."""
+    form = InstructionRequestForm(
+        {"instruction_types": ["general"], "student_notes": ""},
+        assignment=assignment,
+        student=member,
+    )
+    assert form.is_valid(), form.errors
+    return form.save()
+
+
 def is_back_to_pending(slot):
     slot.refresh_from_db()
     return (
@@ -1630,10 +1652,11 @@ def test_a_request_accepted_by_a_replaced_instructor_goes_back_to_pending(
     assert slot.assignment_id == assignment.pk
     [message] = mail.outbox
     assert message.to == [student.email]
-    assert "Instructor changed" in message.subject
+    assert "Instruction request no longer confirmed" in message.subject
     for body in (str(message.body), str(message.alternatives[0][0])):
         assert long_date(DAY_ONE) in body
         assert "Teacher Member is no longer instructing that day" in body
+        assert "no longer confirmed: it is pending again" in body
         assert "for Mentor Member to accept or decline" in body
     [notice] = Notification.objects.filter(user=student)
     assert long_date(DAY_ONE) in notice.message
@@ -1641,34 +1664,42 @@ def test_a_request_accepted_by_a_replaced_instructor_goes_back_to_pending(
     assert any("1 of 1 student(s) were told" in m for m in shown_messages(response))
 
 
-def test_the_new_instructor_can_accept_up_to_their_own_limit(
-    publisher, client, site_config, airfield, instructor, other_instructor, student
+def test_the_old_instructors_students_count_towards_the_new_instructors_limit(
+    publisher,
+    client,
+    site_config,
+    airfield,
+    instructor,
+    other_instructor,
+    student,
+    second_student,
 ):
-    """The old instructor's students no longer sit outside the new one's count."""
+    """Before, they stayed accepted outside the new instructor's count."""
     site_config.instruction_max_students_per_instructor = 1
     site_config.save()
     assignment = DutyAssignment.objects.create(
         date=DAY_ONE, location=airfield, instructor=instructor
     )
-    slot = accepted_request(assignment, student, instructor)
+    first = accepted_request(assignment, student, instructor)
+    # Made directly: the request form refuses a day that is already full.
+    second = request_instruction(assignment, second_student, instructor)
     publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
     other_instructor._sync_groups()
     client.force_login(other_instructor)
 
-    client.post(
-        reverse("duty_roster:instructor_respond", args=[slot.pk]),
-        {"action": "accept"},
-    )
+    for slot in (first, second):
+        client.post(
+            reverse("duty_roster:instructor_respond", args=[slot.pk]),
+            {"action": "accept"},
+        )
 
-    slot.refresh_from_db()
-    assert slot.instructor == other_instructor
-    assert slot.instructor_response == "accepted"
-    assert (
-        InstructionSlot.objects.filter(
-            assignment=assignment, instructor_response="accepted"
-        ).count()
-        == 1
-    )
+    first.refresh_from_db()
+    assert first.instructor == other_instructor
+    assert first.instructor_response == "accepted"
+    # The limit of one is reached by the student taken over.
+    second.refresh_from_db()
+    assert second.instructor_response == "pending"
+    assert second.instructor is None
 
 
 def test_a_day_left_with_no_instructor_keeps_its_requests_and_tells_the_students(
@@ -1678,7 +1709,8 @@ def test_a_day_left_with_no_instructor_keeps_its_requests_and_tells_the_students
         date=DAY_ONE, location=airfield, instructor=instructor
     )
     accepted = accepted_request(assignment, student, instructor)
-    waiting = request_instruction(assignment, second_student, None)
+    waiting = ask_for_instruction(assignment, second_student)
+    assert waiting.instructor == instructor
     mail.outbox.clear()
 
     response = publisher([(DAY_ONE, {})])
@@ -1695,7 +1727,45 @@ def test_a_day_left_with_no_instructor_keeps_its_requests_and_tells_the_students
     assert "No instructor is scheduled for that day at present" in (
         bodies[second_student.email]
     )
-    assert any("2 of 2 student(s) were told" in m for m in shown_messages(response))
+    subjects = {message.to[0]: message.subject for message in mail.outbox}
+    assert "Instruction request no longer confirmed" in subjects[student.email]
+    assert "No instructor scheduled" in subjects[second_student.email]
+    notices = {
+        notice.user: notice.message
+        for notice in Notification.objects.filter(user__in=[student, second_student])
+    }
+    assert notices[student].startswith("No instructor is scheduled for")
+    assert "kept but no longer confirmed, and cannot be answered" in notices[student]
+    assert "is kept, and cannot be answered" in notices[second_student]
+    shown = shown_messages(response)
+    assert any("2 of 2 student(s) were told" in m for m in shown)
+    assert any(
+        f"No instructor is scheduled on {long_date(DAY_ONE)}; 2 instruction "
+        "request(s)" in m
+        for m in shown_messages(response, "warning")
+    )
+
+
+def test_republishing_a_day_that_still_has_no_instructor_tells_nobody_again(
+    publisher, airfield, instructor, student
+):
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    ask_for_instruction(assignment, student)
+    # Messages stay queued until a page shows them, so count the first ones.
+    told_before = [
+        m for m in shown_messages(publisher([(DAY_ONE, {})])) if "were told" in m
+    ]
+    assert len(told_before) == 1
+    mail.outbox.clear()
+    notices = notification_pks()
+
+    response = publisher([(DAY_ONE, {})])
+
+    assert mail.outbox == []
+    assert notification_pks() == notices
+    assert [m for m in shown_messages(response) if "were told" in m] == told_before
 
 
 def test_a_pending_request_is_not_mentioned_when_the_day_still_has_an_instructor(
@@ -1704,14 +1774,109 @@ def test_a_pending_request_is_not_mentioned_when_the_day_still_has_an_instructor
     assignment = DutyAssignment.objects.create(
         date=DAY_ONE, location=airfield, instructor=instructor
     )
-    request_instruction(assignment, student, None)
+    slot = ask_for_instruction(assignment, student)
+    assert slot.instructor == instructor
     mail.outbox.clear()
+    notices = notification_pks()
 
     response = publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
 
+    # It no longer names the instructor who left, and is otherwise as it was.
+    assert is_back_to_pending(slot)
     assert mail.outbox == []
-    assert not Notification.objects.filter(user=student).exists()
+    assert notification_pks() == notices
     assert not any("student(s) were told" in m for m in shown_messages(response))
+
+
+def test_a_departing_surge_instructors_students_go_back_to_pending(
+    publisher, airfield, instructor, other_instructor, student, second_student
+):
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE,
+        location=airfield,
+        instructor=instructor,
+        surge_instructor=other_instructor,
+    )
+    released = accepted_request(assignment, student, other_instructor)
+    kept = accepted_request(assignment, second_student, instructor)
+    mail.outbox.clear()
+
+    publisher([(DAY_ONE, {"instructor": str(instructor.pk), "surge_instructor": ""})])
+
+    assert is_back_to_pending(released)
+    kept.refresh_from_db()
+    assert kept.instructor == instructor
+    [message] = mail.outbox
+    assert message.to == [student.email]
+    assert "Mentor Member is no longer instructing that day" in message.body
+    assert "for Teacher Member to accept or decline" in message.body
+
+
+def test_a_request_left_with_an_instructor_who_went_earlier_is_released_too(
+    publisher, airfield, instructor, other_instructor, student
+):
+    """For instance a surge instructor who retracted before this publish."""
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    slot = accepted_request(assignment, student, other_instructor)
+    mail.outbox.clear()
+
+    publisher([(DAY_ONE, {"instructor": str(instructor.pk)})])
+
+    assert is_back_to_pending(slot)
+    [message] = mail.outbox
+    assert "Mentor Member is no longer instructing that day" in message.body
+
+
+def test_an_accepted_request_that_names_nobody_is_left_alone(
+    publisher, airfield, instructor, other_instructor, student
+):
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    slot = accepted_request(assignment, student, None)
+    mail.outbox.clear()
+
+    publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
+
+    slot.refresh_from_db()
+    assert (slot.status, slot.instructor_response) == ("confirmed", "accepted")
+    assert mail.outbox == []
+
+
+def test_a_student_who_becomes_the_days_instructor_is_not_named_as_their_own(
+    publisher, airfield, instructor, other_instructor
+):
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    slot = accepted_request(assignment, other_instructor, instructor)
+    mail.outbox.clear()
+
+    publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
+
+    assert is_back_to_pending(slot)
+    [message] = mail.outbox
+    assert "Mentor Member to accept" not in message.body
+    assert "no other instructor is scheduled for it at present" in message.body
+
+
+def test_a_change_of_instructor_today_releases_the_request(
+    airfield, instructor, other_instructor, student
+):
+    assignment = DutyAssignment.objects.create(
+        date=timezone.localdate(), location=airfield, instructor=other_instructor
+    )
+    slot = accepted_request(assignment, student, instructor)
+
+    [released] = roster_publish.release_requests_from_departed_instructors(
+        assignment, {instructor.pk}
+    )
+
+    assert released.slot == slot
+    assert released.was_accepted
+    assert is_back_to_pending(slot)
 
 
 def test_an_instructor_who_moves_to_the_surge_position_keeps_their_students(
@@ -1901,6 +2066,32 @@ def test_a_failed_email_about_the_change_is_reported_and_not_counted(
     assert "0 of 1 student(s) were told" in shown
     assert "The e-mail to Student Member about the change of instructor" in shown
     assert Notification.objects.filter(user=student).count() == 1
+
+
+def test_one_failed_email_about_the_change_does_not_stop_the_others(
+    publisher, airfield, instructor, other_instructor, student, second_student
+):
+    assignment = DutyAssignment.objects.create(
+        date=DAY_ONE, location=airfield, instructor=instructor
+    )
+    accepted_request(assignment, student, instructor)
+    accepted_request(assignment, second_student, instructor)
+    real_send = roster_publish.send_mail
+
+    def fail_for_the_first(**kwargs):
+        if kwargs["recipient_list"] == [student.email]:
+            raise RuntimeError("mail is down")
+        return real_send(**kwargs)
+
+    mail.outbox.clear()
+    with patch.object(roster_publish, "send_mail", side_effect=fail_for_the_first):
+        response = publisher([(DAY_ONE, {"instructor": str(other_instructor.pk)})])
+
+    assert [message.to for message in mail.outbox] == [[second_student.email]]
+    shown = " ".join(shown_messages(response))
+    assert "1 of 2 student(s) were told" in shown
+    assert "The e-mail to Student Member about the change of instructor" in shown
+    assert Notification.objects.filter(user__in=[student, second_student]).count() == 2
 
 
 def test_a_student_without_an_email_address_is_told_in_the_app_only(

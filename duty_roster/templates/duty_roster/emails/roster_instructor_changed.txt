@@ -6,7 +6,7 @@ Hello {{ member.first_name }},
 
 {{ canceller_name }} published a new duty roster, and the instructor has
 changed on {% if requests|length == 1 %}a day{% else %}days{% endif %} you asked for instruction on. The {% if requests|length == 1 %}day is{% else %}days are{% endif %} still on the
-roster and your {% if requests|length == 1 %}request is{% else %}requests are{% endif %} kept.
+roster and your {% if requests|length == 1 %}request is{% else %}requests are{% endif %} kept{% if confirmation_lost %}, but {% if requests|length == 1 %}it is{% else %}they are{% endif %} no longer confirmed{% endif %}.
 
 WHAT CHANGED
 {% for request in requests %}

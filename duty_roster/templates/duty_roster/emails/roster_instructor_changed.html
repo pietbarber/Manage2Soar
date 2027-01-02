@@ -27,7 +27,7 @@
                             <img src="{{ club_logo_url }}" alt="{{ club_name }} Logo" style="max-height: 60px; max-width: 200px; height: auto; margin-bottom: 15px;">
                             {% endif %}
                             <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: bold;">Instructor Changed</h1>
-                            <p style="margin: 10px 0 0 0; color: #ffffff; font-size: 14px;">Your instruction request is kept</p>
+                            <p style="margin: 10px 0 0 0; color: #ffffff; font-size: 14px;">{% if confirmation_lost %}Your instruction request{{ requests|length|pluralize }} {% if requests|length == 1 %}is{% else %}are{% endif %} no longer confirmed{% else %}Your instruction request{{ requests|length|pluralize }} {% if requests|length == 1 %}is{% else %}are{% endif %} waiting for an instructor{% endif %}</p>
                             <!--[if mso]>
                             </td>
                             </tr>
@@ -54,7 +54,7 @@
                                 <tr>
                                     <td style="padding: 15px; color: #664d03;">
                                         <strong>Instructor Changed</strong>
-                                        <p style="margin: 5px 0 0 0; font-size: 14px;">{{ canceller_name }} published a new duty roster, and the instructor has changed on {% if requests|length == 1 %}a day{% else %}days{% endif %} you asked for instruction on. The {% if requests|length == 1 %}day is{% else %}days are{% endif %} still on the roster and your {% if requests|length == 1 %}request is{% else %}requests are{% endif %} kept.</p>
+                                        <p style="margin: 5px 0 0 0; font-size: 14px;">{{ canceller_name }} published a new duty roster, and the instructor has changed on {% if requests|length == 1 %}a day{% else %}days{% endif %} you asked for instruction on. The {% if requests|length == 1 %}day is{% else %}days are{% endif %} still on the roster and your {% if requests|length == 1 %}request is{% else %}requests are{% endif %} kept{% if confirmation_lost %}, but {% if requests|length == 1 %}it is{% else %}they are{% endif %} no longer confirmed{% endif %}.</p>
                                     </td>
                                 </tr>
                             </table>

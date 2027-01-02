@@ -3758,8 +3758,9 @@ def propose_roster(request):
                             assignment.role_rows.exclude(
                                 role_key__in=DutyAssignment.LEGACY_ROLE_TO_FIELD
                             ).delete()
-                            # Students accepted by an instructor who is no
-                            # longer on the day go back to pending.
+                            # Requests that name an instructor who is not
+                            # on the day are detached from them; accepted
+                            # ones go back to pending.
                             released_requests += (
                                 release_requests_from_departed_instructors(
                                     assignment, previous_instructors
@@ -3848,6 +3849,20 @@ def propose_roster(request):
                         )
                     for error in change_result["errors"]:
                         messages.warning(request, error)
+                # Nobody can answer these until an instructor takes the day.
+                unanswerable = {}
+                for released in released_requests:
+                    if not released.day_has_instructor:
+                        unanswerable[released.date] = (
+                            unanswerable.get(released.date, 0) + 1
+                        )
+                for day, count in sorted(unanswerable.items()):
+                    messages.warning(
+                        request,
+                        f"No instructor is scheduled on {day.strftime('%A, %B %-d, %Y')}; "
+                        f"{count} instruction request(s) on that day cannot be "
+                        "answered until one is.",
+                    )
 
             # Tell the members whose bookings went with a removed day; a
             # failure here must not undo the publish.

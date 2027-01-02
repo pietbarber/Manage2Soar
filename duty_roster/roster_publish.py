@@ -37,12 +37,12 @@ instruction requests and reservations that are not in ``confirmed`` status
 do not count as bookings.
 
 A day that stays in the roster keeps its instruction requests, but its
-instructors may change. ``release_requests_from_departed_instructors`` puts
-a request accepted by an instructor who is no longer on the day back to
-pending, so that whoever instructs that day now decides on it, and
-``send_instructor_changed_notifications`` tells the students. A day that is
-left with no instructor at all keeps its requests too, and those students
-are told that nobody can answer them for now.
+instructors may change. ``release_requests_from_departed_instructors``
+detaches the day's requests from any instructor who is not on the day: an
+accepted one goes back to pending, so that whoever instructs that day now
+decides on it, and ``send_instructor_changed_notifications`` tells its
+student. A day that is left with no instructor at all keeps its requests
+too, and those students are told that nobody can answer them for now.
 """
 
 import logging
@@ -394,18 +394,22 @@ def send_day_cancelled_notifications(days, cancelled_by):
 
 @dataclass
 class ReleasedRequest:
-    """An instruction request on a kept day whose instructor situation changed.
+    """An instruction request on a kept day that a student is to be told about.
 
-    ``former_instructor`` is the instructor who had accepted the request and
-    is no longer on the day; it is ``None`` for a request that was still
-    pending, which is only reported when the day has no instructor left.
-    ``current_instructors`` are the day's primary and surge instructors after
-    the publish.
+    ``former_instructor`` is the instructor the request named who is not on
+    the day; it is ``None`` for a pending request that named nobody.
+    ``was_accepted`` says that the request had been accepted, so the student
+    has lost a confirmation. ``other_instructors`` are the day's primary and
+    surge instructors after the publish, leaving out the student themselves,
+    and ``day_has_instructor`` says whether the day has any instructor at
+    all.
     """
 
     slot: object
     former_instructor: object = None
-    current_instructors: list = field(default_factory=list)
+    was_accepted: bool = False
+    other_instructors: list = field(default_factory=list)
+    day_has_instructor: bool = False
 
     @property
     def date(self):
@@ -413,48 +417,60 @@ class ReleasedRequest:
 
     @property
     def explanation(self):
-        """One sentence for the student about this request."""
-        if self.current_instructors:
+        """What happened to this request, in words for the student."""
+        if not self.was_accepted:
+            return (
+                "No instructor is scheduled for that day at present. Your "
+                "instruction request is kept; an instructor who takes the day "
+                "can accept it."
+            )
+        gone = (
+            f"{self.former_instructor.full_display_name} is no longer "
+            "instructing that day"
+        )
+        if self.other_instructors:
             names = " and ".join(
-                instructor.full_display_name for instructor in self.current_instructors
+                instructor.full_display_name for instructor in self.other_instructors
             )
             return (
-                f"{self.former_instructor.full_display_name} is no longer "
-                "instructing that day. Your instruction request is pending "
-                f"again, for {names} to accept or decline."
-            )
-        if self.former_instructor:
-            return (
-                f"{self.former_instructor.full_display_name} is no longer "
-                "instructing that day, and no instructor is scheduled for it "
-                "at present. Your instruction request is kept and is pending "
-                "again; an instructor who takes the day can accept it."
+                f"{gone}. Your instruction request is no longer confirmed: it "
+                f"is pending again, for {names} to accept or decline."
             )
         return (
-            "No instructor is scheduled for that day at present. Your "
-            "instruction request is kept; an instructor who takes the day "
-            "can accept it."
+            f"{gone}, and no {'other ' if self.day_has_instructor else ''}"
+            "instructor is scheduled for it at present. Your instruction "
+            "request is kept but is no longer confirmed; an instructor who "
+            "takes the day can accept it."
         )
 
 
 def release_requests_from_departed_instructors(assignment, previous_instructor_ids):
-    """Put requests accepted by an instructor who left a kept day back to pending.
+    """Detach a kept day's requests from instructors who are not on the day.
 
     Call it inside the publish transaction, after ``assignment`` has been
     saved with its new crew. ``previous_instructor_ids`` are the ids of the
     day's primary and surge instructors before the publish.
 
-    A request that an instructor accepted names that instructor. When they
-    are no longer the day's primary or surge instructor, the request is
-    returned to the state of a new one (pending, with no instructor, note or
-    response time), so the instructors now on the day see it and decide, and
-    it no longer sits outside their per-instructor student limit. An
-    instructor who only moved between the primary and the surge position
-    keeps their students. Rejected and cancelled requests are left alone.
+    A request can name an instructor: the one who accepted it, or, for a
+    pending request made while the day had a single instructor, that
+    instructor. Every request of the day that is not cancelled and names
+    someone who is not the day's primary or surge instructor now is detached
+    from them, whether this publish took them off the day or they left it
+    earlier (a retracted surge offer, a swap, an edit in the admin):
 
-    When the day has no instructor left but had one before, its requests
-    that were already pending are reported as well, unchanged: nobody can
-    answer them until an instructor takes the day.
+    - An accepted request goes back to pending, with its instructor, note
+      and response time cleared, so the instructors now on the day see it
+      and decide, and it counts towards their per-instructor student limit
+      once one of them accepts it. Its student is reported.
+    - A pending request only has its instructor cleared.
+
+    An instructor who only moved between the primary and the surge position
+    keeps their students. Rejected and cancelled requests, and an accepted
+    request that names nobody, are left alone.
+
+    When the day has no instructor now, its pending requests are reported
+    too if the day had an instructor before this publish or the request
+    named one: nobody can answer them until an instructor takes the day.
 
     A day before today (``timezone.localdate()``) is left exactly as it is.
 
@@ -464,17 +480,13 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
     """
     if assignment.date < timezone.localdate():
         return []
-    current_ids = {
-        pk for pk in (assignment.instructor_id, assignment.surge_instructor_id) if pk
-    }
-    departed_ids = {pk for pk in previous_instructor_ids if pk} - current_ids
-    if not departed_ids:
-        return []
     current_instructors = [
         instructor
         for instructor in (assignment.instructor, assignment.surge_instructor)
         if instructor
     ]
+    current_ids = {instructor.pk for instructor in current_instructors}
+    had_instructor = any(previous_instructor_ids)
     released = []
     slots = (
         InstructionSlot.objects.select_for_update(of=("self",))
@@ -484,11 +496,19 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
         .order_by("created_at", "pk")
     )
     for slot in slots:
-        if (
-            slot.instructor_response == "accepted"
-            and slot.instructor_id in departed_ids
-        ):
-            former = slot.instructor
+        former = slot.instructor
+        names_someone_gone = bool(former) and former.pk not in current_ids
+        details = {
+            "slot": slot,
+            "former_instructor": former if names_someone_gone else None,
+            "other_instructors": [
+                instructor
+                for instructor in current_instructors
+                if instructor.pk != slot.student_id
+            ],
+            "day_has_instructor": bool(current_ids),
+        }
+        if slot.instructor_response == "accepted" and names_someone_gone:
             slot.instructor = None
             slot.instructor_response = "pending"
             slot.status = "pending"
@@ -504,15 +524,22 @@ def release_requests_from_departed_instructors(assignment, previous_instructor_i
                     "updated_at",
                 ]
             )
-            released.append(
-                ReleasedRequest(
-                    slot=slot,
-                    former_instructor=former,
-                    current_instructors=current_instructors,
-                )
+            # The reset leaves no other trace of who had accepted whom.
+            logger.info(
+                "Roster publish: request %s of member %s for %s, accepted by "
+                "member %s who is not on the day, is pending again",
+                slot.pk,
+                slot.student_id,
+                assignment.date,
+                former.pk,
             )
-        elif slot.instructor_response == "pending" and not current_ids:
-            released.append(ReleasedRequest(slot=slot))
+            released.append(ReleasedRequest(was_accepted=True, **details))
+        elif slot.instructor_response == "pending":
+            if names_someone_gone:
+                slot.instructor = None
+                slot.save(update_fields=["instructor", "updated_at"])
+            if not current_ids and (had_instructor or names_someone_gone):
+                released.append(ReleasedRequest(**details))
     return released
 
 
@@ -523,7 +550,8 @@ def send_instructor_changed_notifications(released, changed_by):
     listing every day concerned. Call this after the publish transaction has
     committed. Channels and members fail separately, as in
     ``send_day_cancelled_notifications``, and the result has the same keys:
-    ``member_count``, ``notified_count``, ``no_email`` and ``errors``.
+    ``member_count``, ``notified_count``, ``no_email`` and ``errors``. A
+    student with no e-mail address gets the in-app notification only.
     """
     by_member = {}
     for request in released:
@@ -542,15 +570,31 @@ def send_instructor_changed_notifications(released, changed_by):
         )
         failed = False
         has_email = bool((member.email or "").strip())
+        one = len(requests) == 1
+        nobody_instructing = not any(request.day_has_instructor for request in requests)
         try:
             Notification.objects.create(
                 user=member,
                 message=(
-                    f"The instructor for {dates_text} has changed on the duty "
-                    "roster. Your instruction "
-                    f"{'request' if len(requests) == 1 else 'requests'} for "
-                    f"{'that day is' if len(requests) == 1 else 'those days are'} "
-                    "kept and awaiting an instructor's answer."
+                    (
+                        f"No instructor is scheduled for {dates_text} at present."
+                        if nobody_instructing
+                        else f"The instructor for {dates_text} has changed on "
+                        "the duty roster."
+                    )
+                    + f" Your instruction {'request' if one else 'requests'} for "
+                    f"{'that day is' if one else 'those days are'} kept"
+                    + (
+                        " but no longer confirmed"
+                        if any(request.was_accepted for request in requests)
+                        else ""
+                    )
+                    + (
+                        ", and cannot be answered until an instructor takes "
+                        f"the {'day' if one else 'days'}."
+                        if nobody_instructing
+                        else ", and awaiting an instructor's answer."
+                    )
                 ),
                 url=reverse("duty_roster:my_instruction_requests"),
             )
@@ -587,6 +631,13 @@ def send_instructor_changed_notifications(released, changed_by):
                     "Could not e-mail member %s that their instructor changed",
                     member.pk,
                 )
+            else:
+                if not accepted:
+                    logger.error(
+                        "The e-mail to member %s that their instructor changed "
+                        "was not accepted for sending",
+                        member.pk,
+                    )
             if not accepted:
                 failed = True
                 result["errors"].append(
@@ -633,10 +684,12 @@ def _send_day_cancelled_email(member, cancelled_days, email_context):
 
 def _send_instructor_changed_email(member, requests, email_context):
     """Send one student's e-mail; return the number of messages accepted."""
+    confirmation_lost = any(request.was_accepted for request in requests)
     context = {
         **email_context,
         "member": member,
         "requests": requests,
+        "confirmation_lost": confirmation_lost,
         "my_requests_url": build_absolute_url(
             reverse("duty_roster:my_instruction_requests")
         ),
@@ -646,7 +699,15 @@ def _send_instructor_changed_email(member, requests, email_context):
     else:
         subject_dates = f"{len(requests)} days"
     return send_mail(
-        subject=f"[{context['club_name']}] Instructor changed - {subject_dates}",
+        subject=(
+            f"[{context['club_name']}] "
+            + (
+                "Instruction request no longer confirmed"
+                if confirmation_lost
+                else "No instructor scheduled"
+            )
+            + f" - {subject_dates}"
+        ),
         message=render_to_string(
             "duty_roster/emails/roster_instructor_changed.txt", context
         ),
