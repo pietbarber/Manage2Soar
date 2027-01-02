@@ -1,8 +1,9 @@
 """Logsheet finalization: freeze flight costs and post them to billing.
 
 ``finalize_logsheet_financials`` is what the finalize actions in
-``logsheet.views`` call. In a single transaction it locks the logsheet, its
-flights and its guest-payment rows, fills in each flight's empty
+``logsheet.views`` call. In a single transaction it locks (when billing is
+enabled, after the books lock and the billing period of the log date) the
+logsheet, its flights and its guest-payment rows, fills in each flight's empty
 ``*_actual`` cost fields, checks that every payable guest flight has a
 complete guest-payment row, sets ``finalized`` and writes a ``RevisionLog``
 entry. It returns ``False`` without changes when the logsheet is already
@@ -26,6 +27,8 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from billing.ledger_services import lock_books
+from billing.periods import lock_period_for_date
 from billing.services import post_flight_charges, post_guest_payment_pending
 from siteconfig.models import SiteConfiguration
 
@@ -39,13 +42,24 @@ def finalize_logsheet_financials(
     *, logsheet_id, actor, enqueue_summary=enqueue_finalization_summary_email_job
 ):
     """Freeze costs, optionally post ledger charges, and finalize atomically."""
-    locked_logsheet = Logsheet.objects.select_for_update().get(pk=logsheet_id)
-    if locked_logsheet.finalized:
-        return False
-
     billing_enabled = SiteConfiguration.objects.filter(
         billing_app_enabled=True
     ).exists()
+    log_date, already_finalized = Logsheet.objects.values_list(
+        "log_date", "finalized"
+    ).get(pk=logsheet_id)
+    if billing_enabled and not already_finalized:
+        # The charges posted below lock the billing period of the log date.
+        # Take the billing locks in the billing services' own order (books,
+        # then period) before the logsheet and its flights are locked: a
+        # guest remittance holds the period and then needs the flight row
+        # its entry points at, and would deadlock with the opposite order.
+        lock_books()
+        lock_period_for_date(log_date)
+
+    locked_logsheet = Logsheet.objects.select_for_update().get(pk=logsheet_id)
+    if locked_logsheet.finalized:
+        return False
 
     # Keep nullable relationships out of the locking query. PostgreSQL rejects
     # FOR UPDATE queries that lock the nullable side of an outer join.

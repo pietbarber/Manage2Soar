@@ -96,7 +96,16 @@ Represents the immutable financial history for one member. Each member gets exac
 
 #### BillingPeriod Model
 
-Tracks open/closed state for one calendar billing month. When a period is closed, no new charges can be posted for that date range.
+Tracks open/closed state for one calendar billing month.
+
+**Closed periods and postings**: The member-ledger services (`post_entry` and `reverse_entry` in `billing/services.py`, through `billing.periods.require_open_period`) refuse a new entry dated in a closed period, whether or not club accounting is enabled or set up. The rule is the one the club books already applied, judged on the entry's own date (the books judge the date their journal entry gets, which for an entry from before the books began is the books' start date):
+
+- A period **marked closed** (`is_closed`, set by a treasurer on the Billing Periods page or by the automatic close) refuses every new entry: manual charges, payments and credits, reversals, guest payments and their remittance, flight charges and their corrections, opening balances and their overrides, member-paid expenses and reimbursements, member transfers.
+- A period that is **past its automatic cutoff but not yet marked closed** (the automatic close has not run yet, the month has no logsheet for it to visit, or unresolved split requests are holding it open) refuses the same entries, except a flight charge correction.
+- A repeat of a `source_key` that returns the entry already posted is not a new entry and is not refused.
+- The check locks the period row for the rest of the transaction, and `close_period` takes the same lock, so a posting and a close at the same moment take turns. Every service takes the books lock, then the period, then ledger and entry rows; logsheet finalization takes the first two before it locks the logsheet and its flights.
+
+**Posting into a closed month**: a treasurer reopens the period on the Billing Periods page, giving a reason; the reopening and its reason are recorded, and the period then stays open until it is closed there again. For a period marked closed the refusal reads "The November 2026 billing period is closed. Reopen the billing period before posting transactions dated in that month." A period that is only past its cutoff has no Reopen button, because it is not marked closed; its refusal says so: "The November 2026 billing period is past its automatic closing date. To post transactions dated in that month, close the period on the Billing Periods page and then reopen it with a reason." Closing needs the month's outstanding split requests resolved first, as that page says.
 
 **Constraints**:
 - Unique constraint on (year, month)

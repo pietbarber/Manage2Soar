@@ -110,12 +110,19 @@ entry; a different payload raises.
 Concurrent writes take turns on the **books lock** (`lock_books()`, a row
 lock on Site Configuration). `post_journal_entry`, `post_member_entry`,
 `reverse_journal_entry`, Finances Setup, and the member ledger services that
-save entries all take it before any other billing lock, so locks are always
-taken in the same order: books lock, member ledger rows, journal entries,
-billing period. Each write holds it for a few milliseconds. It does nothing
-while Club Finances is off. This keeps an expense from slipping past a Finances
-Setup rerun, makes identical submissions return one entry, and means a member
-entry is either counted in the opening entry or posted after it.
+save entries all take it before any other billing lock, so while Club
+Finances is on they queue behind one another. The member ledger services
+then take the billing period of the entry's date before any member ledger
+row, and logsheet finalization takes the books lock and that period before
+it locks the logsheet and its flights; that order is what keeps them from
+deadlocking while Club Finances is off and the books lock does nothing. The
+journal functions lock the period when they check the date; a reversal has
+already locked the original journal entry by then, which is safe under the
+books lock. Each write holds the books lock for a few milliseconds; the books
+lock does nothing while Club Finances is off. This keeps an expense from
+slipping past a Finances Setup rerun, makes identical submissions return one
+entry, and means a member entry is either counted in the opening entry or
+posted after it.
 
 Reversals:
 - Only manual entries can be reversed here.
@@ -190,9 +197,14 @@ Rules:
 - **Before Finances Setup** nothing posts; setup gathers those balances instead.
 - **Late entries** dated before the start date (a logsheet finalized late, for
   example) post on the start date, with the member ledger date in the
-  internal note.
-- **Closed billing periods:** with club books live, a member entry dated in a
-  closed month is refused, because the books can't post there.
+  internal note. The member ledger still judges such an entry on its own
+  date: it is refused if that earlier month is closed or past its automatic
+  cutoff, even when the start date's month is open.
+- **Closed billing periods:** a member entry dated in a closed month is
+  refused by the member ledger itself, with or without club books (see
+  "Closed periods and postings" in `architecture.md`). With club books live
+  the books make their own check as well, and an entry they cannot post is
+  refused as a whole.
 - **Reversing an entry from before setup** mirrors the default accounts for
   its kind, since the original is part of the opening entry. Reclassify with a
   general journal entry if a different account fits better.

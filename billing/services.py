@@ -15,8 +15,7 @@ posted in the same transaction by
 ``billing.ledger_services.post_member_entry``; while the books are not live
 (before Finances Setup, or with club accounting switched off) that call does
 nothing. ``post_entry`` and ``reverse_entry`` take the books lock, which does
-nothing while club accounting is off, before any row lock of their own; a
-caller may already hold row locks, as logsheet finalization does.
+nothing while club accounting is off, before any row lock of their own.
 ``billing.ledger_services`` imports this module, so this module imports it
 only inside functions.
 
@@ -28,11 +27,23 @@ posting functions, the opening balance functions, ``remit_guest_payment`` and
 ``post_guest_payment_pending``, ``correct_flight_charges`` and
 ``reverse_entry`` do not check it; their callers are responsible for access.
 
-Within this module only ``correct_flight_charges`` checks the billing period,
-and only for an explicitly closed period on the correction's effective date.
-A posting that reaches the club books is also checked there, in
-``billing.ledger_services``. While the books are not live, nothing in this
-module rejects another kind of posting dated in a closed period.
+``post_entry`` and ``reverse_entry`` refuse an entry dated in a closed billing
+period (``billing.periods.require_open_period``), whether or not the club
+books are live. The rule is the one ``billing.ledger_services`` applies to
+the club books, judged here on the entry's own ``effective_date`` (the
+books judge the date their journal entry gets, which for an entry from
+before the books began is the books' start date): a period marked closed (by a treasurer, or by the automatic
+close) refuses every new entry, and a period that is past its automatic
+cutoff but not yet marked closed refuses every new entry except a flight
+charge correction (``correct_flight_charges``: its reversals and its
+replacement charges). A repeat of a ``source_key`` that returns the existing
+entry is not a new entry and is not checked. A posting that reaches the club
+books is checked there as well.
+
+Lock order in every service here: the books lock, then the billing period of
+the entry's date, then ledger and entry rows, including the ledger row a
+member's first entry creates. ``logsheet.services`` takes the first two in
+that order before it locks the logsheet and its flights.
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -44,7 +55,11 @@ from django.db.models import Q
 
 from billing.exceptions import BillingDisabledError
 from billing.models import FlightChargeSnapshot, JournalEntry, Ledger, LedgerEntry
-from billing.periods import lock_period_for_correction
+from billing.periods import (
+    lock_period_for_correction,
+    lock_period_for_date,
+    require_open_period,
+)
 from billing.permissions import require_audit_text, require_manual_transaction_access
 
 MONEY_QUANTUM = Decimal("0.01")
@@ -107,6 +122,23 @@ def _lock_books():
     from billing.ledger_services import lock_books
 
     lock_books()
+
+
+def _lock_period_before_rows(period_date):
+    """Take the period lock ahead of any ledger or entry row lock.
+
+    ``post_entry`` and ``reverse_entry`` lock the period of the entry they
+    write. A service that locks a ledger or entry row first, or creates a
+    member's ledger row first, and only then reaches that check would hold
+    the two in the opposite order to a flow that locks the period first (a
+    flight charge correction, a logsheet being finalized, another posting
+    for the same member), and the two could deadlock. While club accounting
+    is off the books lock is a no-op and does not put them in one order, so
+    every service takes the period here, after the books lock and before it
+    locks or creates a row. Whether the period is closed is still decided,
+    and reported, where the entry is written.
+    """
+    lock_period_for_date(period_date)
 
 
 def get_or_create_ledger(member):
@@ -202,11 +234,19 @@ def post_entry(
     book_account=None,
     book_reference="",
     post_to_books=True,
+    allow_automatic_cutoff=False,
 ):
     """Post one immutable entry, returning an existing identical source entry.
 
     Once the club books are live, the matching journal entry posts in the same
     transaction; ``book_account`` overrides the default other side.
+
+    A new entry dated in a closed billing period is refused. With
+    ``allow_automatic_cutoff`` only a period marked closed refuses it; that
+    argument is the member ledger's and is not passed on to the books.
+    The period row stays locked until the transaction ends, so a concurrent
+    close waits for this entry; an entry that arrives during a close waits
+    for the close and is then refused.
     """
     _require_billing_enabled()
     _lock_books()
@@ -219,6 +259,7 @@ def post_entry(
             raise ValidationError("Source keys must be strings.")
         source_key = source_key.strip() or None
     amount = _money(amount)
+    _lock_period_before_rows(effective_date)
     ledger = get_or_create_ledger(member)
     if source_key:
         existing = LedgerEntry.objects.filter(source_key=source_key).first()
@@ -241,6 +282,7 @@ def post_entry(
                     "Source key already identifies a different entry."
                 )
             return existing
+    require_open_period(effective_date, allow_automatic_cutoff=allow_automatic_cutoff)
     entry_kwargs = dict(
         ledger=ledger,
         kind=kind,
@@ -319,6 +361,7 @@ def post_flight_charges(
             flight=flight,
             correction_group=correction_group,
             post_to_books=False,
+            allow_automatic_cutoff=allow_automatic_cutoff,
         )
         snapshot_defaults = {
             "flight": flight,
@@ -537,6 +580,7 @@ def remit_guest_payment(
     """Clear a guest payment in full after treasurer confirmation."""
     require_manual_transaction_access(actor)
     _lock_books()
+    _lock_period_before_rows(effective_date)
     original = LedgerEntry.objects.select_for_update().get(pk=entry.pk)
     if original.kind != LedgerEntry.Kind.GUEST_PAYMENT_PENDING:
         raise ValidationError("Only pending guest payments can be remitted.")
@@ -633,6 +677,7 @@ def post_opening_balance(
     reason = require_audit_text(reason, "reason")
     if effect not in LedgerEntry.Effect.values:
         raise ValidationError("Opening balance must specify a debit or credit effect.")
+    _lock_period_before_rows(effective_date)
     ledger = get_or_create_ledger(member)
     # Lock the ledger row so the "is the ledger empty?" check below holds
     # until this entry is written.
@@ -694,6 +739,7 @@ def override_opening_balance(
     if effect not in LedgerEntry.Effect.values:
         raise ValidationError("Opening balance must specify a debit or credit effect.")
 
+    _lock_period_before_rows(effective_date)
     ledger = get_or_create_ledger(member)
     entries = list(LedgerEntry.objects.select_for_update().filter(ledger=ledger))
     if not any(entry.kind == LedgerEntry.Kind.OPENING_BALANCE for entry in entries):
@@ -791,6 +837,7 @@ def reverse_entry(
         raise ValidationError("Future effective dates are not allowed.")
     if not isinstance(reason, str) or not reason.strip():
         raise ValidationError("A reversal reason is required.")
+    _lock_period_before_rows(effective_date)
     partner = _transfer_partner(entry)
     # Lock both halves of a transfer in id order, so reversing it from both
     # ledgers at once can't deadlock.
@@ -817,6 +864,7 @@ def reverse_entry(
         )
     if hasattr(original, "reversal"):
         raise ValidationError("This entry has already been reversed.")
+    require_open_period(effective_date, allow_automatic_cutoff=allow_automatic_cutoff)
     reversals = {
         pk: _save_reversal(
             half,

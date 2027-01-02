@@ -11,10 +11,13 @@ they change the state. ``close_period`` refuses while the month still has
 pending or locked flight split requests that have not expired.
 ``close_due_periods`` is what the ``close_billing_periods`` cron command runs.
 
-``lock_period_for_date`` and ``lock_period_for_correction`` take a row lock on
-the period with ``select_for_update``, so they must run inside a transaction.
-``billing.ledger_services`` and ``logsheet.views`` use the first and
-``billing.services`` the second.
+``lock_period_for_date``, ``lock_period_for_correction`` and
+``require_open_period`` take a row lock on the period with
+``select_for_update``, so they must run inside a transaction.
+``billing.ledger_services``, ``logsheet.services`` and ``logsheet.views``
+use the first and ``billing.services`` all three. ``close_period`` takes the same lock, so
+a close and a posting dated in that month take turns: the posting is either
+committed before the period closes or refused.
 """
 
 from calendar import monthrange
@@ -140,6 +143,43 @@ def lock_period_for_date(period_date):
         year=period_date.year, month=period_date.month
     )
     return is_period_closed(period_date)
+
+
+def require_open_period(period_date, *, allow_automatic_cutoff=False):
+    """Lock the period of ``period_date`` and refuse a posting if it is closed.
+
+    This is the member ledger's own check, made whether or not the club books
+    are live. A period counts as closed as ``is_period_closed`` has it: marked
+    closed (``is_closed``, set by a treasurer or by the automatic close), or
+    past its automatic cutoff and not reopened. With ``allow_automatic_cutoff``
+    only a period marked closed refuses; flight charge corrections use that.
+
+    Like ``lock_period_for_date``, this creates the period row for the month
+    when there is none yet, so that there is a row to lock.
+
+    The two cases get different messages, because the Billing Periods page
+    offers Reopen only for a period marked closed: one that is only past its
+    cutoff has to be closed there first.
+
+    Raises:
+        ValidationError: If the period is closed for this posting.
+    """
+    if not lock_period_for_date(period_date):
+        return
+    if BillingPeriod.objects.filter(
+        year=period_date.year, month=period_date.month, is_closed=True
+    ).exists():
+        raise ValidationError(
+            f"The {period_date:%B %Y} billing period is closed. Reopen the "
+            "billing period before posting transactions dated in that month."
+        )
+    if allow_automatic_cutoff:
+        return
+    raise ValidationError(
+        f"The {period_date:%B %Y} billing period is past its automatic "
+        "closing date. To post transactions dated in that month, close the "
+        "period on the Billing Periods page and then reopen it with a reason."
+    )
 
 
 def lock_period_for_correction(period_date):

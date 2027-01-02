@@ -29,6 +29,7 @@ This document summarizes the primary service-layer APIs in billing/services.py a
 
 - close_period(year, month, actor, reason)
 - reopen_period(period, actor, reason): a reopened period is never closed automatically again; close it by hand with close_period
+- require_open_period(period_date, allow_automatic_cutoff=False): locks the period and raises ValidationError if it is closed for the posting; with allow_automatic_cutoff (flight charge corrections) only a period marked closed refuses. Called by post_entry and reverse_entry, so every member-ledger posting is checked with or without club books. Needs a transaction.
 
 ## Behavioral guarantees
 

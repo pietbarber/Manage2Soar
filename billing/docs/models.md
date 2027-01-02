@@ -311,7 +311,7 @@ else:
 
 ### 3. BillingPeriod Model (`billing/models.py`)
 
-**Purpose**: Tracks the open/closed state of one calendar billing month. When a period is closed, no new charges can be posted for that date range (enforced at application level; database enforcement would require additional migrations).
+**Purpose**: Tracks the open/closed state of one calendar billing month. A closed period refuses new member-ledger entries dated in that month. This is enforced in the service layer (`billing.periods.require_open_period`, called by `post_entry` and `reverse_entry`), not by the database; see "Closed periods and postings" in `architecture.md` for the rule and for how a treasurer posts into a closed month.
 
 #### Fields
 
@@ -372,6 +372,7 @@ period.save()
 
 ```
 Month starts → is_closed=False → Open for new charges
+                    (under an automatic policy, only until the cutoff)
                     ↓
               Manual/Auto close trigger
                     ↓
