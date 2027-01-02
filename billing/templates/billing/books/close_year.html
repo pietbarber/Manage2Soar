@@ -23,7 +23,7 @@
   {% endif %}
   {% if open_periods %}
   <div class="alert alert-warning">
-    These {{ close.year }} <a class="alert-link" href="{% url 'billing:period_list' %}">billing periods</a> are still open:
+    {% if open_periods|length == 1 %}This {{ close.year }} <a class="alert-link" href="{% url 'billing:period_list' %}">billing period</a> is{% else %}These {{ close.year }} <a class="alert-link" href="{% url 'billing:period_list' %}">billing periods</a> are{% endif %} still open:
     {% for month in open_periods %}{{ month|date:"F" }}{% if not forloop.last %}, {% endif %}{% endfor %}.
     You can close the year now, but if anything dated in {{ close.year }} is added later, you'll need to close it again.
   </div>
@@ -57,7 +57,7 @@
       <input type="hidden" name="year" value="{{ close.year }}">
       <div>
         General Fund: {{ fund_before|money }} → {{ fund_after|money }}
-        <div class="small text-muted">Every income and expense account goes to $0.00 as of December 31.</div>
+        <div class="small text-muted">Missing something? Add it before you close.</div>
       </div>
       <button class="btn btn-primary" type="submit">Close {{ close.year }}</button>
     </div>

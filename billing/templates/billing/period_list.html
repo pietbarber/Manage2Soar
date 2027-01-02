@@ -9,6 +9,21 @@
     <div><p class="text-uppercase text-muted small mb-1">Treasurer workspace</p><h1 class="h3 mb-0">Billing Periods</h1></div>
     <a class="btn btn-outline-secondary" href="{% url 'billing:ledger_list' %}">Member billing</a>
   </div>
+  {% include "billing/books/_messages.html" %}
+  {% if unclosed_year %}
+  <div class="alert alert-warning" role="alert">
+    <h2 class="h6">{% if closed_before %}{{ unclosed_year }} has new entries since it was closed.{% else %}{{ unclosed_year }} hasn't been closed yet.{% endif %}</h2>
+    <p>Close the year first, while you can still add any December entries you find missing. If you close December now, you'd have to reopen it to add them.</p>
+    <form method="post" action="{% url 'billing:period_close' %}" class="d-flex flex-wrap gap-2">
+      {% csrf_token %}
+      <input type="hidden" name="year" value="{{ period_form.year }}">
+      <input type="hidden" name="month" value="{{ period_form.month }}">
+      <input type="hidden" name="reason" value="{{ period_form.reason }}">
+      <a class="btn btn-primary" href="{% url 'billing:close_year' %}">Go to Close the Year</a>
+      <button class="btn btn-outline-dark" type="submit" name="confirm_unclosed_year" value="1">Close December anyway</button>
+    </form>
+  </div>
+  {% endif %}
   <p class="text-muted">Automatic policies close periods at 11:59 PM in the configured club timezone once split requests are resolved. A period you have reopened is not closed automatically again: close it here when the correction is done.</p>
   {% if can_review_split_requests and split_requests %}
   <div class="card border-warning mb-4">
@@ -36,9 +51,9 @@
     {% csrf_token %}
     <p class="small text-muted mb-2">A period cannot close until its outstanding split requests are resolved.</p>
     <div class="row g-2 align-items-end">
-      <div class="col-sm-2"><label class="form-label" for="period-year">Year</label><input class="form-control" id="period-year" name="year" type="number" value="{{ today.year }}" required></div>
-      <div class="col-sm-2"><label class="form-label" for="period-month">Month</label><input class="form-control" id="period-month" name="month" type="number" min="1" max="12" value="{{ today.month }}" required></div>
-      <div class="col-sm"><label class="form-label" for="close-reason">Reason</label><input class="form-control" id="close-reason" name="reason" required></div>
+      <div class="col-sm-2"><label class="form-label" for="period-year">Year</label><input class="form-control" id="period-year" name="year" type="number" value="{{ period_form.year }}" required></div>
+      <div class="col-sm-2"><label class="form-label" for="period-month">Month</label><input class="form-control" id="period-month" name="month" type="number" min="1" max="12" value="{{ period_form.month }}" required></div>
+      <div class="col-sm"><label class="form-label" for="close-reason">Reason</label><input class="form-control" id="close-reason" name="reason" value="{{ period_form.reason|default:'' }}" required></div>
       <div class="col-sm-auto"><button class="btn btn-danger" type="submit">Close period</button></div>
     </div>
   </form>

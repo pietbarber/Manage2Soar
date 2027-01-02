@@ -13,6 +13,7 @@ from django.db.models import Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.html import format_html
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
@@ -575,10 +576,13 @@ def go_live_setup(request):
     )
 
 
-def _open_periods(year):
-    """First days of the year's months that still accept entries."""
+def _open_earlier_periods(year):
+    """First days of the months before December that still accept entries.
+
+    December is meant to stay open until the year is closed.
+    """
     start = books_start_date()
-    months = (date(year, month, 1) for month in range(1, 13))
+    months = (date(year, month, 1) for month in range(1, 12))
     return [
         month
         for month in months
@@ -602,9 +606,16 @@ def close_year_view(request):
         except ValidationError as exc:
             messages.error(request, "; ".join(exc.messages))
             return redirect("billing:close_year")
-        messages.success(
-            request, f"{year} is closed. Posted journal entry #{entry.pk}."
-        )
+        message = f"{year} is closed. Posted journal entry #{entry.pk}."
+        if not is_period_closed(entry.date):
+            message = format_html(
+                '{} Next, <a class="alert-link" href="{}?year={}&amp;month=12">close '
+                "December's billing period</a> so nothing later changes the result.",
+                message,
+                reverse("billing:period_list"),
+                year,
+            )
+        messages.success(request, message)
         return redirect("billing:journal_detail", entry_id=entry.pk)
 
     close = next_year_close()
@@ -617,7 +628,7 @@ def close_year_view(request):
                 "total": sum(line.debit for line in close.lines),
                 "fund_before": fund_before,
                 "fund_after": fund_before + close.surplus,
-                "open_periods": _open_periods(close.year),
+                "open_periods": _open_earlier_periods(close.year),
             }
         )
     return render(request, "billing/books/close_year.html", context)

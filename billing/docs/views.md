@@ -165,6 +165,11 @@ Reversing either half of a member transfer reverses both.
 
 Closes a billing period by year/month. Creates a `BillingPeriodEvent` audit record.
 
+If club books are on and the month is December of a finished year that [hasn't
+been closed](general-ledger.md#closing-the-year), nothing is closed yet: the
+page comes back with a warning, and posting again with `confirm_unclosed_year`
+closes December anyway.
+
 **POST Data**:
 | Parameter | Type | Description |
 |-----------|------|-------------|

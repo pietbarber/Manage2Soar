@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from django.contrib.messages import get_messages
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
@@ -164,6 +165,7 @@ def test_close_year_page_previews_then_posts(client, treasurer, activity, last_y
     assert not JournalEntry.objects.filter(source="closing").exists()
 
     response = client.post(url, {"year": last_year})
+    assert "Next, " not in str(next(iter(get_messages(response.wsgi_request))))
     entry = JournalEntry.objects.get(source="closing")
     detail = reverse("billing:journal_detail", args=[entry.pk])
     assert response.url == detail
@@ -180,3 +182,58 @@ def test_close_year_page_previews_then_posts(client, treasurer, activity, last_y
         {"date": entry.date.isoformat(), "reason": "Too early"},
     )
     assert account_balance(account("300")) == Decimal("1000")
+
+
+def submit_period(client, year, month=12, **extra):
+    data = {"year": year, "month": month, "reason": "All entered", **extra}
+    return client.post(reverse("billing:period_close"), data)
+
+
+def is_closed(year, month=12):
+    return BillingPeriod.objects.filter(year=year, month=month, is_closed=True).exists()
+
+
+def test_closing_december_first_asks_for_confirmation(
+    client, treasurer, activity, last_year
+):
+    client.force_login(treasurer)
+    response = submit_period(client, last_year)
+    assert f"{last_year} hasn't been closed yet." in response.content.decode()
+    assert response.context["period_form"]["reason"] == "All entered"
+    assert not is_closed(last_year)
+
+    response = submit_period(client, last_year, confirm_unclosed_year="1")
+    assert response.status_code == 302
+    assert is_closed(last_year)
+    assert close_year(actor=treasurer, year=last_year)
+
+
+def test_december_closes_without_asking_once_year_is_closed(
+    client, treasurer, activity, last_year
+):
+    client.force_login(treasurer)
+    response = client.post(reverse("billing:close_year"), {"year": last_year})
+    assert "close December's billing period" in str(
+        next(iter(get_messages(response.wsgi_request)))
+    )
+
+    # A late bill brings the question back until the year is closed again.
+    spend(treasurer, date(last_year, 12, 28), "120", code="540")
+    assert submit_period(client, last_year).context["closed_before"]
+    close_year(actor=treasurer, year=last_year)
+    assert submit_period(client, last_year).status_code == 302
+    assert is_closed(last_year)
+
+
+def test_other_closes_do_not_ask(
+    client, treasurer, activity, last_year, enable_club_accounting
+):
+    client.force_login(treasurer)
+    assert submit_period(client, last_year, month=11).status_code == 302
+    assert is_closed(last_year, month=11)
+
+    config = enable_club_accounting
+    config.club_accounting_enabled = False
+    config.save(update_fields=["club_accounting_enabled"])
+    assert submit_period(client, last_year).status_code == 302
+    assert is_closed(last_year)

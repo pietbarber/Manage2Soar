@@ -87,6 +87,7 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
 | `next_year_close()` | The oldest finished year with income or expenses left to close, and the lines that close it; `None` if there isn't one. |
+| `year_needs_closing(year)` | Whether a finished year's own income and expenses aren't at zero yet. |
 | `close_year(actor, year)` | Posts that year's closing entry. |
 | `go_live(actor, start_date, rows)` | Sets the start date and posts the opening entry for bank and member balances. |
 | `account_balance`, `account_balances`, `account_register` | Balances and running-balance registers. |
@@ -151,9 +152,11 @@ every income and expense account, including inactive ones, and moves the
 difference to the General Fund.
 
 - Only finished years can be closed, oldest first.
-- It can post after December's billing period is closed, because it doesn't
-  change any charge or payment. Closing December first is the better order:
-  nothing dated in it can then change the result.
+- Close the year before December's billing period, while missing entries can
+  still be added. The Billing Periods page asks for confirmation if December is
+  closed first (`year_needs_closing(year)`). The automatic close doesn't ask.
+- It can still post after December is closed, because it doesn't change any
+  charge or payment.
 - If entries dated in a closed year are added later, the year is offered again.
   The second closing entry holds only the difference.
 - A closed year's income and expense accounts read zero as of December 31. Its
@@ -245,7 +248,7 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 | `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Starts with four; **Add a line** adds more. Member Receivables is not offered. |
 | `journal_detail` | `books/entries/<id>/` | One entry, its lines, and a reversal form. |
 | `journal_reverse` | `books/entries/<id>/reverse/` | POST; date and reason required. |
-| `close_year` | `books/close-year/` | Previews the closing entry for the oldest unclosed year; POST posts it. Warns about billing periods still open that year. |
+| `close_year` | `books/close-year/` | Previews the closing entry for the oldest unclosed year; POST posts it. Warns about months before December that are still open. |
 | `go_live` | `books/setup/` | Start date and bank balances; posts or replaces the opening entry. Read-only once other entries exist. |
 
 ## Roadmap
@@ -453,9 +456,9 @@ Income and expense accounts keep adding up until you close the year. Each
 January:
 
 1. Enter any last bills and charges for the old year.
-2. Close its billing periods.
-3. Choose **Close the Year** from the Club Finances menu, check the preview, and
-   confirm.
+2. Choose **Close the Year** from the Club Finances menu and check the preview. If
+   something is missing, add it first. Then confirm.
+3. Close December's billing period, so nothing later changes the result.
 
 With $1,140 in dues and $840 in field rent, the closing entry is:
 

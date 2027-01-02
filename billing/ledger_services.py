@@ -1273,6 +1273,36 @@ def _closing_lines(year, *, is_update):
     return lines, surplus
 
 
+def active_closing_entry(year):
+    """Return the year's latest closing entry still in effect, if any."""
+    return (
+        JournalEntry.objects.filter(
+            source=JournalEntry.Source.CLOSING,
+            date=datetime.date(year, 12, 31),
+            reversal__isnull=True,
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+
+
+def year_needs_closing(year):
+    """Whether a finished year's own income and expenses aren't at zero yet."""
+    if not club_accounting_enabled() or year >= _club_today().year:
+        return False
+    return (
+        JournalLine.objects.filter(
+            entry__date__year=year,
+            account__type__in=(Account.Type.INCOME, Account.Type.EXPENSE),
+        )
+        .order_by()
+        .values("account")
+        .annotate(net=Sum(F("debit") - F("credit"), output_field=MONEY_FIELD))
+        .exclude(net=0)
+        .exists()
+    )
+
+
 def next_year_close():
     """Return the oldest finished year with income or expenses left to close.
 
@@ -1283,15 +1313,7 @@ def next_year_close():
     if start is None:
         return None
     for year in range(start.year, _club_today().year):
-        previous = (
-            JournalEntry.objects.filter(
-                source=JournalEntry.Source.CLOSING,
-                date=datetime.date(year, 12, 31),
-                reversal__isnull=True,
-            )
-            .order_by("-created_at", "-id")
-            .first()
-        )
+        previous = active_closing_entry(year)
         lines, surplus = _closing_lines(year, is_update=previous is not None)
         if lines:
             return YearClose(year=year, lines=lines, surplus=surplus, previous=previous)

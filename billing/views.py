@@ -35,7 +35,11 @@ from billing.forms import (
     ReverseEntryForm,
 )
 from billing.ledger_forms import MemberReimbursementForm
-from billing.ledger_services import member_books_live
+from billing.ledger_services import (
+    active_closing_entry,
+    member_books_live,
+    year_needs_closing,
+)
 from billing.models import BillingPeriod, Ledger, LedgerEntry
 from billing.periods import (
     close_period,
@@ -123,16 +127,28 @@ def ledger_list(request):
 @billing_app_required
 @treasurer_required
 def close_billing_period(request):
+    """Close a month, but ask first if it's December of a year not closed yet."""
+    reason = request.POST.get("reason", "")
     try:
         year = int(request.POST.get("year", ""))
         month = int(request.POST.get("month", ""))
         date(year, month, 1)
-        close_period(
-            year=year,
-            month=month,
-            actor=request.user,
-            reason=request.POST.get("reason", ""),
-        )
+        if (
+            month == 12
+            and reason.strip()
+            and "confirm_unclosed_year" not in request.POST
+            and not BillingPeriod.objects.filter(
+                year=year, month=month, is_closed=True
+            ).exists()
+            and year_needs_closing(year)
+        ):
+            return _render_period_list(
+                request,
+                period_form={"year": year, "month": month, "reason": reason},
+                unclosed_year=year,
+                closed_before=active_closing_entry(year) is not None,
+            )
+        close_period(year=year, month=month, actor=request.user, reason=reason)
     except (TypeError, ValueError, ValidationError) as exc:
         messages.error(request, "; ".join(getattr(exc, "messages", [str(exc)])))
     else:
@@ -161,6 +177,17 @@ def reopen_billing_period(request, period_id):
 @billing_app_required
 @treasurer_required
 def billing_period_list(request):
+    today = date.today()
+    return _render_period_list(
+        request,
+        period_form={
+            "year": request.GET.get("year", today.year),
+            "month": request.GET.get("month", today.month),
+        },
+    )
+
+
+def _render_period_list(request, **extra):
     periods = list(BillingPeriod.objects.prefetch_related("events__actor"))
     totals_by_month = _billing_period_totals_by_month() if periods else {}
     for period in periods:
@@ -190,9 +217,9 @@ def billing_period_list(request):
         "billing/period_list.html",
         {
             "periods": periods,
-            "today": date.today(),
             "split_requests": split_requests,
             "can_review_split_requests": can_review_split_requests,
+            **extra,
         },
     )
 
