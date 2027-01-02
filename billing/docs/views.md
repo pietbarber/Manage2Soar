@@ -33,7 +33,7 @@ urlpatterns = [
 ]
 ```
 
-Club books routes (`books/...`) are documented in [general-ledger.md](general-ledger.md#views-billingledger_viewspy).
+Club books routes (`books/...`) are documented in [general-ledger.md](general-ledger.md#views-billingledger_viewspy), and the Monthly Dues page (`dues/`) in [dues.md](dues.md).
 
 ---
 

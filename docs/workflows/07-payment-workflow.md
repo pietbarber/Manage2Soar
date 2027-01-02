@@ -397,7 +397,7 @@ flowchart LR
 - 🟡 **Instructor Compensation**: No system for tracking or processing instructor payments for flight instruction services
 - 🟡 **Payment Gateway Integration**: No automated electronic payment processing
 - 🟡 **Mobile Payment Options**: Limited mobile-friendly payment interfaces
-- 🟡 **Recurring Payments**: No support for membership dues or subscription billing
+- 🟡 **Recurring Payments**: The treasurer charges [monthly dues](../../billing/docs/dues.md) in a batch; nothing is charged on a schedule
 - 🟡 **Payment Plans**: No installment or deferred payment options
 - 🟡 **External Accounting**: Limited integration with external accounting systems
 

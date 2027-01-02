@@ -9,8 +9,9 @@ Reversing an entry from here dates the reversal on the original entry's
 effective date, and a guest remittance is dated with the club's current date.
 
 ``treasurer_required`` is defined in this module; ``billing.decorators`` has
-one of the same name that ``billing.ledger_views`` uses. Club books views are
-in ``billing.ledger_views`` and obligations in ``billing.obligation_views``.
+one of the same name that ``billing.ledger_views`` and ``billing.dues_views``
+use. Club books views are in ``billing.ledger_views``, monthly dues in
+``billing.dues_views`` and obligations in ``billing.obligation_views``.
 """
 
 import csv

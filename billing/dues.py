@@ -19,7 +19,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 
-from billing.ledger_services import lock_books
+from billing.ledger_services import lock_books, member_books_live
 from billing.models import Account, LedgerEntry
 from billing.periods import lock_period_for_date
 from billing.permissions import require_manual_transaction_access
@@ -39,14 +39,28 @@ class DuesRow:
     amount: Decimal
     charged: LedgerEntry | None  # This month's dues charge, if still in effect.
     reversals: int  # How many times this month's dues were charged and reversed.
-    other_charge: LedgerEntry | None  # A charge that looks like dues entered by hand.
+    other_charges: tuple[LedgerEntry, ...]  # Look like dues entered by hand.
     joined_late: bool  # Joined after the first of the month.
+    account_off: bool  # Login disabled, or not switched on yet.
 
     @property
     def suggested(self):
         """Whether to tick the member for charging unless the treasurer objects."""
         return not (
-            self.charged or self.reversals or self.other_charge or self.joined_late
+            self.charged
+            or self.reversals
+            or self.other_charges
+            or self.joined_late
+            or self.account_off
+        )
+
+    @property
+    def snapshot(self):
+        """What the treasurer saw in this row, to compare when they charge it."""
+        others = ",".join(str(entry.pk) for entry in self.other_charges)
+        return (
+            f"{self.amount}-{self.reversals}-{others}"
+            f"-{self.joined_late:d}-{self.account_off:d}"
         )
 
 
@@ -59,7 +73,7 @@ def _key_prefix(month):
 
 
 def default_dues_account():
-    """The seeded Membership Dues account, if the club still has one."""
+    """The active income account named Membership Dues, if there is one."""
     return Account.objects.filter(
         is_active=True, type=Account.Type.INCOME, name__iexact=DUES_ACCOUNT_NAME
     ).first()
@@ -94,11 +108,18 @@ def _charges_by_hand(month, account):
         .select_related("ledger")
         .distinct()
     )
-    return {entry.ledger.member_id: entry for entry in entries}
+    by_member = {}
+    for entry in entries:
+        by_member.setdefault(entry.ledger.member_id, []).append(entry)
+    return by_member
 
 
 def dues_rows(month, account=None):
-    """Everyone with dues to pay for ``month`` (its first day), by name."""
+    """Every member whose status has dues above zero, by last name.
+
+    ``month`` is the first day of the month to check for earlier charges. The
+    status and amount are today's, whichever month that is.
+    """
     amounts = dict(
         MembershipStatus.objects.filter(monthly_dues__gt=0).values_list(
             "name", "monthly_dues"
@@ -120,8 +141,9 @@ def dues_rows(month, account=None):
             amount=amounts[member.membership_status],
             charged=charged.get(member.pk),
             reversals=reversals.get(member.pk, 0),
-            other_charge=by_hand.get(member.pk),
+            other_charges=tuple(by_hand.get(member.pk, ())),
             joined_late=bool(member.joined_club and member.joined_club > month),
+            account_off=not member.is_active,
         )
         for member in Member.objects.filter(membership_status__in=amounts).order_by(
             "last_name", "first_name", "username"
@@ -133,13 +155,14 @@ def dues_rows(month, account=None):
 def charge_dues(*, actor, month, reviewed, book_account=None):
     """Charge dues to the members the treasurer ticked, all or none.
 
-    ``reviewed`` maps each member's id to the amount that was on screen. If a
-    member's dues have changed since, or someone has charged them in the
-    meantime, nothing posts.
+    ``reviewed`` maps each member's id to the ``DuesRow.snapshot`` that was on
+    screen. If a row differs now, such as a new amount or a charge entered by
+    hand in the meantime, nothing posts. Once the books are live,
+    ``book_account`` is required, so dues don't land in the default account.
 
     Raises:
-        ValidationError: If nobody was chosen, the month is closed or hasn't
-            started, or any one charge can't post.
+        ValidationError: If the actor lacks billing access, nobody was chosen,
+            the month is closed or hasn't started, or any one charge can't post.
     """
     require_manual_transaction_access(actor)
     if month != month.replace(day=1):
@@ -149,6 +172,9 @@ def charge_dues(*, actor, month, reviewed, book_account=None):
     if not reviewed:
         raise ValidationError("Choose at least one member to charge.")
     lock_books()
+    # Checked under the lock, in case Finances Setup has just finished.
+    if book_account is None and member_books_live():
+        raise ValidationError("Choose an income account. Nothing was charged.")
     # Also makes two treasurers charging the same month take turns.
     if lock_period_for_date(month):
         raise ValidationError(
@@ -156,17 +182,22 @@ def charge_dues(*, actor, month, reviewed, book_account=None):
         )
     rows = {row.member.pk: row for row in dues_rows(month, book_account)}
     entries = []
-    for member_id, amount in reviewed.items():
+    for member_id, snapshot in reviewed.items():
         row = rows.get(member_id)
-        if row is None or row.amount != amount:
+        if row is None:
             raise ValidationError(
-                "Dues changed since you opened this page. Nothing was charged. "
-                "Check the list again."
+                "A member you ticked no longer has dues to pay. Nothing was "
+                "charged. Check the list again."
             )
         if row.charged:
             raise ValidationError(
                 f"{member_label(row.member)} was already charged dues for "
-                f"{month:%B %Y}. Nothing was charged. Check the list again."
+                f"{month:%B %Y}. No new charges were posted. Check the list again."
+            )
+        if row.snapshot != snapshot:
+            raise ValidationError(
+                f"{member_label(row.member)}'s dues or notes changed since you "
+                "opened this page. Nothing was charged. Check the list again."
             )
         key = f"{_key_prefix(month)}{member_id}"
         if row.reversals:
@@ -175,7 +206,7 @@ def charge_dues(*, actor, month, reviewed, book_account=None):
             post_manual_charge(
                 member=row.member,
                 actor=actor,
-                amount=amount,
+                amount=row.amount,
                 effective_date=month,
                 description=f"Monthly dues, {month:%B %Y}",
                 reason=f"Monthly dues for status: {row.member.membership_status}.",

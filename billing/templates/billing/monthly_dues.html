@@ -34,6 +34,11 @@
   </div>
   {% endif %}
 
+  {% if past_month and not closed %}
+  <div class="alert alert-info" role="alert">
+    This list uses each member's status and dues amount today, not in {{ month|date:"F Y" }}. Check for anyone who has left or changed status since then.
+  </div>
+  {% endif %}
   {% if closed %}
   <div class="alert alert-warning" role="alert">
     The {{ month|date:"F Y" }} billing period is closed. <a class="alert-link" href="{% url 'billing:period_list' %}">Reopen it</a> to charge dues.
@@ -44,7 +49,8 @@
   {% endif %}
 
   {% if rows %}
-  <form method="post" action="{% url 'billing:monthly_dues' %}">
+  {# autocomplete="off" stops Firefox restoring ticks by position on reload, which can move them to other members. #}
+  <form method="post" action="{% url 'billing:monthly_dues' %}" autocomplete="off">
     {% csrf_token %}
     <input type="hidden" name="month" value="{{ month|date:'Y-m-d' }}">
     {% if account %}<input type="hidden" name="book_account" value="{{ account.pk }}">{% endif %}
@@ -65,14 +71,15 @@
             {% with dues=row.dues %}
             <tr>
               <td class="text-start">
-                <input class="form-check-input" type="checkbox" name="charge" id="charge-{{ dues.member.pk }}" value="{{ dues.member.pk }}:{{ dues.amount }}" data-amount="{{ dues.amount }}"{% if row.tick %} checked{% endif %}{% if dues.charged or closed or needs_account %} disabled{% endif %}>
+                <input class="form-check-input" type="checkbox" name="charge" id="charge-{{ dues.member.pk }}" value="{{ dues.member.pk }}:{{ dues.snapshot }}" data-amount="{{ dues.amount }}"{% if row.tick %} checked{% endif %}{% if dues.charged or closed or needs_account %} disabled{% endif %}>
               </td>
               <td class="text-start"><label for="charge-{{ dues.member.pk }}">{{ dues.member|member_name }}</label></td>
               <td class="text-start">{{ dues.member.membership_status }}</td>
               <td class="text-start small">
                 {% if dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Already charged {{ dues.charged.amount|money }}</a></div>{% endif %}
                 {% if dues.reversals and not dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Dues for this month were reversed</a></div>{% endif %}
-                {% if dues.other_charge %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Possible duplicate: {{ dues.other_charge.amount|money }} charged {{ dues.other_charge.effective_date|date:"M j" }}, "{{ dues.other_charge.member_description }}"</a></div>{% endif %}
+                {% for charge in dues.other_charges %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Possible duplicate: {{ charge.amount|money }} charged {{ charge.effective_date|date:"M j" }}, "{{ charge.member_description }}"</a></div>{% endfor %}
+                {% if dues.account_off %}<div>Account isn't active</div>{% endif %}
                 {% if dues.joined_late %}<div>Joined {{ dues.member.joined_club|date:"M j, Y" }}</div>{% endif %}
               </td>
               <td class="text-end text-nowrap">{{ dues.amount|money }}</td>
@@ -90,7 +97,7 @@
       </div>
     </div>
     {% if to_charge and not closed and not needs_account %}
-    <button class="btn btn-primary" type="submit">Charge dues for {{ month|date:"F Y" }}</button>
+    <button class="btn btn-primary" type="submit">Charge dues for {{ month|date:"F Y" }}{% if account %} to {{ account.name }}{% endif %}</button>
     {% endif %}
   </form>
   {% elif month %}
