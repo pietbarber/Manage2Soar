@@ -551,7 +551,7 @@ class BaseJournalLineFormSet(forms.BaseFormSet):
 
 
 JournalLineFormSet = forms.formset_factory(
-    JournalLineForm, formset=BaseJournalLineFormSet, extra=4, max_num=30
+    JournalLineForm, formset=BaseJournalLineFormSet, extra=4
 )
 
 

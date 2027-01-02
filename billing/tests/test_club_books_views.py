@@ -187,6 +187,26 @@ def test_general_journal_posts_balanced_entry(
     assert account_balance(maintenance) == 800
 
 
+def test_general_journal_accepts_many_lines(client, treasurer, books_started):
+    """The page's Add a line button can go well past the four starting rows."""
+    client.force_login(treasurer)
+    maintenance = Account.objects.get(code="510")
+    data = {
+        "date": get_club_today().isoformat(),
+        "memo": "Long entry",
+        "lines-TOTAL_FORMS": "41",
+        "lines-INITIAL_FORMS": "0",
+        "lines-40-account": Account.objects.get(code="200").pk,
+        "lines-40-credit": "40.00",
+    }
+    for index in range(40):
+        data[f"lines-{index}-account"] = maintenance.pk
+        data[f"lines-{index}-debit"] = "1.00"
+    response = client.post(reverse("billing:general_journal"), data)
+    assert response.status_code == 302
+    assert JournalEntry.objects.get(memo="Long entry").lines.count() == 41
+
+
 def test_general_journal_rejects_unbalanced_entry(
     client, treasurer, checking, books_started
 ):

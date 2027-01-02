@@ -242,7 +242,7 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 | `record_member_transfer` | `books/member-transfer/` | Transfer between members: Dr Member Receivables (sender), Cr Member Receivables (recipient), plus an entry on each ledger. Warns before the sender would end up owing the club. |
 | `record_income` | `books/income/` | Dr cash, Cr income. |
 | `cash_transfer` | `books/transfer/` | Dr destination, Cr source (both cash accounts). |
-| `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Member Receivables is not offered. |
+| `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Starts with four; **Add a line** adds more. Member Receivables is not offered. |
 | `journal_detail` | `books/entries/<id>/` | One entry, its lines, and a reversal form. |
 | `journal_reverse` | `books/entries/<id>/reverse/` | POST; date and reason required. |
 | `close_year` | `books/close-year/` | Previews the closing entry for the oldest unclosed year; POST posts it. Warns about billing periods still open that year. |
