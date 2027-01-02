@@ -30,6 +30,7 @@ GET_PAGES = (
     "billing:record_income",
     "billing:cash_transfer",
     "billing:general_journal",
+    "billing:close_year",
     "billing:go_live",
 )
 
@@ -403,6 +404,7 @@ def go_live_post(**extra):
         "billing:record_income",
         "billing:cash_transfer",
         "billing:general_journal",
+        "billing:close_year",
     ),
 )
 def test_entry_pages_send_treasurer_to_setup_first(client, treasurer, name):

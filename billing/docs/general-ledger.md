@@ -57,7 +57,8 @@ A journal entry is a header (date, description, payee, reference, internal
 note, source, creator) plus two or more lines. Each line debits or credits one
 account. Every entry balances: total debits equal total credits.
 
-- `source`: `manual`, `member_posting`, `opening`, `reversal`, `recurring`.
+- `source`: `manual`, `member_posting`, `opening`, `reversal`, `recurring`,
+  `closing`.
 - `member_entry`: one-to-one link to the member `LedgerEntry` that produced
   this entry (used by member-ledger integration).
 - `counterpart_entry`: one-to-one link to the receiving member's `LedgerEntry`
@@ -85,6 +86,8 @@ and SQLite, reject `UPDATE` and `DELETE`.
 | `post_member_entry(entry, actor, account=None, reference="", counterpart=None)` | Posts the books side of one member ledger entry, or of both halves of a member transfer (`counterpart` is the recipient's). `billing/services.py` calls it for new entries and reversals, and `post_member_transfer` for transfers; see [Member ledger postings](#member-ledger-postings). |
 | `post_missing_member_entries(actor)` | Posts member entries the books don't account for yet (Finances Setup and `sync_member_books` use it). |
 | `reverse_journal_entry(entry, actor, date, reason)` | Posts the mirror image. |
+| `next_year_close()` | The oldest finished year with income or expenses left to close, and the lines that close it; `None` if there isn't one. |
+| `close_year(actor, year)` | Posts that year's closing entry. |
 | `go_live(actor, start_date, rows)` | Sets the start date and posts the opening entry for bank and member balances. |
 | `account_balance`, `account_balances`, `account_register` | Balances and running-balance registers. |
 | `verify_books()` | Integrity problems as a list of strings. |
@@ -95,11 +98,12 @@ and SQLite, reject `UPDATE` and `DELETE`.
 - Finances Setup hasn't posted an opening entry yet (only the opening entry
   itself can be posted first). An earlier entry would lock setup out;
 - the date is in the future, before the start date (the opening entry must be
-  on it), or in a closed billing period;
+  on it), or in a closed billing period (closing entries and their reversals
+  excepted);
 - there are fewer than two lines, a line has both or neither side, or an
   amount is negative;
 - debits ≠ credits;
-- a line uses an inactive account;
+- a line uses an inactive account (closing entries and reversals excepted);
 - a manual entry touches Member Receivables. That account changes only through
   member ledgers, so it always ties to them;
 - it is an opening entry and another opening entry is still in effect.
@@ -118,7 +122,9 @@ Setup rerun, makes identical submissions return one entry, and means a member
 entry is either counted in the opening entry or posted after it.
 
 Reversals:
-- Only manual entries can be reversed here.
+- Only manual and year-end closing entries can be reversed here. The reversal
+  of a closing entry always takes the closing entry's own date, so the amounts
+  return to the year they came from.
 - Member postings are reversed from the member's ledger. Reversing a member
   ledger entry (`reverse_entry` in `billing/services.py`) posts the journal
   reversal in the same transaction.
@@ -137,6 +143,22 @@ non-zero when it finds problems. It checks for:
   the books. `manage.py sync_member_books` lists the missing entries, and
   `--post --actor <username>` posts them (for example, after club books were
   turned off for a while).
+
+### Closing the year
+
+`close_year(actor, year)` posts one `closing` entry dated December 31. It zeroes
+every income and expense account, including inactive ones, and moves the
+difference to the General Fund.
+
+- Only finished years can be closed, oldest first.
+- It can post after December's billing period is closed, because it doesn't
+  change any charge or payment. Closing December first is the better order:
+  nothing dated in it can then change the result.
+- If entries dated in a closed year are added later, the year is offered again.
+  The second closing entry holds only the difference.
+- A closed year's income and expense accounts read zero as of December 31. Its
+  totals are the lines of its closing entry. Reports that total a year's income
+  or expenses must leave out `closing` entries and their reversals.
 
 ### Finances Setup
 
@@ -223,6 +245,7 @@ Every view requires `billing_app_required`, `treasurer_required`, and
 | `general_journal` | `books/journal/` | Free-form balanced lines (e.g. unpaid bills, reserves). Member Receivables is not offered. |
 | `journal_detail` | `books/entries/<id>/` | One entry, its lines, and a reversal form. |
 | `journal_reverse` | `books/entries/<id>/reverse/` | POST; date and reason required. |
+| `close_year` | `books/close-year/` | Previews the closing entry for the oldest unclosed year; POST posts it. Warns about billing periods still open that year. |
 | `go_live` | `books/setup/` | Start date and bank balances; posts or replaces the opening entry. Read-only once other entries exist. |
 
 ## Roadmap
@@ -289,7 +312,8 @@ in its account's normal direction.
 
 Income and expense are temporary buckets that feed into **Equity**. Income
 raises it, expenses lower it. Over a year, the difference (income minus
-expenses) is the surplus or deficit that lands in the General Fund.
+expenses) is the surplus or deficit that lands in the General Fund. That
+happens when you **close the year**.
 
 ### Worked examples
 
@@ -423,6 +447,29 @@ always ties to the member ledgers. The planned balance sheet will present the
 two sides separately: members who owe as an asset, and members holding credit
 as a liability (Member Prepaid Balances).
 
+### Closing the year
+
+Income and expense accounts keep adding up until you close the year. Each
+January:
+
+1. Enter any last bills and charges for the old year.
+2. Close its billing periods.
+3. Choose **Close the Year** from the Club Finances menu, check the preview, and
+   confirm.
+
+With $1,140 in dues and $840 in field rent, the closing entry is:
+
+| Account | Debit | Credit |
+|---|---:|---:|
+| Dues (income) | 1,140.00 | |
+| Field Rent (expense) | | 840.00 |
+| General Fund (equity) | | 300.00 |
+
+Dues and Field Rent are back to zero, and the General Fund is up by the year's
+$300 surplus. Bank accounts, receivables and payables aren't touched. The entry
+is dated December 31, so anything already recorded in January stays in the new
+year. Keep it as the summary of what the club earned and spent.
+
 ### Mistakes: reverse, don't edit
 
 Journal entries can never be changed or deleted, even by a superuser (the
@@ -470,6 +517,7 @@ in the period you're correcting if that period is still open.
 | Control account / subledger | A summary account (Member Receivables) backed by a detailed list (the member ledgers). |
 | Contra account | An account that offsets another, with the opposite normal balance. |
 | Accrual | Recording income or expense when it is earned or incurred, not when cash moves. |
+| Closing entry | The year-end entry that sets income and expense accounts back to zero and moves the difference to the General Fund. |
 | General Fund | The club's accumulated net worth: the equity account where each year's surplus or deficit ends up. |
 | Opening Balance Equity | A temporary equity account that balances the opening entry. |
 | Undeposited Funds | Payments received but not yet deposited at the bank. |

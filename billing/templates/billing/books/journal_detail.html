@@ -56,14 +56,18 @@
   <div class="card border-0 shadow-sm">
     <div class="card-body">
       <h2 class="h6">Reverse this entry</h2>
-      <p class="small text-muted">Posted entries can't be edited. A reversal posts the mirror image, so the original and its reversal cancel out. Then record the corrected entry.</p>
+      <p class="small text-muted">Posted entries can't be edited. A reversal posts the mirror image, so the original and its reversal cancel out. {% if is_closing %}The reversal is dated {{ entry.date|date:"Y-m-d" }} too, so {{ entry.date|date:"Y" }}'s income and expenses return to that year. Then close the year again when it's ready.{% else %}Then record the corrected entry.{% endif %}</p>
       <form method="post" action="{% url 'billing:journal_reverse' entry.pk %}" class="row g-2 align-items-end">
         {% csrf_token %}
+        {% if is_closing %}
+        <input type="hidden" name="date" value="{{ entry.date|date:"Y-m-d" }}">
+        {% else %}
         <div class="col-md-3">
           <label class="form-label small" for="{{ reverse_form.date.id_for_label }}">Reversal date</label>
           {{ reverse_form.date|add_class:"form-control form-control-sm" }}
         </div>
-        <div class="col-md-7">
+        {% endif %}
+        <div class="{% if is_closing %}col-md-10{% else %}col-md-7{% endif %}">
           <label class="form-label small" for="{{ reverse_form.reason.id_for_label }}">Reason</label>
           {{ reverse_form.reason|add_class:"form-control form-control-sm"|attr:"rows:1" }}
         </div>

@@ -4,9 +4,12 @@ Every write goes through ``post_journal_entry``. It refuses unbalanced
 entries, closed billing periods, future dates, and dates before the books'
 start date, and it is idempotent on ``source_key``. Posted entries and lines
 are immutable; corrections are reversals. ``go_live`` sets the start date and
-posts the opening entry for the club's bank balances.
+posts the opening entry for the club's bank balances. ``close_year`` zeroes a
+finished year's income and expenses into the General Fund; it may post in a
+closed billing period.
 """
 
+import datetime
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -48,6 +51,20 @@ class BankBalance:
     name: str
     amount: Decimal = ZERO
     account: Account | None = None
+
+
+@dataclass(frozen=True)
+class YearClose:
+    """The closing entry a finished year still needs."""
+
+    year: int
+    lines: list[Line]
+    surplus: Decimal  # Income minus expenses; negative for a deficit.
+    previous: JournalEntry | None  # An earlier closing entry still in effect.
+
+    @property
+    def date(self):
+        return datetime.date(self.year, 12, 31)
 
 
 # Bank accounts live in the 110-119 block of the chart; the seed provides 110.
@@ -129,7 +146,14 @@ def _validate_date(entry_date, *, source, reverses=None, allow_automatic_cutoff=
                 "Entries must be dated on or after the books' start date "
                 f"({start:%Y-%m-%d})."
             )
-    if lock_period_for_date(entry_date) and not (
+    period_closed = lock_period_for_date(entry_date)
+    # Closing the year doesn't touch the month's charges or payments, so it
+    # (or undoing it) can post after the month is closed.
+    if source == JournalEntry.Source.CLOSING or (
+        reverses is not None and reverses.source == JournalEntry.Source.CLOSING
+    ):
+        return
+    if period_closed and not (
         allow_automatic_cutoff
         and not BillingPeriod.objects.filter(
             year=entry_date.year, month=entry_date.month, is_closed=True
@@ -255,9 +279,11 @@ def post_journal_entry(
         raise ValidationError("A posting actor is required.")
     memo = require_audit_text(memo, "memo")
     # A reversal mirrors its original's lines, even if an account has since
-    # been deactivated.
+    # been deactivated. Closing the year zeroes deactivated accounts too.
     lines = _normalize_lines(
-        lines, allow_receivables=allow_receivables, allow_inactive=reverses is not None
+        lines,
+        allow_receivables=allow_receivables,
+        allow_inactive=reverses is not None or source == JournalEntry.Source.CLOSING,
     )
     if reverses is not None and not _mirrors(lines, reverses):
         raise ValidationError("A reversal must mirror the original entry's lines.")
@@ -873,6 +899,9 @@ def reverse_journal_entry(*, entry, actor, date, reason):
         raise ValidationError(
             "Change opening balances with the Finances Setup wizard instead."
         )
+    if original.source == JournalEntry.Source.CLOSING:
+        # Put the amounts back in the year they came from.
+        date = original.date
     return _post_reversal(original, actor=actor, date=date, reason=reason)
 
 
@@ -1213,6 +1242,84 @@ def account_register(account, *, start=None, end=None):
             }
         )
     return {"opening_balance": opening, "rows": rows, "closing_balance": balance}
+
+
+def _closing_lines(year, *, is_update):
+    """Lines that zero income and expenses as of December 31, and their net."""
+    lines = []
+    surplus = ZERO
+    for row in account_balances(as_of=datetime.date(year, 12, 31)):
+        if row["account"].type not in (Account.Type.INCOME, Account.Type.EXPENSE):
+            continue
+        net = row["credit"] - row["debit"]
+        surplus += net
+        if net > 0:
+            lines.append(Line(account=row["account"], debit=net))
+        elif net < 0:
+            lines.append(Line(account=row["account"], credit=-net))
+    if surplus:
+        if is_update:
+            memo = f"{'Adds to' if surplus > 0 else 'Reduces'} {year} result"
+        else:
+            memo = f"{year} {'surplus' if surplus > 0 else 'deficit'}"
+        lines.append(
+            Line(
+                account=get_role_account(Account.Role.GENERAL_FUND),
+                debit=max(-surplus, ZERO),
+                credit=max(surplus, ZERO),
+                memo=memo,
+            )
+        )
+    return lines, surplus
+
+
+def next_year_close():
+    """Return the oldest finished year with income or expenses left to close.
+
+    A closed year comes back here if entries dated in it are added later; its
+    lines are then only the difference.
+    """
+    start = books_start_date()
+    if start is None:
+        return None
+    for year in range(start.year, _club_today().year):
+        previous = (
+            JournalEntry.objects.filter(
+                source=JournalEntry.Source.CLOSING,
+                date=datetime.date(year, 12, 31),
+                reversal__isnull=True,
+            )
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        lines, surplus = _closing_lines(year, is_update=previous is not None)
+        if lines:
+            return YearClose(year=year, lines=lines, surplus=surplus, previous=previous)
+    return None
+
+
+@transaction.atomic
+def close_year(*, actor, year):
+    """Post the entry that moves a finished year's income and expenses to the General Fund.
+
+    Years close oldest first, so each one's result stays its own.
+    """
+    _require_club_accounting()
+    lock_books()
+    if year >= _club_today().year:
+        raise ValidationError(f"{year} hasn't ended yet.")
+    close = next_year_close()
+    if close and close.year < year:
+        raise ValidationError(f"Close {close.year} first.")
+    if close is None or close.year != year:
+        raise ValidationError(f"{year} has nothing left to close.")
+    return post_journal_entry(
+        actor=actor,
+        date=close.date,
+        lines=close.lines,
+        memo=f"Year-end closing {year}" + (" (update)" if close.previous else ""),
+        source=JournalEntry.Source.CLOSING,
+    )
 
 
 def verify_books():

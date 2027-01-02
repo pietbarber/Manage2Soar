@@ -565,6 +565,7 @@ class JournalEntry(models.Model):
         OPENING = "opening", "Opening balances"
         REVERSAL = "reversal", "Reversal"
         RECURRING = "recurring", "Recurring"
+        CLOSING = "closing", "Year-end closing"
 
     date = models.DateField()
     memo = models.CharField(max_length=255)

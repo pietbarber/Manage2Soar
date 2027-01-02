@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% load billing_extras %}
+
+{% block title %}Close the Year{% endblock %}
+
+{% block content %}
+<div class="container py-4" style="max-width: 720px">
+  {% with heading="Close the Year" %}{% include "billing/books/_header.html" %}{% endwith %}
+
+  {% if not close %}
+  <div class="alert alert-info">Every finished year is closed. You can close {{ current_year }} once it ends.</div>
+  {% else %}
+  <p class="text-muted">
+    Closing a year sets its income and expense accounts back to zero and moves the difference
+    into the General Fund. Nothing posts until you choose Close {{ close.year }}.
+  </p>
+
+  {% if close.previous %}
+  <div class="alert alert-warning">
+    {{ close.year }} was closed on {{ close.previous.created_at|date:"F j, Y" }} (<a class="alert-link" href="{% url 'billing:journal_detail' close.previous.pk %}">entry #{{ close.previous.pk }}</a>).
+    Entries dated in {{ close.year }} have been added since. Closing again posts only the difference.
+  </div>
+  {% endif %}
+  {% if open_periods %}
+  <div class="alert alert-warning">
+    These {{ close.year }} <a class="alert-link" href="{% url 'billing:period_list' %}">billing periods</a> are still open:
+    {% for month in open_periods %}{{ month|date:"F" }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+    You can close the year now, but if anything dated in {{ close.year }} is added later, you'll need to close it again.
+  </div>
+  {% endif %}
+
+  <div class="card border-0 shadow-sm mb-3">
+    <div class="card-header bg-transparent d-flex flex-wrap justify-content-between gap-2">
+      <h2 class="h6 mb-0">Year-end closing {{ close.year }}{% if close.previous %} (update){% endif %}</h2>
+      <span class="small text-muted">Dated {{ close.date|date:"Y-m-d" }}</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th class="text-start" scope="col">Account</th><th scope="col" class="text-end">Debit</th><th scope="col" class="text-end">Credit</th></tr></thead>
+        <tbody>
+          {% for line in close.lines %}
+          <tr{% if line.memo %} class="table-info"{% endif %}>
+            <td class="text-start">{{ line.account }}{% if line.memo %} ({{ line.memo }}){% endif %}</td>
+            <td class="text-end">{% if line.debit %}{{ line.debit|money }}{% endif %}</td>
+            <td class="text-end">{% if line.credit %}{{ line.credit|money }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr class="fw-semibold"><td class="text-start">Total</td><td class="text-end">{{ total|money }}</td><td class="text-end">{{ total|money }}</td></tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <form method="post" class="card border-0 shadow-sm">
+    <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-3">
+      {% csrf_token %}
+      <input type="hidden" name="year" value="{{ close.year }}">
+      <div>
+        General Fund: {{ fund_before|money }} → {{ fund_after|money }}
+        <div class="small text-muted">Every income and expense account goes to $0.00 as of December 31.</div>
+      </div>
+      <button class="btn btn-primary" type="submit">Close {{ close.year }}</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,182 @@
+"""Closing a finished year: the posted entry, re-closing, reversing, and the page."""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.urls import reverse
+
+from billing.ledger_services import (
+    BankBalance,
+    account_balance,
+    close_year,
+    go_live,
+    next_year_close,
+    post_expense,
+    post_income,
+    reverse_journal_entry,
+    verify_books,
+)
+from billing.models import Account, BillingPeriod, JournalEntry
+from members.models import Member
+from siteconfig.timezone_utils import get_club_today
+
+
+@pytest.fixture
+def treasurer(db, seeded_treasurer_group):
+    member = Member.objects.create_user(
+        username="close-treasurer",
+        treasurer=True,
+        is_active=True,
+        membership_status="Full Member",
+    )
+    member.groups.add(seeded_treasurer_group)
+    return member
+
+
+@pytest.fixture
+def last_year():
+    return get_club_today().year - 1
+
+
+def account(code):
+    return Account.objects.get(code=code)
+
+
+def spend(treasurer, day, amount, code="500"):
+    return post_expense(
+        actor=treasurer,
+        date=day,
+        paid_from=account("110"),
+        expense_account=account(code),
+        amount=amount,
+        memo="Sample expense",
+    )
+
+
+@pytest.fixture
+def activity(treasurer, books_started, last_year):
+    """Books opened with $1,000; $1,140 dues and $840 rent last year, $70 rent now."""
+    post_income(
+        actor=treasurer,
+        date=date(last_year, 3, 1),
+        deposit_to=account("110"),
+        income_account=account("400"),
+        amount="1140",
+        memo="Dues",
+    )
+    spend(treasurer, date(last_year, 12, 31), "840")
+    spend(treasurer, get_club_today(), "70")
+
+
+def close_december(year):
+    BillingPeriod.objects.update_or_create(
+        year=year, month=12, defaults={"is_closed": True}
+    )
+
+
+def test_close_year_zeroes_accounts_after_december_is_closed(
+    treasurer, activity, last_year
+):
+    rent = account("500")
+    rent.is_active = False
+    rent.save()
+    close_december(last_year)
+
+    entry = close_year(actor=treasurer, year=last_year)
+
+    assert entry.date == date(last_year, 12, 31)
+    assert entry.source == JournalEntry.Source.CLOSING
+    assert account_balance(account("400")) == 0
+    assert account_balance(rent, as_of=entry.date) == 0
+    assert account_balance(rent) == 70
+    assert account_balance(account("300")) == 1300
+    assert account_balance(account("110")) == 1230
+    assert verify_books() == []
+    assert next_year_close() is None
+    with pytest.raises(ValidationError, match="nothing left to close"):
+        close_year(actor=treasurer, year=last_year)
+    # Only the closing entry gets past the closed month.
+    with pytest.raises(ValidationError, match="billing period is closed"):
+        spend(treasurer, date(last_year, 12, 31), "5", code="530")
+
+
+def test_closing_again_posts_only_the_difference(treasurer, activity, last_year):
+    first = close_year(actor=treasurer, year=last_year)
+    spend(treasurer, date(last_year, 12, 28), "120", code="540")
+
+    pending = next_year_close()
+    assert pending.previous == first
+    assert pending.surplus == -120
+    second = close_year(actor=treasurer, year=last_year)
+    assert [
+        (line.account.code, line.debit, line.credit)
+        for line in second.lines.order_by("id")
+    ] == [("540", 0, 120), ("300", 120, 0)]
+    assert account_balance(account("300")) == 1180
+    assert next_year_close() is None
+
+
+def test_reversing_a_close_keeps_its_date(treasurer, activity, last_year):
+    close_december(last_year)
+    entry = close_year(actor=treasurer, year=last_year)
+    reversal = reverse_journal_entry(
+        entry=entry, actor=treasurer, date=get_club_today(), reason="Too early"
+    )
+    assert reversal.date == entry.date
+    assert account_balance(account("500")) == 910
+    pending = next_year_close()
+    assert pending.previous is None
+    assert pending.surplus == 300
+
+
+def test_years_close_oldest_first(treasurer, enable_club_accounting, last_year):
+    go_live(
+        actor=treasurer,
+        start_date=date(last_year - 1, 1, 1),
+        rows=[BankBalance(account=account("110"), name="Checking", amount="1000")],
+    )
+    spend(treasurer, date(last_year - 1, 6, 1), "50")
+    spend(treasurer, date(last_year, 6, 1), "60")
+    with pytest.raises(ValidationError, match=f"Close {last_year - 1} first"):
+        close_year(actor=treasurer, year=last_year)
+    with pytest.raises(ValidationError, match="hasn't ended"):
+        close_year(actor=treasurer, year=last_year + 1)
+
+    for year, loss in ((last_year - 1, 50), (last_year, 60)):
+        entry = close_year(actor=treasurer, year=year)
+        fund_line = entry.lines.get(account=account("300"))
+        assert fund_line.debit == loss
+        assert fund_line.memo == f"{year} deficit"
+
+
+def test_close_year_page_previews_then_posts(client, treasurer, activity, last_year):
+    url = reverse("billing:close_year")
+    close_december(last_year)
+    client.force_login(treasurer)
+    response = client.get(url)
+    assert response.context["total"] == 1140
+    assert response.context["fund_before"] == 1000
+    assert response.context["fund_after"] == 1300
+    assert date(last_year, 11, 1) in response.context["open_periods"]
+    assert date(last_year, 12, 1) not in response.context["open_periods"]
+    assert not JournalEntry.objects.filter(source="closing").exists()
+
+    response = client.post(url, {"year": last_year})
+    entry = JournalEntry.objects.get(source="closing")
+    detail = reverse("billing:journal_detail", args=[entry.pk])
+    assert response.url == detail
+    assert "Every finished year is closed" in client.get(url).content.decode()
+
+    # Submitting again, or sending junk, posts nothing more.
+    client.post(url, {"year": last_year})
+    client.post(url, {"year": "junk"})
+    assert JournalEntry.objects.filter(source="closing").count() == 1
+
+    assert client.get(detail).context["can_reverse"]
+    client.post(
+        reverse("billing:journal_reverse", args=[entry.pk]),
+        {"date": entry.date.isoformat(), "reason": "Too early"},
+    )
+    assert account_balance(account("300")) == Decimal("1000")
