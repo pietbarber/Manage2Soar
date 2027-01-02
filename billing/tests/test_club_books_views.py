@@ -7,6 +7,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
+from billing.ledger_forms import JournalLineFormSet
 from billing.ledger_services import account_balance, post_expense
 from billing.models import Account, JournalEntry
 from billing.services import (
@@ -187,24 +188,49 @@ def test_general_journal_posts_balanced_entry(
     assert account_balance(maintenance) == 800
 
 
-def test_general_journal_accepts_many_lines(client, treasurer, books_started):
-    """The page's Add a line button can go well past the four starting rows."""
-    client.force_login(treasurer)
+def long_entry(line_count):
+    """A balanced entry with every field the browser sends for each line."""
     maintenance = Account.objects.get(code="510")
     data = {
         "date": get_club_today().isoformat(),
         "memo": "Long entry",
-        "lines-TOTAL_FORMS": "41",
+        "lines-TOTAL_FORMS": line_count,
         "lines-INITIAL_FORMS": "0",
-        "lines-40-account": Account.objects.get(code="200").pk,
-        "lines-40-credit": "40.00",
     }
-    for index in range(40):
+    for index in range(line_count):
         data[f"lines-{index}-account"] = maintenance.pk
         data[f"lines-{index}-debit"] = "1.00"
-    response = client.post(reverse("billing:general_journal"), data)
+        data[f"lines-{index}-credit"] = ""
+        data[f"lines-{index}-memo"] = ""
+    last = line_count - 1
+    data[f"lines-{last}-account"] = Account.objects.get(code="200").pk
+    data[f"lines-{last}-debit"] = ""
+    data[f"lines-{last}-credit"] = f"{last}.00"
+    return data
+
+
+def test_general_journal_accepts_entry_at_the_line_limit(
+    client, treasurer, books_started
+):
+    """The limit has to stay below the field count where Django refuses a request."""
+    client.force_login(treasurer)
+    limit = JournalLineFormSet.max_num
+    response = client.post(reverse("billing:general_journal"), long_entry(limit))
     assert response.status_code == 302
-    assert JournalEntry.objects.get(memo="Long entry").lines.count() == 41
+    assert JournalEntry.objects.get(memo="Long entry").lines.count() == limit
+
+
+def test_general_journal_keeps_an_entry_over_the_line_limit(
+    client, treasurer, books_started
+):
+    """Too many lines shows an error and keeps what was typed, posting nothing."""
+    client.force_login(treasurer)
+    limit = JournalLineFormSet.max_num
+    response = client.post(reverse("billing:general_journal"), long_entry(limit + 1))
+    assert response.status_code == 200
+    assert f"at most {limit}" in str(response.context["formset"].non_form_errors())
+    assert response.context["form"]["memo"].value() == "Long entry"
+    assert list(JournalEntry.objects.all()) == [books_started]
 
 
 def test_general_journal_rejects_unbalanced_entry(

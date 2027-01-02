@@ -34,7 +34,7 @@
       </table>
     </div>
     <template id="journal-line-template">{% include "billing/books/_journal_line_row.html" with line=formset.empty_form %}</template>
-    <div class="mb-3"><button class="btn btn-sm btn-outline-primary" type="button" id="add-journal-line"><i class="bi bi-plus-lg me-1"></i>Add a line</button></div>
+    <div class="mb-3"><button class="btn btn-sm btn-outline-primary" type="button" id="add-journal-line"><i class="bi bi-plus-lg me-1"></i>Add a line</button> <span class="small text-muted" id="journal-line-limit" hidden>An entry can have up to {{ formset.max_num }} lines.</span></div>
     <button class="btn btn-primary" type="submit">Post entry</button>
     <p class="small text-muted mt-2">Total debits must equal total credits.</p>
   </form>
@@ -43,13 +43,21 @@
 
 {% block extra_scripts %}
 <script>
-  document.getElementById('add-journal-line').addEventListener('click', function () {
-    const rows = document.getElementById('journal-lines');
+  const addLine = document.getElementById('add-journal-line');
+  const rows = document.getElementById('journal-lines');
+  function checkLineLimit() {
+    const full = rows.rows.length >= {{ formset.max_num }};
+    addLine.disabled = full;
+    document.getElementById('journal-line-limit').hidden = !full;
+  }
+  addLine.addEventListener('click', function () {
     const template = document.getElementById('journal-line-template');
     const index = rows.rows.length;
     rows.insertAdjacentHTML('beforeend', template.innerHTML.replaceAll('__prefix__', index));
     document.getElementById('id_lines-TOTAL_FORMS').value = index + 1;
     document.getElementById(`id_lines-${index}-account`).focus();
+    checkLineLimit();
   });
+  checkLineLimit();
 </script>
 {% endblock %}
