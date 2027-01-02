@@ -10,17 +10,20 @@ from django.urls import reverse
 
 from billing.ledger_services import (
     BankBalance,
+    Line,
     account_balance,
     close_year,
     go_live,
     next_year_close,
     post_expense,
     post_income,
+    post_journal_entry,
     reverse_journal_entry,
     verify_books,
 )
 from billing.models import Account, BillingPeriod, JournalEntry
 from members.models import Member
+from siteconfig.models import BillingPeriodClosePolicy
 from siteconfig.timezone_utils import get_club_today
 
 
@@ -119,6 +122,27 @@ def test_closing_again_posts_only_the_difference(treasurer, activity, last_year)
     assert next_year_close() is None
 
 
+def test_late_correction_that_keeps_the_surplus_still_closes(
+    treasurer, activity, last_year
+):
+    close_year(actor=treasurer, year=last_year)
+    post_journal_entry(
+        actor=treasurer,
+        date=date(last_year, 12, 28),
+        memo="Utilities recorded as rent",
+        lines=[
+            Line(account=account("540"), debit=Decimal("120")),
+            Line(account=account("500"), credit=Decimal("120")),
+        ],
+    )
+    entry = close_year(actor=treasurer, year=last_year)
+    assert {line.account.code for line in entry.lines.all()} == {"500", "540"}
+    assert account_balance(account("500"), as_of=entry.date) == 0
+    assert account_balance(account("540")) == 0
+    assert account_balance(account("300")) == 1300
+    assert next_year_close() is None
+
+
 def test_reversing_a_close_keeps_its_date(treasurer, activity, last_year):
     close_december(last_year)
     entry = close_year(actor=treasurer, year=last_year)
@@ -151,6 +175,10 @@ def test_years_close_oldest_first(treasurer, enable_club_accounting, last_year):
         assert fund_line.debit == loss
         assert fund_line.memo == f"{year} deficit"
 
+    # A late entry stays in its own year's result, even after a newer close.
+    spend(treasurer, date(last_year - 1, 7, 1), "5")
+    assert next_year_close().year == last_year - 1
+
 
 def test_close_year_page_previews_then_posts(client, treasurer, activity, last_year):
     url = reverse("billing:close_year")
@@ -165,7 +193,9 @@ def test_close_year_page_previews_then_posts(client, treasurer, activity, last_y
     assert not JournalEntry.objects.filter(source="closing").exists()
 
     response = client.post(url, {"year": last_year})
-    assert "Next, " not in str(next(iter(get_messages(response.wsgi_request))))
+    assert "December's billing period" not in str(
+        next(iter(get_messages(response.wsgi_request)))
+    )
     entry = JournalEntry.objects.get(source="closing")
     detail = reverse("billing:journal_detail", args=[entry.pk])
     assert response.url == detail
@@ -235,5 +265,19 @@ def test_other_closes_do_not_ask(
     config = enable_club_accounting
     config.club_accounting_enabled = False
     config.save(update_fields=["club_accounting_enabled"])
+    assert submit_period(client, last_year).status_code == 302
+    assert is_closed(last_year)
+
+
+def test_december_past_its_automatic_cutoff_does_not_ask(
+    client, treasurer, activity, last_year, enable_club_accounting
+):
+    """Entries are already refused then, so the warning would be wrong."""
+    config = enable_club_accounting
+    config.billing_period_close_policy = BillingPeriodClosePolicy.DAYS_BEFORE_MONTH_END
+    config.billing_period_close_month_offset = 0
+    config.billing_period_close_days_before_month_end = 0
+    config.save()
+    client.force_login(treasurer)
     assert submit_period(client, last_year).status_code == 302
     assert is_closed(last_year)

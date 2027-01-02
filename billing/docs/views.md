@@ -165,10 +165,11 @@ Reversing either half of a member transfer reverses both.
 
 Closes a billing period by year/month. Creates a `BillingPeriodEvent` audit record.
 
-If club books are on and the month is December of a finished year that [hasn't
-been closed](general-ledger.md#closing-the-year), nothing is closed yet: the
-page comes back with a warning, and posting again with `confirm_unclosed_year`
-closes December anyway.
+If club books are on and the month is December of a finished year that still has
+income or expenses [to close](general-ledger.md#closing-the-year), nothing is
+closed yet: the page comes back with a warning, and posting again with
+`confirm_unclosed_year` closes December anyway. It doesn't ask once December is
+past its automatic cutoff.
 
 **POST Data**:
 | Parameter | Type | Description |
@@ -176,6 +177,7 @@ closes December anyway.
 | `year` | int | Billing year (e.g., 2026) |
 | `month` | int | Billing month (1-12) |
 | `reason` | string | Audit justification |
+| `confirm_unclosed_year` | any | Optional; closes December even if the year still needs closing |
 
 **Validation**:
 - Year/month must form a valid date
@@ -214,10 +216,15 @@ Lists all billing periods with their events, ordered by most recent first.
 **Context**:
 ```python
 {
-    "periods": <QuerySet of BillingPeriod>,  # Prefetched events + actor
-    "today": date,
+    "periods": [BillingPeriod, ...],  # With events, actors and month totals
+    "period_form": {"year": ..., "month": ...},  # Prefills the close form: ?year= and ?month=, or today
+    "split_requests": [...],  # Unresolved flight split requests
+    "can_review_split_requests": bool,
 }
 ```
+
+`close_billing_period` renders this page for its warning, adding `reason` to
+`period_form`, plus `unclosed_year` and `closed_before`.
 
 ---
 
@@ -276,7 +283,7 @@ flowchart LR
 |----------|-------------|---------|
 | `billing/ledger_list.html` | `ledger_list()` | Member ledger index with running balances |
 | `billing/ledger_detail.html` | `ledger_detail()` | Individual ledger with entry form |
-| `billing/period_list.html` | `billing_period_list()` | Billing periods list |
+| `billing/period_list.html` | `billing_period_list()`, `close_billing_period()` | Billing periods list, and the warning before closing December |
 
 ---
 

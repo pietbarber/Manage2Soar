@@ -43,6 +43,7 @@ from billing.ledger_services import (
 from billing.models import BillingPeriod, Ledger, LedgerEntry
 from billing.periods import (
     close_period,
+    is_period_closed,
     reopen_period,
     unresolved_split_requests_for_period,
 )
@@ -132,27 +133,27 @@ def close_billing_period(request):
     try:
         year = int(request.POST.get("year", ""))
         month = int(request.POST.get("month", ""))
-        date(year, month, 1)
-        if (
+        first_day = date(year, month, 1)
+        ask_first = (
             month == 12
-            and reason.strip()
+            and bool(reason.strip())
             and "confirm_unclosed_year" not in request.POST
-            and not BillingPeriod.objects.filter(
-                year=year, month=month, is_closed=True
-            ).exists()
+            and not is_period_closed(first_day)
             and year_needs_closing(year)
-        ):
-            return _render_period_list(
-                request,
-                period_form={"year": year, "month": month, "reason": reason},
-                unclosed_year=year,
-                closed_before=active_closing_entry(year) is not None,
-            )
-        close_period(year=year, month=month, actor=request.user, reason=reason)
+        )
+        if not ask_first:
+            close_period(year=year, month=month, actor=request.user, reason=reason)
     except (TypeError, ValueError, ValidationError) as exc:
         messages.error(request, "; ".join(getattr(exc, "messages", [str(exc)])))
-    else:
-        messages.success(request, f"Closed billing period {year}-{month:02d}.")
+        return redirect("billing:period_list")
+    if ask_first:
+        return _render_period_list(
+            request,
+            period_form={"year": year, "month": month, "reason": reason},
+            unclosed_year=year,
+            closed_before=active_closing_entry(year) is not None,
+        )
+    messages.success(request, f"Closed billing period {year}-{month:02d}.")
     return redirect("billing:period_list")
 
 

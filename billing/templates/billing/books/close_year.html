@@ -18,7 +18,7 @@
   {% if close.previous %}
   <div class="alert alert-warning">
     {{ close.year }} was closed on {{ close.previous.created_at|date:"F j, Y" }} (<a class="alert-link" href="{% url 'billing:journal_detail' close.previous.pk %}">entry #{{ close.previous.pk }}</a>).
-    Entries dated in {{ close.year }} have been added since. Closing again posts only the difference.
+    Its income and expenses have changed since then. Closing again posts only the difference.
   </div>
   {% endif %}
   {% if open_periods %}
@@ -56,7 +56,7 @@
       {% csrf_token %}
       <input type="hidden" name="year" value="{{ close.year }}">
       <div>
-        General Fund: {{ fund_before|money }} → {{ fund_after|money }}
+        General Fund on December 31: {{ fund_before|money }} → {{ fund_after|money }}
         <div class="small text-muted">Missing something? Add it before you close.</div>
       </div>
       <button class="btn btn-primary" type="submit">Close {{ close.year }}</button>

@@ -12,7 +12,7 @@
   {% include "billing/books/_messages.html" %}
   {% if unclosed_year %}
   <div class="alert alert-warning" role="alert">
-    <h2 class="h6">{% if closed_before %}{{ unclosed_year }} has new entries since it was closed.{% else %}{{ unclosed_year }} hasn't been closed yet.{% endif %}</h2>
+    <h2 class="h6">{% if closed_before %}{{ unclosed_year }} has changed since it was closed.{% else %}{{ unclosed_year }} hasn't been closed yet.{% endif %}</h2>
     <p>Close the year first, while you can still add any December entries you find missing. If you close December now, you'd have to reopen it to add them.</p>
     <form method="post" action="{% url 'billing:period_close' %}" class="d-flex flex-wrap gap-2">
       {% csrf_token %}

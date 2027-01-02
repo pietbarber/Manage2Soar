@@ -154,13 +154,15 @@ difference to the General Fund.
 - Only finished years can be closed, oldest first.
 - Close the year before December's billing period, while missing entries can
   still be added. The Billing Periods page asks for confirmation if December is
-  closed first (`year_needs_closing(year)`). The automatic close doesn't ask.
+  closed first (`year_needs_closing(year)`), unless December is already past its
+  automatic cutoff. The automatic close doesn't ask.
 - It can still post after December is closed, because it doesn't change any
   charge or payment.
 - If entries dated in a closed year are added later, the year is offered again.
   The second closing entry holds only the difference.
 - A closed year's income and expense accounts read zero as of December 31. Its
-  totals are the lines of its closing entry. Reports that total a year's income
+  totals are the lines of its closing entries added together, leaving out any
+  that were reversed. Reports that total a year's income
   or expenses must leave out `closing` entries and their reversals.
 
 ### Finances Setup
@@ -458,7 +460,12 @@ January:
 1. Enter any last bills and charges for the old year.
 2. Choose **Close the Year** from the Club Finances menu and check the preview. If
    something is missing, add it first. Then confirm.
-3. Close December's billing period, so nothing later changes the result.
+3. Close December's billing period, and any earlier month still open, so nothing
+   later changes the result.
+
+If your club closes periods automatically, December may already be closed. You
+can still close the year. To add a missing December entry first, reopen December
+on the Billing Periods page, and close it again when you're done.
 
 With $1,140 in dues and $840 in field rent, the closing entry is:
 
@@ -472,6 +479,11 @@ Dues and Field Rent are back to zero, and the General Fund is up by the year's
 $300 surplus. Bank accounts, receivables and payables aren't touched. The entry
 is dated December 31, so anything already recorded in January stays in the new
 year. Keep it as the summary of what the club earned and spent.
+
+If you find a missing bill after closing the year, you don't need to reverse the
+closing entry. Reopen that month if it's closed, add the bill, and close the year
+again. The second closing entry holds only the difference, so add the two
+together for the year's totals.
 
 ### Mistakes: reverse, don't edit
 

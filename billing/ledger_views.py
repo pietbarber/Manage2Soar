@@ -610,7 +610,7 @@ def close_year_view(request):
         if not is_period_closed(entry.date):
             message = format_html(
                 '{} Next, <a class="alert-link" href="{}?year={}&amp;month=12">close '
-                "December's billing period</a> so nothing later changes the result.",
+                "December's billing period</a> so no more entries can be added to it.",
                 message,
                 reverse("billing:period_list"),
                 year,

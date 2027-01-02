@@ -59,7 +59,7 @@ class YearClose:
 
     year: int
     lines: list[Line]
-    surplus: Decimal  # Income minus expenses; negative for a deficit.
+    surplus: Decimal  # Income minus expenses left to close; may be negative.
     previous: JournalEntry | None  # An earlier closing entry still in effect.
 
     @property
@@ -882,7 +882,11 @@ def post_cash_transfer(
 
 @transaction.atomic
 def reverse_journal_entry(*, entry, actor, date, reason):
-    """Post the mirror image of a manual journal entry."""
+    """Post the mirror image of a manual or year-end closing entry.
+
+    A closing entry's reversal always takes the closing entry's own date, so
+    ``date`` is ignored for those.
+    """
     _require_club_accounting()
     require_manual_transaction_access(actor)
     reason = require_audit_text(reason, "reversal reason")
@@ -1306,8 +1310,8 @@ def year_needs_closing(year):
 def next_year_close():
     """Return the oldest finished year with income or expenses left to close.
 
-    A closed year comes back here if entries dated in it are added later; its
-    lines are then only the difference.
+    A closed year comes back here if entries dated in it are added later, or a
+    closing entry is reversed; its lines are then only the difference.
     """
     start = books_start_date()
     if start is None:
