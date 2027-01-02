@@ -37,11 +37,16 @@ def instructor(db):
     MembershipStatus.objects.get_or_create(
         name="Full Member", defaults={"is_active": True}
     )
-    return Member.objects.create_user(
+    user = Member.objects.create_user(
         username="weights-instructor",
         membership_status="Full Member",
         instructor=True,
     )
+    # The builder page needs the training-record permission, which comes
+    # from the instructor's group. Saving a member syncs the groups on
+    # commit, which a test's transaction never reaches.
+    user._sync_groups()
+    return user
 
 
 @pytest.mark.parametrize("weights", NOT_OBJECTS)
