@@ -4,6 +4,7 @@ from django.test import override_settings
 from django.urls import reverse
 
 from members.models import Member
+from utils.email_testing import email_text
 
 
 @pytest.mark.django_db
@@ -96,7 +97,7 @@ def test_password_reset_uses_canonical_url(client):
 
     # Verify HTML part also uses canonical URL (if present)
     if hasattr(mail.outbox[0], "alternatives") and mail.outbox[0].alternatives:
-        html_body = mail.outbox[0].alternatives[0][0]
+        html_body = email_text(mail.outbox[0].alternatives[0][0])
         assert "https://www.skylinesoaring.org/reset/" in html_body
 
 
@@ -139,7 +140,7 @@ def test_password_reset_uses_deployment_site_url_when_canonical_url_is_blank(cli
 
     # Verify HTML part also uses deployment SITE_URL (if present)
     if hasattr(mail.outbox[0], "alternatives") and mail.outbox[0].alternatives:
-        html_body = mail.outbox[0].alternatives[0][0]
+        html_body = email_text(mail.outbox[0].alternatives[0][0])
         assert "https://deployment.example.com/reset/" in html_body
 
 

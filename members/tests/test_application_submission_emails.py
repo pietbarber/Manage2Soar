@@ -13,6 +13,7 @@ from members.signals import (
     notify_membership_managers_of_new_application,
 )
 from siteconfig.models import SiteConfiguration
+from utils.email_testing import email_text
 
 
 class ApplicationSubmissionEmailTests(TestCase):
@@ -86,7 +87,7 @@ class ApplicationSubmissionEmailTests(TestCase):
 
         # Verify HTML content exists
         self.assertEqual(len(email.alternatives), 1)
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
         self.assertIn("text/html", email.alternatives[0][1])
 
         # Verify HTML structure and content
@@ -142,7 +143,7 @@ class ApplicationSubmissionEmailTests(TestCase):
         notify_membership_managers_of_new_application(application)
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         self.assertIn("+1 555-987-6543", html_content)
         self.assertNotIn("5551234567", html_content)
@@ -178,7 +179,7 @@ class ApplicationSubmissionEmailTests(TestCase):
         notify_membership_managers_of_new_application(application)
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         # Verify applicant name appears in HTML
         self.assertIn("Jane", html_content)
@@ -249,7 +250,9 @@ class ApplicationSubmissionEmailTests(TestCase):
         email = mail.outbox[0]
         self.assertEqual(len(email.alternatives), 1)
         self.assertIn("text/html", email.alternatives[0][1])
-        self.assertIn("New Membership Application", email.alternatives[0][0])
+        self.assertIn(
+            "New Membership Application", email_text(email.alternatives[0][0])
+        )
         self.assertIn("Legacy Applicant", email.body)
         review_url = (
             f"https://testclub.com/members/applications/{application.application_id}/"
@@ -257,5 +260,5 @@ class ApplicationSubmissionEmailTests(TestCase):
         list_url = "https://testclub.com/members/applications/"
         self.assertIn(review_url, email.body)
         self.assertIn(list_url, email.body)
-        self.assertIn(review_url, email.alternatives[0][0])
-        self.assertIn(list_url, email.alternatives[0][0])
+        self.assertIn(review_url, email_text(email.alternatives[0][0]))
+        self.assertIn(list_url, email_text(email.alternatives[0][0]))

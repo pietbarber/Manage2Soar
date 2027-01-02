@@ -1,5 +1,7 @@
 """Endpoint-level baseline for legacy membership application access rules."""
 
+from typing import Any
+
 import pytest
 from django.contrib.auth.models import Group, Permission
 from django.urls import reverse
@@ -43,7 +45,8 @@ def actor(db):
     def create(role):
         if role == "anonymous":
             return None
-        options = {
+        # Values mix strings with role/flag booleans per branch below.
+        options: dict[str, Any] = {
             "membership_status": "Full Member",
             "email": f"access-{role}@example.com",
         }

@@ -43,7 +43,10 @@ class MemberImportTmpStorageTests(TestCase):
             }
             with override_settings(STORAGES=storages):
                 storage = MediaStorage()
-                storage.save(payload)
+                # import_export ships no type information; its save()
+                # forwards ``data`` to ContentFile, which accepts bytes at
+                # runtime, so pyright's inferred IO parameter is too narrow.
+                storage.save(payload)  # pyright: ignore[reportArgumentType]
                 try:
                     self.assertEqual(storage.read(), payload)
                 finally:

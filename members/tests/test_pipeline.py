@@ -8,6 +8,8 @@ from members.pipeline import create_username, set_default_membership_status
 def test_create_username_from_names():
     details = {"first_name": "Piet", "last_name": "Barber", "nickname": ""}
     result = create_username(None, details, backend=None)
+    # create_username returns None only when a user already exists.
+    assert result is not None
     assert "username" in result
     assert result["username"].startswith("piet.barber")
 
@@ -16,6 +18,7 @@ def test_create_username_from_names():
 def test_create_username_uses_nickname():
     details = {"first_name": "Piet", "last_name": "Barber", "nickname": "PB"}
     result = create_username(None, details, backend=None)
+    assert result is not None
     assert result["username"].startswith("pb.barber")
 
 
@@ -23,6 +26,7 @@ def test_create_username_uses_nickname():
 def test_create_username_fallback_to_email():
     details = {"first_name": "", "last_name": "", "email": "sally@example.com"}
     result = create_username(None, details, backend=None)
+    assert result is not None
     assert result["username"].startswith("sally")
 
 

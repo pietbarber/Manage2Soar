@@ -3,6 +3,7 @@ from io import BytesIO
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils.datastructures import MultiValueDict
 from PIL import Image
 
 from members.forms import BiographyForm, MemberProfilePhotoForm, SetPasswordForm
@@ -71,7 +72,9 @@ class TestMemberProfilePhotoForm:
 
         uploaded_file = create_test_image(600, 600)
         form = MemberProfilePhotoForm(
-            data={}, files={"profile_photo": uploaded_file}, instance=member
+            data={},
+            files=MultiValueDict([("profile_photo", [uploaded_file])]),
+            instance=member,
         )
 
         assert form.is_valid()
@@ -102,7 +105,9 @@ class TestMemberProfilePhotoForm:
         # Create a panorama image (3:1 aspect ratio)
         uploaded_file = create_test_image(900, 300)
         form = MemberProfilePhotoForm(
-            data={}, files={"profile_photo": uploaded_file}, instance=member
+            data={},
+            files=MultiValueDict([("profile_photo", [uploaded_file])]),
+            instance=member,
         )
 
         # Processing runs during validation, so the form is invalid and
@@ -145,7 +150,7 @@ class TestMemberProfilePhotoForm:
         )
         form = MemberProfilePhotoForm(
             data={},
-            files={"profile_photo": create_test_image(600, 600)},
+            files=MultiValueDict([("profile_photo", [create_test_image(600, 600)])]),
             instance=stale_member,
         )
 

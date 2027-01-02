@@ -702,15 +702,18 @@ def notify_membership_managers_of_withdrawal(application):
             )
             return
 
+        # Sanitize user input once: the email subject uses the sanitized
+        # name, the in-app notification below uses both values, and the
+        # in-app path must not depend on DEFAULT_FROM_EMAIL being
+        # configured.
+        safe_name = f"{application.first_name} {application.last_name}".replace(
+            "\r", ""
+        ).replace("\n", " ")
+        safe_email = (application.email or "").replace("\r", "").replace("\n", " ")
+
         # Email notification (if email is configured)
         if hasattr(settings, "DEFAULT_FROM_EMAIL") and settings.DEFAULT_FROM_EMAIL:
             try:
-                # Sanitize all user input for email content
-                safe_name = f"{application.first_name} {application.last_name}".replace(
-                    "\r", ""
-                ).replace("\n", " ")
-                safe_email = application.email.replace("\r", "").replace("\n", " ")
-
                 subject = f"Membership Application Withdrawn: {safe_name[:50]}"
 
                 # Prepare context for email templates
@@ -764,23 +767,32 @@ def notify_membership_managers_of_withdrawal(application):
             except Exception as e:
                 logger.error(f"Failed to send withdrawal notification emails: {e}")
 
-        # In-app notification
+        # In-app notifications. Uses the shared dedupe helper: the previous
+        # direct Notification.objects.create passed fields that do not exist
+        # on the model (recipient, notification_type, title, related_object_*,
+        # priority), so it always raised TypeError, swallowed by the except
+        # below, and no in-app notification was ever created.
+        #
+        # The application ID must stay in the message: the dedupe helper keys
+        # on (user, message), so without it a second withdrawal by the same
+        # applicant would be suppressed behind the first application's link.
         try:
-            from notifications.models import Notification
-
             notification_message = (
                 f"Membership application withdrawn: {safe_name} ({safe_email})"
+                f" - ID: {application.application_id}"
             )
 
+            try:
+                notification_url = reverse(
+                    "members:membership_application_detail",
+                    args=[application.application_id],
+                )
+            except Exception:
+                notification_url = None
+
             for manager in member_managers:
-                Notification.objects.create(
-                    recipient=manager,
-                    notification_type="membership_application_withdrawn",
-                    title="Membership Application Withdrawn",
-                    message=notification_message,
-                    related_object_type="membership_application",
-                    related_object_id=str(application.application_id),
-                    priority="medium",
+                _create_notification_if_not_exists(
+                    manager, notification_message, url=notification_url
                 )
 
             logger.info(

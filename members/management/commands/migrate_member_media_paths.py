@@ -112,7 +112,9 @@ class Command(BaseCommand):
             photo = member.profile_photo  # type: ignore[attr-defined]
             was_blank = not photo
             if photo:
-                old_path = photo.name  # type: ignore[attr-defined]
+                # ``or ""`` keeps the stubs' str | None name type out of the
+                # path operations below; a saved FieldFile always has a name.
+                old_path = photo.name or ""  # type: ignore[attr-defined]
                 expected_current_value = old_path
             else:
                 # Historical save path wrote
@@ -148,7 +150,7 @@ class Command(BaseCommand):
         ):
             if not biography.uploaded_image:
                 continue
-            old_path = biography.uploaded_image.name
+            old_path = biography.uploaded_image.name or ""
             path_parts = old_path.split("/")
             # Pylance cannot infer the FK accessor via select_related
             member_id = biography.member_id  # type: ignore[attr-defined]
@@ -323,7 +325,10 @@ class Command(BaseCommand):
             if not default_storage.exists(manifest_key):
                 return {}
             with default_storage.open(manifest_key, "r") as handle:
-                return json.load(handle)
+                # Text mode, so ``read()`` yields the manifest ``str``;
+                # django-stubs' File does not satisfy json.load's file
+                # protocol, while json.loads accepts the string directly.
+                return json.loads(handle.read())
 
         if self.pending_file is None or not self.pending_file.exists():
             return {}

@@ -42,6 +42,7 @@ from django.db import models, router, transaction
 from django.http import HttpResponse
 from django.utils.html import format_html
 from import_export.admin import ImportExportModelAdmin
+from import_export.resources import Resource
 from reversion.admin import VersionAdmin
 from tinymce.widgets import TinyMCE
 
@@ -189,7 +190,9 @@ class SuperuserOnlyGroupAdmin(DjangoGroupAdmin):
     def has_change_permission(self, request, obj=None):
         return self._is_authorized(request)
 
-    def get_actions(self, request):
+    # django-stubs 6.x describes Django 6's 3-argument get_actions(); this
+    # repo pins Django 5.2, where the hook takes (request) only.
+    def get_actions(self, request):  # pyright: ignore[reportIncompatibleMethodOverride]
         # The bulk action calls queryset.delete() and cannot apply the
         # per-group protected/reference checks in has_delete_permission().
         actions = super().get_actions(request)
@@ -302,7 +305,9 @@ class SuperuserOnlyTagAdmin(admin.ModelAdmin):
             )
         )
 
-    def get_actions(self, request):
+    # django-stubs 6.x describes Django 6's 3-argument get_actions(); this
+    # repo pins Django 5.2, where the hook takes (request) only.
+    def get_actions(self, request):  # pyright: ignore[reportIncompatibleMethodOverride]
         # queryset.delete() bypasses has_delete_permission; remove Django's
         # bulk action so every deletion gets the per-object guard.
         actions = super().get_actions(request)
@@ -502,7 +507,10 @@ class CustomMemberChangeForm(UserChangeForm):
         help_text="Controls visibility to regular members.",
     )
 
-    class Meta:
+    # django-stubs declares UserChangeForm.Meta's members as ClassVars, so
+    # a bare Meta redeclaration is not assignable to that stub class; the
+    # ignore suppresses the resulting class-level override error.
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
         model = Member
         fields = (
             "username",
@@ -572,7 +580,10 @@ class CustomMemberCreationForm(UserCreationForm):
         help_text="Email the new member a secure link to choose their password.",
     )
 
-    class Meta:
+    # Same ClassVar-Meta story as CustomMemberChangeForm above: the ignore
+    # suppresses the class-level override error for this bare Meta
+    # redeclaration.
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
         model = Member
         fields = ("username", "email", "first_name", "last_name")
 
@@ -582,7 +593,9 @@ class CustomMemberCreationForm(UserCreationForm):
         self.fields["password2"].required = False
 
     def clean(self):
-        cleaned_data = super().clean()
+        # BaseForm.clean() always returns a dict here; the ``or {}`` guards
+        # the stubs' Optional return type for custom clean() overrides.
+        cleaned_data = super().clean() or {}
         send_email = cleaned_data.get("send_account_setup_email")
         password1 = cleaned_data.get("password1")
         password2 = cleaned_data.get("password2")
@@ -655,7 +668,16 @@ class CustomMemberCreationForm(UserCreationForm):
 
 
 @admin.register(Member)
-class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAdmin):
+# The log_addition/log_change and ``model`` conflicts anchored here come
+# from sources this class cannot reconcile: reversion's VersionAdmin
+# names the logged-object parameter ``object`` while django-stubs (and
+# Django 5.2 itself) name it ``obj`` — django-stubs 6.1.1 primarily
+# describes Django 6.1, with partial support for this repo's 5.2 — and
+# the admin base classes disagree about the inherited ModelAdmin.model
+# variable; no single base declares it explicitly.
+class MemberAdmin(  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride]
+    AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAdmin
+):
     legacy_role_groups = {
         "Rostermeisters": "rostermeister",
         "Instructor Admins": "instructor",
@@ -928,7 +950,7 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
             and (user.is_superuser or user.has_perm("members.import_member"))
         )
 
-    def get_import_resource_classes(self, request):
+    def get_import_resource_classes(self, request) -> list[type[Resource]]:
         """Prevent non-superuser imports from changing roles or privileges."""
         if getattr(request.user, "is_superuser", False):
             return super().get_import_resource_classes(request)
@@ -939,21 +961,33 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         if request.user.is_superuser or obj is None:
             return fieldsets
         restricted = restricted_fields(request.user, obj)
-        return tuple(
-            (
-                title,
-                {
-                    **options,
-                    "fields": tuple(
-                        field
-                        for field in options.get("fields", ())
-                        if (field if isinstance(field, str) else field[0])
-                        not in restricted
-                    ),
-                },
+        # Build a plain list (the shape Django itself returns) rather than a
+        # generator tuple so each section keeps the fieldset spec's typing.
+        filtered = []
+        for title, options in fieldsets:
+            filtered.append(
+                (
+                    title,
+                    {
+                        **options,
+                        "fields": tuple(
+                            field
+                            for field in options.get("fields", ())
+                            # ``tuple[()]`` leaking into the field element
+                            # type is a django-stubs ``_ListOrTuple``
+                            # artifact; the truthiness guard also keeps the
+                            # indexing total for the type checker.
+                            if (
+                                field
+                                if isinstance(field, str)
+                                else (field[0] if field else field)
+                            )
+                            not in restricted
+                        ),
+                    },
+                )
             )
-            for title, options in fieldsets
-        )
+        return filtered
 
     def user_change_password(self, request, id, form_url=""):
         """Keep limited member editors from changing another account's password.
@@ -991,7 +1025,9 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
     )
     admin_helper_doc_url = "https://github.com/pietbarber/Manage2Soar/tree/main/members/docs/admin/members_delete.md"
 
-    def get_actions(self, request):
+    # django-stubs 6.x describes Django 6's 3-argument get_actions(); this
+    # repo pins Django 5.2, where the hook takes (request) only.
+    def get_actions(self, request):  # pyright: ignore[reportIncompatibleMethodOverride]
         actions = super().get_actions(request)
         if not request.user.is_superuser:
             actions.pop("delete_selected", None)
@@ -1155,7 +1191,9 @@ class MemberAdmin(AdminHelperMixin, ImportExportModelAdmin, VersionAdmin, UserAd
         try:
             super().save_related(request, form, formsets, change)
         finally:
-            if selected_groups is not None:
+            # ``selected_groups`` is only ever set when ``cleaned_data``
+            # exists; the second check narrows it for the type checker.
+            if selected_groups is not None and cleaned_data is not None:
                 cleaned_data["groups"] = selected_groups
 
         # Changelist forms have no Groups field. Any differences here came
@@ -1244,7 +1282,11 @@ class ApplicationStatusFilter(SimpleListFilter):
 
 
 @admin.register(MembershipApplication)
-class MembershipApplicationAdmin(AdminHelperMixin, VersionAdmin, admin.ModelAdmin):
+# See MemberAdmin: reversion's ``object`` parameter name conflicts with
+# django-stubs' ``obj``; the mismatch originates in third-party packages.
+class MembershipApplicationAdmin(  # pyright: ignore[reportIncompatibleMethodOverride]
+    AdminHelperMixin, VersionAdmin, admin.ModelAdmin
+):
     """
     Django admin interface for membership applications.
     Provides comprehensive view and search for all applications including withdrawn ones.
@@ -1491,7 +1533,9 @@ class MembershipApplicationAdmin(AdminHelperMixin, VersionAdmin, admin.ModelAdmi
         """Restrict deletion - applications should be retained for records."""
         return False  # Never allow deletion of applications
 
-    def get_actions(self, request):
+    # django-stubs 6.x describes Django 6's 3-argument get_actions(); this
+    # repo pins Django 5.2, where the hook takes (request) only.
+    def get_actions(self, request):  # pyright: ignore[reportIncompatibleMethodOverride]
         """Remove delete action since applications should never be deleted."""
         actions = super().get_actions(request)
         if "delete_selected" in actions:
@@ -1705,7 +1749,11 @@ class VisitingPilotVisitAdmin(admin.ModelAdmin):
 
 
 @admin.register(SafetyReport)
-class SafetyReportAdmin(VersionAdmin, AdminHelperMixin, admin.ModelAdmin):
+# See MemberAdmin: reversion's ``object`` parameter name conflicts with
+# django-stubs' ``obj``; the mismatch originates in third-party packages.
+class SafetyReportAdmin(  # pyright: ignore[reportIncompatibleMethodOverride]
+    VersionAdmin, AdminHelperMixin, admin.ModelAdmin
+):
     """Admin interface for managing safety reports."""
 
     list_display = (

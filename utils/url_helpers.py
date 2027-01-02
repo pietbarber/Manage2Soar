@@ -75,9 +75,11 @@ def get_canonical_url(config=None):
         >>> get_canonical_url()
         'https://www.skylinesoaring.org'
     """
-    try:
-        from django.db.utils import OperationalError, ProgrammingError
+    # Imported above the try so the except clause below always has the
+    # names bound, even if this import itself fails.
+    from django.db.utils import OperationalError, ProgrammingError
 
+    try:
         from siteconfig.models import SiteConfiguration
 
         if config is None:

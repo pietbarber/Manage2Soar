@@ -15,6 +15,7 @@ Forms for membership applications are in ``members.forms_applications``.
 """
 
 import logging
+from typing import Any
 
 from django import forms
 from django.contrib.auth import get_user_model
@@ -206,7 +207,9 @@ class SetPasswordForm(forms.Form):
     )
 
     def clean(self):
-        cleaned_data = super().clean()
+        # BaseForm.clean() always returns a dict here; the ``or {}`` guards
+        # the stubs' Optional return type for custom clean() overrides.
+        cleaned_data = super().clean() or {}
         p1 = cleaned_data.get("new_password1")
         p2 = cleaned_data.get("new_password2")
         if p1 and p2 and p1 != p2:
@@ -242,15 +245,21 @@ class DirectRecipientPasswordResetForm(PasswordResetForm):
             return []
         return [user for user in matches if user.is_active]
 
-    def send_mail(
+    # Intentionally diverges from PasswordResetForm.send_mail in two ways:
+    # it returns the backend's accepted-message count (Django ignores the
+    # value and the stubs declare None, but send_password_reset surfaces it
+    # to callers), and it lets send failures propagate instead of Django's
+    # swallow-and-log ``except Exception``, so send_password_reset can
+    # catch them around form.save() and report per-address failures.
+    def send_mail(  # pyright: ignore[reportIncompatibleMethodOverride]
         self,
-        subject_template_name,
-        email_template_name,
-        context,
-        from_email,
-        to_email,
-        html_email_template_name=None,
-    ):
+        subject_template_name: str,
+        email_template_name: str,
+        context: dict[str, Any],
+        from_email: str | None,
+        to_email: str,
+        html_email_template_name: str | None = None,
+    ) -> int:
         subject = loader.render_to_string(subject_template_name, context)
         subject = "".join(subject.splitlines())
         body = loader.render_to_string(email_template_name, context)

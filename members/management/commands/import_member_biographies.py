@@ -63,6 +63,10 @@ class Command(BaseCommand):
 
         with conn.cursor() as cursor:
             cursor.execute("SELECT * FROM bios")
+            if cursor.description is None:
+                # A freshly executed SELECT always carries column metadata;
+                # the guard exists for the type checker and impossible states.
+                raise RuntimeError("bios SELECT returned no column metadata")
             columns = [desc.name for desc in cursor.description]
             rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
 

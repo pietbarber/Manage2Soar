@@ -229,7 +229,9 @@ def test_password_reset_trims_delivery_without_changing_token_identity(
     assert len(mailoutbox) == 1
     assert mailoutbox[0].to == ["Padded@example.com"]
     mailoutbox[0].message()  # Build the actual headers; must not raise BadHeaderError.
-    token = re.search(r"/reset/[^/]+/([^/]+)/", mailoutbox[0].body).group(1)
+    match = re.search(r"/reset/[^/]+/([^/]+)/", mailoutbox[0].body)
+    assert match is not None
+    token = match.group(1)
     member.refresh_from_db()
     assert member.email == historical
     assert default_token_generator.check_token(member, token)

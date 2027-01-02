@@ -80,7 +80,9 @@ def test_instruction_views_batch_scores_and_preserve_initial_values(
         side_effect=lambda request, template, context: context,
     ):
         with CaptureQueriesContext(connection) as queries:
-            context = view.__wrapped__(request, *args)
+            # ``__wrapped__`` is the undecorated view; plain attribute access
+            # is unknown to pyright because the decorator stack is dynamic.
+            context = getattr(view, "__wrapped__")(request, *args)
     flight_reads = [q for q in queries if 'FROM "instructors_lessonscore"' in q["sql"]]
     ground_reads = [
         q for q in queries if 'FROM "instructors_groundlessonscore"' in q["sql"]

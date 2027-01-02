@@ -518,7 +518,11 @@ class SafeMemberImportResource(MemberResource):
     to reach role fields through the limited editor workflow.
     """
 
-    class Meta:
+    # Subclassing the parent Meta keeps import_export's metaclass option
+    # loading (which reads inherited attributes via dir()) working the same
+    # as a standalone declaration, and satisfies pyright's rule that a
+    # redeclared nested class must be a subtype of the one it overrides.
+    class Meta(MemberResource.Meta):
         model = Member
         fields = SAFE_MEMBER_CSV_FIELDS
 

@@ -21,6 +21,7 @@ from instructors.models import StudentProgressSnapshot
 from members.models import Member
 from notifications.models import Notification
 from siteconfig.models import SiteConfiguration
+from utils.email_testing import email_text
 
 
 @pytest.fixture
@@ -169,7 +170,7 @@ class TestStudentSignupNotification:
         )
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         # Check student name
         assert "Sally Student" in html_content
@@ -263,7 +264,7 @@ class TestAcceptRejectNotification:
         assert set(instructors_email.to) == {"john@example.com", "jane@example.com"}
 
         # Check HTML content
-        html_content = student_email.alternatives[0][0]
+        html_content = email_text(student_email.alternatives[0][0])
         assert "Looking forward to flying with you!" in html_content
 
     @override_settings(
@@ -293,7 +294,7 @@ class TestAcceptRejectNotification:
         assert "sally@example.com" in email.to
 
         # Check HTML content
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
         assert "Sorry, schedule is full today" in html_content
 
     @override_settings(
@@ -393,7 +394,7 @@ class TestInstructorSummaryCommand:
         )
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         # Check progress info
         assert "65%" in html_content
@@ -492,7 +493,7 @@ class TestInstructorSummaryCommand:
         )
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
         assert "Test Soaring Club" in html_content
 
     @override_settings(
@@ -522,7 +523,7 @@ class TestInstructorSummaryCommand:
         )
 
         email = mail.outbox[0]
-        html_content = email.alternatives[0][0]
+        html_content = email_text(email.alternatives[0][0])
 
         # Check pending action reminder is shown
         assert "Action Required" in html_content
