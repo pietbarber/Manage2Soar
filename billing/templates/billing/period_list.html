@@ -59,10 +59,10 @@
   </form>
   <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Period</th><th>Status</th><th class="text-end">Debits</th><th class="text-end">Credits</th><th>History</th><th></th></tr></thead><tbody>
     {% for period in periods %}<tr>
-      <td><a href="{% url 'billing:period_detail' period.pk %}">{{ period.year }}-{{ period.month|stringformat:"02d" }}</a></td><td>{% if period.is_closed %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}</td>
+      <td><a href="{% url 'billing:period_detail' period.pk %}">{{ period.year }}-{{ period.month|stringformat:"02d" }}</a></td><td>{% if period.closed_now %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}</td>
       <td class="text-end">{{ period.debit_total|money }}</td><td class="text-end">{{ period.credit_total|money }}</td>
       <td>{% for event in period.events.all %}<div>{{ event.get_action_display }} {{ event.created_at }}{% if event.actor %} by {{ event.actor }}{% endif %}: {{ event.reason }}</div>{% empty %}<span class="text-muted">No events</span>{% endfor %}</td>
-      <td>{% if period.is_closed %}<form method="post" action="{% url 'billing:period_reopen' period.pk %}">{% csrf_token %}<label class="visually-hidden" for="reopen-reason-{{ period.pk }}">Reopen reason</label><input class="form-control form-control-sm d-inline-block w-auto" id="reopen-reason-{{ period.pk }}" name="reason" required placeholder="Reason"><button class="btn btn-sm btn-outline-primary" type="submit">Reopen</button></form>{% endif %}</td>
+      <td>{% if period.closed_now %}<form method="post" action="{% url 'billing:period_reopen' period.pk %}">{% csrf_token %}<label class="visually-hidden" for="reopen-reason-{{ period.pk }}">Reopen reason</label><input class="form-control form-control-sm d-inline-block w-auto" id="reopen-reason-{{ period.pk }}" name="reason" required placeholder="Reason"><button class="btn btn-sm btn-outline-primary" type="submit">Reopen</button></form>{% endif %}</td>
     </tr>{% empty %}<tr><td colspan="6" class="text-muted">No periods have been closed or reopened.</td></tr>{% endfor %}
   </tbody></table></div>
 </div>

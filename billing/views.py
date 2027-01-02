@@ -197,6 +197,7 @@ def _render_period_list(request, **extra):
     periods = list(BillingPeriod.objects.prefetch_related("events__actor"))
     totals_by_month = _billing_period_totals_by_month() if periods else {}
     for period in periods:
+        period.closed_now = is_period_closed(date(period.year, period.month, 1))
         totals = totals_by_month.get(
             (period.year, period.month), {"debit_total": 0, "credit_total": 0}
         )
@@ -298,6 +299,7 @@ def billing_period_detail(request, period_id):
         "billing/period_detail.html",
         {
             "period": period,
+            "closed_now": is_period_closed(date(period.year, period.month, 1)),
             "entries": entries,
             "split_requests": split_requests,
             "can_review_split_requests": can_review_split_requests,

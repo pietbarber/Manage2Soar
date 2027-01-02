@@ -191,7 +191,7 @@ past its automatic cutoff.
 **Method**: POST only (`@require_POST`)  
 **Decorators**: `@billing_app_required`, `@treasurer_required`
 
-Reopens a previously closed billing period for corrections. A reopened period is not closed automatically again; the treasurer closes it by hand when the correction is done.
+Reopens a closed billing period for corrections, including one that is past its automatic cutoff but not yet marked closed. A reopened period is not closed automatically again; the treasurer closes it by hand when the correction is done.
 
 **Parameters**:
 | Parameter | Type | Required | Description |
@@ -216,7 +216,7 @@ Lists all billing periods with their events, ordered by most recent first.
 **Context**:
 ```python
 {
-    "periods": [BillingPeriod, ...],  # With events, actors and month totals
+    "periods": [BillingPeriod, ...],  # With events, actors, month totals and closed_now
     "period_form": {"year": ..., "month": ...},  # Prefills the close form: ?year= and ?month=, or today
     "split_requests": [...],  # Unresolved flight split requests
     "can_review_split_requests": bool,

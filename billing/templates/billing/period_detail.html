@@ -10,7 +10,7 @@
     <div>
       <p class="text-uppercase text-muted small mb-1">Treasurer workspace</p>
       <h1 class="h3 mb-2">{{ period.year }}-{{ period.month|stringformat:"02d" }}</h1>
-      {% if period.is_closed %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}
+      {% if closed_now %}<span class="badge text-bg-danger">Closed</span>{% else %}<span class="badge text-bg-success">Open</span>{% endif %}
     </div>
     <div class="d-flex flex-wrap gap-3 text-end">
       <div><div class="small text-muted">Debits</div><strong>{{ debit_total|money }}</strong></div>
