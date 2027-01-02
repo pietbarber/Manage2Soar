@@ -165,8 +165,8 @@ Reversing either half of a member transfer reverses both.
 
 Closes a billing period by year/month. Creates a `BillingPeriodEvent` audit record.
 
-If club books are on and the month is December of a finished year that still has
-income or expenses [to close](general-ledger.md#closing-the-year), nothing is
+If club books are on and the month is December of a year that still has income or
+expenses [to close](general-ledger.md#closing-the-year), nothing is
 closed yet: the page comes back with a warning, and posting again with
 `confirm_unclosed_year` closes December anyway. It doesn't ask once December is
 past its automatic cutoff.
@@ -224,7 +224,7 @@ Lists all billing periods with their events, ordered by most recent first.
 ```
 
 `close_billing_period` renders this page for its warning, adding `reason` to
-`period_form`, plus `unclosed_year` and `closed_before`.
+`period_form`, plus `unclosed_year`, `closed_before` and `year_over`.
 
 ---
 

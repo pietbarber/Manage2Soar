@@ -152,10 +152,13 @@ def close_billing_period(request):
         messages.error(request, "; ".join(getattr(exc, "messages", [str(exc)])))
         return redirect("billing:period_list")
     if ask_first:
+        from siteconfig.timezone_utils import get_club_today
+
         return _render_period_list(
             request,
             period_form={"year": year, "month": month, "reason": reason},
             unclosed_year=year,
+            year_over=year < get_club_today().year,
             closed_before=active_closing_entry(year) is not None,
         )
     messages.success(request, f"Closed billing period {year}-{month:02d}.")

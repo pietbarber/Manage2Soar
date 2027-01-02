@@ -238,6 +238,20 @@ def test_closing_december_first_asks_for_confirmation(
     assert close_year(actor=treasurer, year=last_year)
 
 
+def test_closing_december_before_the_year_ends_asks_too(
+    client, treasurer, activity, last_year
+):
+    client.force_login(treasurer)
+    response = submit_period(client, last_year + 1)
+    page = response.content.decode()
+    assert f"{last_year + 1} isn't over yet." in page
+    assert "Go to Close the Year" not in page
+    assert not is_closed(last_year + 1)
+
+    submit_period(client, last_year + 1, confirm_unclosed_year="1")
+    assert is_closed(last_year + 1)
+
+
 def test_december_closes_without_asking_once_year_is_closed(
     client, treasurer, activity, last_year
 ):

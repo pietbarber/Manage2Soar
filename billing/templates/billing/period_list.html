@@ -12,14 +12,18 @@
   {% include "billing/books/_messages.html" %}
   {% if unclosed_year %}
   <div class="alert alert-warning" role="alert">
-    <h2 class="h6">{% if closed_before %}{{ unclosed_year }} has changed since it was closed.{% else %}{{ unclosed_year }} hasn't been closed yet.{% endif %}</h2>
+    <h2 class="h6">{% if not year_over %}{{ unclosed_year }} isn't over yet.{% elif closed_before %}{{ unclosed_year }} has changed since it was closed.{% else %}{{ unclosed_year }} hasn't been closed yet.{% endif %}</h2>
+    {% if year_over %}
     <p>Close the year first, while you can still add any December entries you find missing. If you close December now, you'd have to reopen it to add them.</p>
+    {% else %}
+    <p>You can't close the year until January. If you close December now, you'd have to reopen it to add any entries you find missing.</p>
+    {% endif %}
     <form method="post" action="{% url 'billing:period_close' %}" class="d-flex flex-wrap gap-2">
       {% csrf_token %}
       <input type="hidden" name="year" value="{{ period_form.year }}">
       <input type="hidden" name="month" value="{{ period_form.month }}">
       <input type="hidden" name="reason" value="{{ period_form.reason }}">
-      <a class="btn btn-primary" href="{% url 'billing:close_year' %}">Go to Close the Year</a>
+      {% if year_over %}<a class="btn btn-primary" href="{% url 'billing:close_year' %}">Go to Close the Year</a>{% endif %}
       <button class="btn btn-outline-dark" type="submit" name="confirm_unclosed_year" value="1">Close December anyway</button>
     </form>
   </div>

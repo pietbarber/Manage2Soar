@@ -1291,8 +1291,11 @@ def active_closing_entry(year):
 
 
 def year_needs_closing(year):
-    """Whether a finished year's own income and expenses aren't at zero yet."""
-    if not club_accounting_enabled() or year >= _club_today().year:
+    """Whether a year's own income and expenses aren't at zero yet.
+
+    This includes the current year, which can't be closed until it ends.
+    """
+    if not club_accounting_enabled() or year > _club_today().year:
         return False
     return (
         JournalLine.objects.filter(

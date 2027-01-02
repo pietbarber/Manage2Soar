@@ -154,8 +154,9 @@ difference to the General Fund.
 - Only finished years can be closed, oldest first.
 - Close the year before December's billing period, while missing entries can
   still be added. The Billing Periods page asks for confirmation if December is
-  closed first (`year_needs_closing(year)`), unless December is already past its
-  automatic cutoff. The automatic close doesn't ask.
+  closed first (`year_needs_closing(year)`), even if the year isn't over yet,
+  unless December is already past its automatic cutoff. The automatic close
+  doesn't ask.
 - It can still post after December is closed, because it doesn't change any
   charge or payment.
 - If entries dated in a closed year are added later, the year is offered again.
