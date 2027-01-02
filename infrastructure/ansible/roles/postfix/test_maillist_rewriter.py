@@ -120,7 +120,7 @@ def test_rewriter_transport_limits_delivery_and_keeps_master_command_clean():
     assert "smtpd_milters=unix:/opendkim/opendkim.sock" in master_cf
 
 
-def test_filter_account_and_submission_trust_boundary_are_configured(tmp_path):
+def test_filter_account_and_submission_trust_boundary_are_configured():
     master_cf = _MASTER_CF_TEMPLATE_PATH.read_text(encoding="utf-8")
     postfix_tasks = (_TEMPLATE_PATH.parent.parent / "tasks" / "main.yml").read_text(
         encoding="utf-8"
@@ -307,6 +307,43 @@ def test_filter_account_and_submission_trust_boundary_are_configured(tmp_path):
     )
     assert not any("ansible.builtin.cron" in task for task in migration_block)
 
+    initial_sync_notice = next(
+        task
+        for task in tasks
+        if "Initial mail sync was deferred"
+        in task.get("ansible.builtin.debug", {}).get("msg", "")
+    )
+    initial_sync_condition = initial_sync_notice["when"]
+    condition = Environment(undefined=StrictUndefined).compile_expression(
+        initial_sync_condition
+    )
+    assert condition() is False
+    assert condition(m2s_initial_sync={"rc": 1}) is True
+    assert any(
+        'rm -f "$gate"'
+        in task.get("ansible.builtin.command", {}).get("argv", [None] * 5)[4]
+        for task in migration_task["rescue"]
+    )
+    assert "M2S_TRUSTED_SUBMISSION" in rspamd_tasks
+    assert "authenticated = yes;" in rspamd_tasks
+    assert "inet:127.0.0.1:11332" in master_cf
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="runs the server's flock and GNU stat commands"
+)
+def test_mail_sync_migration_lease_has_one_owner(tmp_path):
+    tasks = yaml.safe_load(
+        (
+            _TEMPLATE_PATH.parent.parent.parent / "m2s-mail-sync" / "tasks" / "main.yml"
+        ).read_text(encoding="utf-8")
+    )
+    migration_task = next(
+        task
+        for task in tasks
+        if "block" in task and task.get("when") == "not ansible_check_mode"
+    )
+    migration_block = migration_task["block"]
     lease_acquire = next(
         task["ansible.builtin.command"]["argv"]
         for task in migration_block
@@ -351,27 +388,6 @@ def test_filter_account_and_submission_trust_boundary_are_configured(tmp_path):
     assert lease_path.exists()
     assert run_lease_release("owner-b").returncode == 0
     assert not lease_path.exists()
-
-    initial_sync_notice = next(
-        task
-        for task in tasks
-        if "Initial mail sync was deferred"
-        in task.get("ansible.builtin.debug", {}).get("msg", "")
-    )
-    initial_sync_condition = initial_sync_notice["when"]
-    condition = Environment(undefined=StrictUndefined).compile_expression(
-        initial_sync_condition
-    )
-    assert condition() is False
-    assert condition(m2s_initial_sync={"rc": 1}) is True
-    assert any(
-        'rm -f "$gate"'
-        in task.get("ansible.builtin.command", {}).get("argv", [None] * 5)[4]
-        for task in migration_task["rescue"]
-    )
-    assert "M2S_TRUSTED_SUBMISSION" in rspamd_tasks
-    assert "authenticated = yes;" in rspamd_tasks
-    assert "inet:127.0.0.1:11332" in master_cf
 
 
 def test_submission_requires_tls_for_auth_but_preserves_trusted_submission():
