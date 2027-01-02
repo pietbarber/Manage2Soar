@@ -1290,6 +1290,19 @@ def active_closing_entry(year):
     )
 
 
+def _unclosed_balances():
+    """Each year's income and expense accounts that aren't at zero."""
+    return (
+        JournalLine.objects.filter(
+            account__type__in=(Account.Type.INCOME, Account.Type.EXPENSE)
+        )
+        .order_by()
+        .values("entry__date__year", "account")
+        .annotate(net=Sum(F("debit") - F("credit"), output_field=MONEY_FIELD))
+        .exclude(net=0)
+    )
+
+
 def year_needs_closing(year):
     """Whether a year's own income and expenses aren't at zero yet.
 
@@ -1297,17 +1310,7 @@ def year_needs_closing(year):
     """
     if not club_accounting_enabled() or year > _club_today().year:
         return False
-    return (
-        JournalLine.objects.filter(
-            entry__date__year=year,
-            account__type__in=(Account.Type.INCOME, Account.Type.EXPENSE),
-        )
-        .order_by()
-        .values("account")
-        .annotate(net=Sum(F("debit") - F("credit"), output_field=MONEY_FIELD))
-        .exclude(net=0)
-        .exists()
-    )
+    return _unclosed_balances().filter(entry__date__year=year).exists()
 
 
 def next_year_close():
@@ -1319,12 +1322,21 @@ def next_year_close():
     start = books_start_date()
     if start is None:
         return None
-    for year in range(start.year, _club_today().year):
-        previous = active_closing_entry(year)
-        lines, surplus = _closing_lines(year, is_update=previous is not None)
-        if lines:
-            return YearClose(year=year, lines=lines, surplus=surplus, previous=previous)
-    return None
+    oldest = (
+        _unclosed_balances()
+        .filter(
+            entry__date__year__gte=start.year,
+            entry__date__year__lt=_club_today().year,
+        )
+        .order_by("entry__date__year")
+        .first()
+    )
+    if oldest is None:
+        return None
+    year = oldest["entry__date__year"]
+    previous = active_closing_entry(year)
+    lines, surplus = _closing_lines(year, is_update=previous is not None)
+    return YearClose(year=year, lines=lines, surplus=surplus, previous=previous)
 
 
 @transaction.atomic
