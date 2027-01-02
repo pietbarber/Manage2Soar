@@ -12,6 +12,7 @@ from logsheet.models import Airfield, Flight, Logsheet
 from members.models import Member
 from notifications.models import Notification
 from siteconfig.models import SiteConfiguration
+from siteconfig.timezone_utils import get_club_today
 
 
 @pytest.fixture
@@ -140,7 +141,8 @@ def test_get_pending_sprs_for_date_deduplicates_multiple_flights_for_same_studen
 def test_notify_pending_sprs_sends_one_email_per_instructor_and_dedupes_reruns(
     site_config, airfield, instructor, student_one, student_two
 ):
-    target_date = date(2026, 4, 25)
+    # Inside the look-back, so the report is in the in-app notice too.
+    target_date = get_club_today() - timedelta(days=3)
     logsheet = Logsheet.objects.create(
         log_date=target_date,
         airfield=airfield,
@@ -179,7 +181,8 @@ def test_notify_pending_sprs_sends_one_email_per_instructor_and_dedupes_reruns(
 def test_notify_pending_sprs_dedupes_even_after_notification_is_dismissed(
     site_config, airfield, instructor, student_one
 ):
-    target_date = date(2026, 4, 25)
+    # Inside the look-back, so the report is in the in-app notice too.
+    target_date = get_club_today() - timedelta(days=3)
     logsheet = Logsheet.objects.create(
         log_date=target_date,
         airfield=airfield,
@@ -412,7 +415,8 @@ def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
     # they get the notification alone.
     assert len(mail.outbox) == 0
     assert Notification.objects.filter(
-        user=emailless_instructor, message__contains=newer_date.isoformat()
+        user=emailless_instructor,
+        message__contains=f"{newer_date.day} {newer_date:%b %Y}",
     ).exists()
 
     call_command("notify_pending_sprs")
@@ -424,7 +428,7 @@ def test_notify_pending_sprs_notifies_emailless_date_then_falls_back_to_older(
     assert (
         Notification.objects.filter(
             user=emailless_instructor,
-            message__contains="pending Student Progress Report",
+            message__contains="outstanding Student Progress Report",
         ).count()
         == 1
     )

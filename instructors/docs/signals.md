@@ -15,7 +15,7 @@ This document describes the Django signal handlers defined in **instructors/sign
 
 Receivers on `InstructionReport`, `GroundInstruction`, `LessonScore` and `GroundLessonScore` note which students a save or a delete affects. After the transaction that made the change commits, each noted student's progress snapshot is recomputed once via the `update_student_progress_snapshot()` utility (Issue #1335). Outside a transaction the recompute runs straight away.
 
-The same file also holds the notification receivers, which are described in its module docstring and are not covered here.
+The same file also holds the notification receivers, which are described in its module docstring. One of them keeps the consolidated SPR reminder notice current and is described under "SPR reminder notice" below; the others are not covered here.
 
 ---
 
@@ -44,6 +44,19 @@ All four are connected to each of the four models, and all four return early whe
 * **Failures:** The write is already committed when the recompute runs. An exception in it is logged by the `instructors.signals` logger and not raised; the snapshot stays as it was until the next recompute for that student. A failure for one student does not stop the others. If the affected students cannot be worked out at all, the log entry lists the pending student, report and ground-session ids.
 * **The instruction forms:** `fill_instruction_report` and `log_ground_instruction` also call `update_student_progress_snapshot()` inside their own transaction, after writing the scores (Issue #1257), so a failure there leaves nothing saved. The receivers then recompute once more after the commit, to the same values.
 * **Limit:** Django sends no model signals for `QuerySet.update()`, `bulk_create`, `bulk_update` or raw SQL, so those do not refresh the snapshot. Nor does adding a `TrainingLesson` that has a requirement field set, or changing a lesson's `far_requirement` or `pts_reference`, which changes the totals the fractions are measured against. Deleting a `TrainingLesson` cascades to its scores, so the students who had a score on it are refreshed, but the other students, whose totals changed as well, are not. The `backfill_student_progress_snapshot` command recomputes the snapshots of all active members. `QuerySet.delete()` does send the signals.
+
+---
+
+## SPR reminder notice
+
+| Signal | Receiver | What it does |
+| --- | --- | --- |
+| `post_save` on `InstructionReport` | `refresh_spr_notice_on_report` | Two independent steps. First it brings the instructor's consolidated SPR notice up to date (`instructors.spr_reminders.refresh_spr_notice`, 30-day look-back): the filed report leaves the text, and the notice is dismissed when nothing is outstanding. It never writes a notice for an instructor who has none. Then, for a report dated 7 or more days before the club's date, it dismisses the text-based overdue-SPR notifications once the instructor has nothing overdue. The refresh in the first step also dismisses the instructor's text-based reminders whenever it leaves them with a current notice. |
+
+* **Failures:** Each step runs in an `atomic` block of its own. An error in one is logged by the `instructors.signals` logger with the instructor's and the report's primary keys and is not raised: the report is saved, what that step would have changed stays as it was, and the other step still runs.
+* **Not run for:** `QuerySet.update()`, `bulk_create` and raw SQL, which send no signals. The reminder commands refresh every current notice at the start of each run, so the notice catches up then.
+
+See [notifications.md](notifications.md) for the notice itself.
 
 ---
 

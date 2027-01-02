@@ -22,14 +22,32 @@ controls what is shown, not what is stored.
   changes nothing.
 - Dismissal of visible notifications works as before; dismissed notifications
   remain hidden.
-- Stale overdue-SPR suppression (hiding an overdue-SPR reminder when
-  `instructors.utils.get_instructor_has_overdue_sprs` reports that the
-  instructor has none, counting from the club's local date) applies on top of the window in both
-  display paths (Issue #1295). Both call
+- Stale SPR-reminder suppression applies on top of the window in both display
+  paths (Issue #1295). Both call
   `notifications.services.get_display_notifications`, which starts from
-  `for_display` and leaves those reminders out. It changes no records either.
-  If the overdue check raises, the error is logged and the reminders are
-  shown.
+  `for_display` and leaves out
+  - the instructor's consolidated SPR notice (the row linked from their
+    `instructors.models.SPRReminderState`) when
+    `instructors.utils.get_instructor_has_outstanding_sprs` reports that they
+    owe no report, pending or overdue, and
+  - overdue-SPR reminders written before that notice existed, recognised by
+    their message text, when
+    `instructors.utils.get_instructor_has_overdue_sprs` reports that the
+    instructor has none overdue.
+
+  Both count from the club's local date. It changes no records either.
+  If the lookup of the notice or either check raises, the error is logged
+  and the reminders are shown.
+- The consolidated SPR notice is one row that is rewritten in place. Each reminder
+  that newly falls due (the first time the pending command handles a flight date
+  for the instructor, and each weekly overdue run) moves its `created_at` to that
+  moment, so the window measures the time since the instructor was last reminded,
+  not since the notice was first written. While a report is overdue the weekly
+  run keeps the notice inside the window. If no reminder falls due for 30 days,
+  for instance because the reminder jobs are not running, the notice is hidden
+  like any other notification; if `cleanup_old_notifications` then deletes the
+  row, the next run of either reminder command writes a fresh one while the
+  instructor still owes a report.
 
 ## Display vs. retention
 
