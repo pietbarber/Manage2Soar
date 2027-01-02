@@ -37,11 +37,17 @@ def instructor(db):
     MembershipStatus.objects.get_or_create(
         name="Full Member", defaults={"is_active": True}
     )
-    return Member.objects.create_user(
+    instructor = Member.objects.create_user(
         username="weights-instructor",
         membership_status="Full Member",
         instructor=True,
     )
+    # Member.save schedules _sync_groups via transaction.on_commit, which
+    # never fires inside the tests' rolled-back transaction, so sync the
+    # legacy instructor flag's group (and its can_record_instruction
+    # permission) explicitly or the builder views return 403.
+    instructor._sync_groups()
+    return instructor
 
 
 @pytest.mark.parametrize("weights", NOT_OBJECTS)
