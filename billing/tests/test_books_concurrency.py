@@ -22,6 +22,7 @@ from billing.exceptions import OverdrawNotConfirmed
 from billing.ledger_services import (
     BankBalance,
     Line,
+    close_year,
     go_live,
     post_expense,
     post_journal_entry,
@@ -128,6 +129,42 @@ def test_identical_journal_entries_posted_at_once_post_once(treasurer, books_sta
 
     assert first == second
     assert JournalEntry.objects.filter(source_key="test:concurrent").count() == 1
+
+
+def test_closing_a_year_twice_at_once_posts_once(treasurer, books_started, monkeypatch):
+    last_year = TODAY().year - 1
+    post_expense(
+        actor=treasurer,
+        date=books_started.date,
+        paid_from=Account.objects.get(code="110"),
+        expense_account=Account.objects.get(code="520"),
+        amount="30",
+        memo="Fuel",
+    )
+    both_ready = threading.Barrier(2)
+    original = ledger_services.next_year_close
+
+    def slow():
+        close = original()
+        time.sleep(0.5)
+        return close
+
+    monkeypatch.setattr(ledger_services, "next_year_close", slow)
+
+    @threaded
+    def close(_):
+        both_ready.wait()
+        try:
+            close_year(actor=Member.objects.get(pk=treasurer.pk), year=last_year)
+        except ValidationError as exc:
+            return exc.messages
+        return []
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(close, range(2)))
+
+    assert sorted(results) == [[], [f"{last_year} has nothing left to close."]]
+    assert JournalEntry.objects.filter(source="closing").count() == 1
 
 
 def test_expense_waits_for_a_finances_setup_rerun(treasurer, pause_setup_scan):

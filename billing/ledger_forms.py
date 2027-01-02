@@ -550,8 +550,13 @@ class BaseJournalLineFormSet(forms.BaseFormSet):
             )
 
 
+# Django refuses a request with more than 1,000 fields; each line has four.
 JournalLineFormSet = forms.formset_factory(
-    JournalLineForm, formset=BaseJournalLineFormSet, extra=4, max_num=30
+    JournalLineForm,
+    formset=BaseJournalLineFormSet,
+    extra=4,
+    max_num=200,
+    validate_max=True,
 )
 
 

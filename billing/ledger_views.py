@@ -13,6 +13,7 @@ from django.db.models import Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.html import format_html
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
@@ -40,13 +41,16 @@ from billing.ledger_services import (
     BOOKS_NOT_STARTED,
     BankBalance,
     Line,
+    account_balance,
     account_balances,
     account_register,
     active_opening_entry,
     bank_accounts,
     books_start_date,
+    close_year,
     go_live,
     go_live_locked,
+    next_year_close,
     post_cash_transfer,
     post_expense,
     post_income,
@@ -58,6 +62,7 @@ from billing.ledger_services import (
     verify_books,
 )
 from billing.models import Account, JournalEntry, JournalLine, Ledger
+from billing.periods import is_period_closed
 from billing.services import get_balance, member_label
 from members.models import Member
 from siteconfig.timezone_utils import get_club_today
@@ -571,6 +576,64 @@ def go_live_setup(request):
     )
 
 
+def _open_earlier_periods(year):
+    """First days of the months before December that still accept entries.
+
+    December is meant to stay open until the year is closed.
+    """
+    start = books_start_date()
+    months = (date(year, month, 1) for month in range(1, 12))
+    return [
+        month
+        for month in months
+        if (month.year, month.month) >= (start.year, start.month)
+        and not is_period_closed(month)
+    ]
+
+
+@club_books_view
+@books_started_required
+def close_year_view(request):
+    """Preview the closing entry for the oldest unclosed year, and post it."""
+    if request.method == "POST":
+        try:
+            year = int(request.POST.get("year", ""))
+        except ValueError:
+            messages.error(request, "Choose a year to close.")
+            return redirect("billing:close_year")
+        try:
+            entry = close_year(actor=request.user, year=year)
+        except ValidationError as exc:
+            messages.error(request, "; ".join(exc.messages))
+            return redirect("billing:close_year")
+        message = f"{year} is closed. Posted journal entry #{entry.pk}."
+        if not is_period_closed(entry.date):
+            message = format_html(
+                '{} Next, <a class="alert-link" href="{}?year={}&amp;month=12">close '
+                "December's billing period</a> so no more entries can be added to it.",
+                message,
+                reverse("billing:period_list"),
+                year,
+            )
+        messages.success(request, message)
+        return redirect("billing:journal_detail", entry_id=entry.pk)
+
+    close = next_year_close()
+    context = {"close": close, "current_year": get_club_today().year}
+    if close:
+        fund = Account.objects.get(system_role=Account.Role.GENERAL_FUND)
+        fund_before = account_balance(fund, as_of=close.date)
+        context.update(
+            {
+                "total": sum(line.debit for line in close.lines),
+                "fund_before": fund_before,
+                "fund_after": fund_before + close.surplus,
+                "open_periods": _open_earlier_periods(close.year),
+            }
+        )
+    return render(request, "billing/books/close_year.html", context)
+
+
 @club_books_view
 def journal_detail(request, entry_id):
     entry = get_object_or_404(
@@ -586,7 +649,7 @@ def journal_detail(request, entry_id):
     reversal = getattr(entry, "reversal", None)
     can_reverse = (
         reversal is None
-        and entry.source == JournalEntry.Source.MANUAL
+        and entry.source in (JournalEntry.Source.MANUAL, JournalEntry.Source.CLOSING)
         and entry.member_entry_id is None
     )
     return render(
@@ -598,6 +661,7 @@ def journal_detail(request, entry_id):
             "lines": lines,
             "reversal": reversal,
             "can_reverse": can_reverse,
+            "is_closing": entry.source == JournalEntry.Source.CLOSING,
             "reverse_form": ReverseJournalForm(),
         },
     )

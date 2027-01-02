@@ -192,7 +192,8 @@ def reopen_period(*, period, actor, reason):
     if not isinstance(reason, str) or not reason.strip():
         raise ValidationError("A period-reopen reason is required.")
     period = BillingPeriod.objects.select_for_update().get(pk=period.pk)
-    if not period.is_closed:
+    # A month past its automatic cutoff is closed even if its row isn't marked.
+    if not is_period_closed(date(period.year, period.month, 1)):
         raise ValidationError("This billing period is already open.")
     period.is_closed = False
     period.save(update_fields=["is_closed"])

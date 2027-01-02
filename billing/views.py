@@ -20,6 +20,7 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, HttpResponseForbidden
@@ -35,10 +36,16 @@ from billing.forms import (
     ReverseEntryForm,
 )
 from billing.ledger_forms import MemberReimbursementForm
-from billing.ledger_services import member_books_live
+from billing.ledger_services import (
+    active_closing_entry,
+    lock_books,
+    member_books_live,
+    year_needs_closing,
+)
 from billing.models import BillingPeriod, Ledger, LedgerEntry
 from billing.periods import (
     close_period,
+    is_period_closed,
     reopen_period,
     unresolved_split_requests_for_period,
 )
@@ -123,20 +130,38 @@ def ledger_list(request):
 @billing_app_required
 @treasurer_required
 def close_billing_period(request):
+    """Close a month, but ask first if it's December of a year not closed yet."""
+    reason = request.POST.get("reason", "")
     try:
         year = int(request.POST.get("year", ""))
         month = int(request.POST.get("month", ""))
-        date(year, month, 1)
-        close_period(
-            year=year,
-            month=month,
-            actor=request.user,
-            reason=request.POST.get("reason", ""),
-        )
+        first_day = date(year, month, 1)
+        with transaction.atomic():
+            # Nothing can post between checking the year and closing the month.
+            lock_books()
+            ask_first = (
+                month == 12
+                and bool(reason.strip())
+                and "confirm_unclosed_year" not in request.POST
+                and not is_period_closed(first_day)
+                and year_needs_closing(year)
+            )
+            if not ask_first:
+                close_period(year=year, month=month, actor=request.user, reason=reason)
     except (TypeError, ValueError, ValidationError) as exc:
         messages.error(request, "; ".join(getattr(exc, "messages", [str(exc)])))
-    else:
-        messages.success(request, f"Closed billing period {year}-{month:02d}.")
+        return redirect("billing:period_list")
+    if ask_first:
+        from siteconfig.timezone_utils import get_club_today
+
+        return _render_period_list(
+            request,
+            period_form={"year": year, "month": month, "reason": reason},
+            unclosed_year=year,
+            year_over=year < get_club_today().year,
+            closed_before=active_closing_entry(year) is not None,
+        )
+    messages.success(request, f"Closed billing period {year}-{month:02d}.")
     return redirect("billing:period_list")
 
 
@@ -161,9 +186,21 @@ def reopen_billing_period(request, period_id):
 @billing_app_required
 @treasurer_required
 def billing_period_list(request):
+    today = date.today()
+    return _render_period_list(
+        request,
+        period_form={
+            "year": request.GET.get("year", today.year),
+            "month": request.GET.get("month", today.month),
+        },
+    )
+
+
+def _render_period_list(request, **extra):
     periods = list(BillingPeriod.objects.prefetch_related("events__actor"))
     totals_by_month = _billing_period_totals_by_month() if periods else {}
     for period in periods:
+        period.closed_now = is_period_closed(date(period.year, period.month, 1))
         totals = totals_by_month.get(
             (period.year, period.month), {"debit_total": 0, "credit_total": 0}
         )
@@ -190,9 +227,9 @@ def billing_period_list(request):
         "billing/period_list.html",
         {
             "periods": periods,
-            "today": date.today(),
             "split_requests": split_requests,
             "can_review_split_requests": can_review_split_requests,
+            **extra,
         },
     )
 
@@ -265,6 +302,7 @@ def billing_period_detail(request, period_id):
         "billing/period_detail.html",
         {
             "period": period,
+            "closed_now": is_period_closed(date(period.year, period.month, 1)),
             "entries": entries,
             "split_requests": split_requests,
             "can_review_split_requests": can_review_split_requests,

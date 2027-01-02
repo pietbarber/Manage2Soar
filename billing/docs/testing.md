@@ -16,6 +16,7 @@ Current billing tests live in billing/tests:
 - test_periods.py
 - test_treasurer_capabilities.py
 - test_views.py
+- test_year_close.py
 
 ## Targeted test runs
 

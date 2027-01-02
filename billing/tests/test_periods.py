@@ -148,6 +148,27 @@ def test_reopened_period_stays_open_until_closed_by_hand(enable_billing_app, tre
     assert is_period_closed(date(2026, 7, 1), now=later)
 
 
+def test_month_past_its_cutoff_shows_closed_and_can_be_reopened(
+    client, enable_billing_app, treasurer
+):
+    """Its row may not be marked closed yet, but entries are already refused."""
+    enable_billing_app.billing_period_close_policy = (
+        BillingPeriodClosePolicy.NTH_WEEKDAY
+    )
+    enable_billing_app.save(update_fields=["billing_period_close_policy"])
+    period = BillingPeriod.objects.create(year=2026, month=7)
+    client.force_login(treasurer)
+    reopen_url = f"/billing/periods/{period.pk}/reopen/"
+
+    page = client.get("/billing/periods/").content.decode()
+    assert ">Closed<" in page
+    assert reopen_url in page
+
+    client.post(reopen_url, {"reason": "Late bill"})
+    assert not is_period_closed(date(2026, 7, 1))
+    assert ">Open<" in client.get("/billing/periods/").content.decode()
+
+
 def test_period_page_tells_the_treasurer_a_reopened_period_stays_open(
     client, enable_billing_app, treasurer
 ):

@@ -22,7 +22,7 @@ The billing app handles:
 - Flight charge allocation from Logsheet data
 - Manual charges and payments
 - Financial statement generation
-- Opt-in double-entry club books: Finances Setup opening balances, bank accounts, expenses, income, transfers ([details](general-ledger.md))
+- Opt-in double-entry club books: Finances Setup opening balances, bank accounts, expenses, income, transfers, year-end closing ([details](general-ledger.md))
 - Club Obligations: recurring filings and payments with due dates, history and reminders ([details](obligations.md))
 
 ### Enable Billing App
@@ -47,7 +47,7 @@ billing_app_enabled = True
 | `admin.py` | Django admin configuration |
 | `decorators.py` | Billing, treasurer, and club-accounting gate decorators |
 | `exceptions.py` | Custom exceptions (BillingDisabledError, ClubAccountingDisabledError) |
-| `ledger_services.py` | Club books posting, reversal, balances, `verify_books` |
+| `ledger_services.py` | Club books posting, reversal, balances, year-end closing, `verify_books` |
 | `ledger_forms.py` | Club books forms |
 | `ledger_views.py` | Club books views (Club Finances menu) |
 | `obligations.py` | Club Obligations: due dates, completions, reminders |
