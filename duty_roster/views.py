@@ -112,6 +112,7 @@ from .models import (
     DutyRosterMessage,
     DutySwapRequest,
     GliderReservation,
+    InstructionSlot,
     MemberBlackout,
     OpsIntent,
 )
@@ -128,8 +129,10 @@ from .roster_generator import (
 from .roster_publish import (
     collect_removed_days,
     kept_past_reservations,
+    release_requests_from_departed_instructors,
     remove_day,
     send_day_cancelled_notifications,
+    send_instructor_changed_notifications,
 )
 from .utils.preference_policy import scheduled_preference_roles
 from .utils.role_resolution import RoleResolutionService
@@ -3185,14 +3188,14 @@ class _RosterCancellationNotConfirmed(Exception):
     """Leaves the publish transaction to ask before bookings are cancelled."""
 
 
-def _render_cancellation_confirmation(request, days, start, end, context):
-    """Render the stored draft, asking to confirm cancelling ``days``.
+def _render_stored_draft(request, start, end, context):
+    """Render the proposal page with the draft that is in the session.
 
-    ``days`` are all the ``RemovedDay`` objects with bookings that publishing
-    would cancel, including any the publisher confirmed earlier: the form
-    posts back every booking listed, so confirming it once is enough.
-    Nothing has been changed, and the draft in the session is left as it is
-    so that the publisher can confirm or change it.
+    For a publish that did not go through: nothing has been changed, and the
+    draft is left as it is so that the publisher can publish it again or
+    change it. A redirect to the page's GET would replace it with a newly
+    generated draft. ``context`` carries the page's other values and any
+    extra ones for the template.
     """
     display = []
     for entry in request.session.get("proposed_roster", []):
@@ -3208,11 +3211,6 @@ def _render_cancellation_confirmation(request, days, start, end, context):
                 "diagnostics": entry.get("diagnostics", {}),
             }
         )
-    messages.warning(
-        request,
-        "The roster has not been published yet: publishing it would cancel "
-        "bookings members have made. Please confirm below.",
-    )
     return render(
         request,
         "duty_roster/propose_roster.html",
@@ -3223,6 +3221,30 @@ def _render_cancellation_confirmation(request, days, start, end, context):
             "end_date": end,
             "month_span": count_calendar_months_inclusive(start, end),
             "removed_dates": _get_removed_dates_from_session(request, start, end),
+        },
+    )
+
+
+def _render_cancellation_confirmation(request, days, start, end, context):
+    """Render the stored draft, asking to confirm cancelling ``days``.
+
+    ``days`` are all the ``RemovedDay`` objects with bookings that publishing
+    would cancel, including any the publisher confirmed earlier: the form
+    posts back every booking listed, so confirming it once is enough.
+    Nothing has been changed, and the draft in the session is left as it is
+    so that the publisher can confirm or change it.
+    """
+    messages.warning(
+        request,
+        "The roster has not been published yet: publishing it would cancel "
+        "bookings members have made. Please confirm below.",
+    )
+    return _render_stored_draft(
+        request,
+        start,
+        end,
+        {
+            **context,
             "cancel_confirmation": days,
             "cancel_confirmation_bookings": ",".join(
                 key for day in days for key in day.booking_keys
@@ -3523,6 +3545,24 @@ def propose_roster(request):
             days_needing_confirmation = []
             # Instructors whose pending-request badge may be out of date.
             instructors_to_refresh = set()
+            # Instruction requests on kept days that lost their confirmation
+            # or cannot be answered; their students are told once the roster
+            # is committed.
+            released_requests = []
+            # What the page needs to show the stored draft again when the
+            # publish does not go through.
+            page_context = {
+                "year": year,
+                "month": month,
+                "incomplete": incomplete,
+                "enabled_roles": enabled_roles,
+                "role_labels": role_labels,
+                "no_scheduling": False,
+                "operational_info": operational_info,
+                "filtered_dates": filtered_dates,
+                "siteconfig": siteconfig,
+                "use_ortools_scheduler": use_ortools_scheduler,
+            }
             try:
                 with transaction.atomic():
                     # Reconcile the draft with the days already in the roster
@@ -3667,6 +3707,8 @@ def propose_roster(request):
                                 assignment.instructor_id,
                                 assignment.surge_instructor_id,
                             }
+                            had_surge_instructor = bool(assignment.surge_instructor_id)
+                            had_surge_tow_pilot = bool(assignment.surge_tow_pilot_id)
                             for field_name in draft_fields:
                                 setattr(assignment, field_name, None)
                             for field_name, value in assignment_data.items():
@@ -3690,6 +3732,19 @@ def propose_roster(request):
                             # expire_ad_hoc_days.
                             assignment.is_scheduled = True
                             assignment.is_confirmed = True
+                            # A surge slot this publish emptied can be asked
+                            # for again: the flag that a notice went out
+                            # would otherwise suppress the next one.
+                            if (
+                                had_surge_instructor
+                                and not assignment.surge_instructor_id
+                            ):
+                                assignment.surge_notified = False
+                            if (
+                                had_surge_tow_pilot
+                                and not assignment.surge_tow_pilot_id
+                            ):
+                                assignment.tow_surge_notified = False
                             # The day's requests may have moved to another
                             # instructor; their cached badges are refreshed
                             # once the roster is committed.
@@ -3705,6 +3760,14 @@ def propose_roster(request):
                             assignment.role_rows.exclude(
                                 role_key__in=DutyAssignment.LEGACY_ROLE_TO_FIELD
                             ).delete()
+                            # Requests that name an instructor who is not
+                            # on the day are detached from them; accepted
+                            # ones go back to pending.
+                            released_requests += (
+                                release_requests_from_departed_instructors(
+                                    assignment, previous_instructors
+                                )
+                            )
                         created_assignments.append(assignment)
                         if normalized_role_rows:
                             for row in normalized_role_rows:
@@ -3727,27 +3790,20 @@ def propose_roster(request):
                     days_needing_confirmation,
                     active_start,
                     active_end,
-                    {
-                        "year": year,
-                        "month": month,
-                        "incomplete": incomplete,
-                        "enabled_roles": enabled_roles,
-                        "role_labels": role_labels,
-                        "no_scheduling": False,
-                        "operational_info": operational_info,
-                        "filtered_dates": filtered_dates,
-                        "siteconfig": siteconfig,
-                        "use_ortools_scheduler": use_ortools_scheduler,
-                    },
+                    page_context,
                 )
             except Exception:
                 logger.exception("Failed publishing proposed roster")
                 messages.error(
                     request,
-                    "Could not publish roster due to an internal error. "
-                    "Please try again later or contact an administrator.",
+                    "Could not publish roster due to an internal error. Nothing "
+                    "was changed, and your draft is still below. Please try "
+                    "again later or contact an administrator.",
                 )
-                return redirect("duty_roster:propose_roster")
+                # As above: a redirect to a GET would regenerate the draft.
+                return _render_stored_draft(
+                    request, active_start, active_end, page_context
+                )
 
             # The roster is committed. The pending-request badge is cached
             # per instructor; clearing it before the commit would let a page
@@ -3755,6 +3811,71 @@ def propose_roster(request):
             for instructor_id in instructors_to_refresh:
                 if instructor_id:
                     invalidate_instructor_pending_cache(instructor_id)
+
+            # Tell the students whose requests lost their confirmation or
+            # cannot be answered; a failure here must not undo the publish.
+            if released_requests:
+                try:
+                    change_result = send_instructor_changed_notifications(
+                        released_requests, request.user
+                    )
+                except Exception:
+                    logger.exception("Failed sending released-request notifications")
+                    names = ", ".join(
+                        sorted(
+                            {
+                                released.slot.student.full_display_name
+                                for released in released_requests
+                            }
+                        )
+                    )
+                    messages.warning(
+                        request,
+                        "Instruction requests on days in this roster are no "
+                        "longer confirmed or cannot be answered for now, but "
+                        "the students could not be notified. Please contact "
+                        f"them: {names}.",
+                    )
+                else:
+                    messages.info(
+                        request,
+                        f"{change_result['notified_count']} of "
+                        f"{change_result['member_count']} student(s) were told "
+                        "that their instruction requests are kept but are no "
+                        "longer confirmed, or cannot be answered for now, "
+                        "because of who is instructing.",
+                    )
+                    for name in change_result["no_email"]:
+                        messages.warning(
+                            request,
+                            f"{name} has no e-mail address and was told in the "
+                            "app only.",
+                        )
+                    for error in change_result["errors"]:
+                        messages.warning(request, error)
+            # Nobody can answer a request on a day without an instructor, so
+            # say which days of the roster have them, on every publish.
+            unanswerable = (
+                InstructionSlot.objects.filter(
+                    assignment__date__range=(active_start, active_end),
+                    assignment__date__gte=timezone.localdate(),
+                    assignment__instructor__isnull=True,
+                    assignment__surge_instructor__isnull=True,
+                )
+                .exclude(status="cancelled")
+                .filter(instructor_response="pending")
+                .values("assignment__date")
+                .annotate(count=models.Count("pk"))
+                .order_by("assignment__date")
+            )
+            for row in unanswerable:
+                messages.warning(
+                    request,
+                    "No instructor is scheduled on "
+                    f"{row['assignment__date'].strftime('%A, %B %-d, %Y')}; "
+                    f"{row['count']} instruction request(s) on that day "
+                    "cannot be answered until one is.",
+                )
 
             # Tell the members whose bookings went with a removed day; a
             # failure here must not undo the publish.

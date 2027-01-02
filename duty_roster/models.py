@@ -476,7 +476,8 @@ class DutyAssignment(models.Model):
     for a surge instructor or surge tow pilot has been sent, so that the
     automatic notice is not sent again. The primary instructor's manual
     surge request also sets ``surge_notified`` and can be re-sent regardless
-    of it.
+    of it. Publishing a roster that empties a day's surge instructor or
+    surge tow pilot slot clears the matching flag.
 
     ``DutySwapRequest`` and ``OpsIntent`` refer to a duty day by its date,
     not by a foreign key to this model.
