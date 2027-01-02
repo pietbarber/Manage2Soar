@@ -177,7 +177,10 @@ class ApplicationWithdrawalNotificationTests(TestCase):
     swallowed), the create call must match the Notification model's schema
     (an earlier version passed nonexistent fields, raising a swallowed
     TypeError), and user-supplied applicant values must be stripped of CR/LF
-    before being interpolated into the message.
+    before being interpolated into the message. Because the dedupe helper
+    keys on (user, message), the message must carry the application ID so
+    distinct applications from the same applicant are not deduped into one
+    notification.
     """
 
     def setUp(self):
@@ -263,3 +266,38 @@ class ApplicationWithdrawalNotificationTests(TestCase):
         # CR is removed, LF becomes a space (see notify_membership_managers...).
         self.assertIn("BadName", notification.message)
         self.assertIn("Injected Line", notification.message)
+
+    @override_settings(
+        DEFAULT_FROM_EMAIL="",
+        SITE_URL="https://testclub.com",
+        EMAIL_DEV_MODE=False,
+    )
+    def test_distinct_applications_from_same_applicant_not_deduped(self):
+        """Two withdrawals by one applicant must each get their own notice.
+
+        The dedupe helper keys on (user, message) and ignores the URL, so
+        the application ID in the message is what keeps the second
+        notification from being suppressed behind the first's link.
+        """
+        first = self._withdrawn_application("Repeat", "Applicant", "repeat@example.com")
+        second = self._withdrawn_application(
+            "Repeat", "Applicant", "repeat@example.com"
+        )
+
+        notify_membership_managers_of_withdrawal(first)
+        notify_membership_managers_of_withdrawal(second)
+
+        notifications = Notification.objects.filter(user=self.member_manager).order_by(
+            "id"
+        )
+        self.assertEqual(notifications.count(), 2)
+
+        expected_urls = [
+            reverse(
+                "members:membership_application_detail",
+                args=[app.application_id],
+            )
+            for app in (first, second)
+        ]
+        for notification, expected_url in zip(notifications, expected_urls):
+            self.assertIn(expected_url, notification.url)

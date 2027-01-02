@@ -772,9 +772,14 @@ def notify_membership_managers_of_withdrawal(application):
         # on the model (recipient, notification_type, title, related_object_*,
         # priority), so it always raised TypeError, swallowed by the except
         # below, and no in-app notification was ever created.
+        #
+        # The application ID must stay in the message: the dedupe helper keys
+        # on (user, message), so without it a second withdrawal by the same
+        # applicant would be suppressed behind the first application's link.
         try:
             notification_message = (
                 f"Membership application withdrawn: {safe_name} ({safe_email})"
+                f" - ID: {application.application_id}"
             )
 
             try:
