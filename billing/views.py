@@ -20,6 +20,7 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Case, DecimalField, F, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse, HttpResponseForbidden
@@ -37,6 +38,7 @@ from billing.forms import (
 from billing.ledger_forms import MemberReimbursementForm
 from billing.ledger_services import (
     active_closing_entry,
+    lock_books,
     member_books_live,
     year_needs_closing,
 )
@@ -134,15 +136,18 @@ def close_billing_period(request):
         year = int(request.POST.get("year", ""))
         month = int(request.POST.get("month", ""))
         first_day = date(year, month, 1)
-        ask_first = (
-            month == 12
-            and bool(reason.strip())
-            and "confirm_unclosed_year" not in request.POST
-            and not is_period_closed(first_day)
-            and year_needs_closing(year)
-        )
-        if not ask_first:
-            close_period(year=year, month=month, actor=request.user, reason=reason)
+        with transaction.atomic():
+            # Nothing can post between checking the year and closing the month.
+            lock_books()
+            ask_first = (
+                month == 12
+                and bool(reason.strip())
+                and "confirm_unclosed_year" not in request.POST
+                and not is_period_closed(first_day)
+                and year_needs_closing(year)
+            )
+            if not ask_first:
+                close_period(year=year, month=month, actor=request.user, reason=reason)
     except (TypeError, ValueError, ValidationError) as exc:
         messages.error(request, "; ".join(getattr(exc, "messages", [str(exc)])))
         return redirect("billing:period_list")
