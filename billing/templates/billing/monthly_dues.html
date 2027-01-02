@@ -22,7 +22,7 @@
     {% if form.book_account %}
     <div class="col-sm-5 col-lg-4">{% include "billing/books/_field.html" with field=form.book_account %}</div>
     {% endif %}
-    <div class="col-auto"><button class="btn btn-outline-primary mb-3" type="submit">Show list</button></div>
+    <div class="col-auto"><button class="btn btn-outline-primary mb-3" type="submit">Update preview</button></div>
   </form>
 
   {% if without_amount %}
@@ -40,7 +40,7 @@
   </div>
   {% endif %}
   {% if needs_account and month %}
-  <div class="alert alert-info" role="alert">Choose an income account and show the list again to charge dues.</div>
+  <div class="alert alert-info" role="alert">Choose an income account and update the preview to charge dues.</div>
   {% endif %}
 
   {% if rows %}
@@ -70,9 +70,9 @@
               <td class="text-start"><label for="charge-{{ dues.member.pk }}">{{ dues.member|member_name }}</label></td>
               <td class="text-start">{{ dues.member.membership_status }}</td>
               <td class="text-start small">
-                {% if dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}">Already charged {{ dues.charged.amount|money }}</a></div>{% endif %}
-                {% if dues.reversals and not dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}">Dues for this month were reversed</a></div>{% endif %}
-                {% if dues.other_charge %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}">Possible duplicate: {{ dues.other_charge.amount|money }} charged {{ dues.other_charge.effective_date|date:"M j" }}, "{{ dues.other_charge.member_description }}"</a></div>{% endif %}
+                {% if dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Already charged {{ dues.charged.amount|money }}</a></div>{% endif %}
+                {% if dues.reversals and not dues.charged %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Dues for this month were reversed</a></div>{% endif %}
+                {% if dues.other_charge %}<div><a href="{% url 'billing:ledger_detail' dues.member.pk %}" target="_blank" rel="noopener">Possible duplicate: {{ dues.other_charge.amount|money }} charged {{ dues.other_charge.effective_date|date:"M j" }}, "{{ dues.other_charge.member_description }}"</a></div>{% endif %}
                 {% if dues.joined_late %}<div>Joined {{ dues.member.joined_club|date:"M j, Y" }}</div>{% endif %}
               </td>
               <td class="text-end text-nowrap">{{ dues.amount|money }}</td>
